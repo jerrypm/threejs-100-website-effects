@@ -1,0 +1,400 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>093 · Shoreline Footer</title>
+<!--
+@title Shoreline Footer
+@category Ambient & Brand
+@use Beach resort or hospitality site footer, the sea and sand behind the newsletter, link columns and legal line
+@prompt Create a beach resort footer in Three.js whose background is a beach seen from above, on one full-size quad ShaderMaterial: deep teal water fading to turquoise shallows, crests rolling in sync with the swash, waves washing up a wobbly fbm shoreline with a lacy Voronoi foam edge and caustics, and darker wet sand left behind as the water recedes and dries. Dry sand gets grain, wind ripples and pebbles. Pointer moves and taps drop ripple rings. Put the brand and newsletter in white over the sea and the link columns and legal line on dry sand, placing the shoreline from the columns element. Make it website-ready: mount it into a container element with a ResizeObserver, cap the pixel ratio, pause rendering when it is off-screen or the tab is hidden, show a still frame for prefers-reduced-motion, and return a destroy() function that cleans everything up. One HTML file, Three.js from a CDN import map, no external assets.
+@tech ShaderMaterial, value-noise fbm shoreline, Voronoi foam lace, swash cycle with wet-sand memory, ripple ring uniforms
+@stat 1 quad, 1 draw call, 8 ripple slots
+@controls Move the pointer or tap the water to drop ripples · Waves roll in on their own
+-->
+<style>
+  :root { --cream: #f8f2e7; --ink: #2b2118; --muted: #6d5c49; --sea-ink: #f4fbfb; --sea-muted: #c6e7ea; --coral: #ff7a59; }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; background: var(--cream); color: var(--ink); font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+  a { color: inherit; text-decoration: none; }
+
+  /* page content above the footer */
+  .stay { max-width: 1200px; margin: 0 auto; padding: 56px clamp(16px, 5vw, 56px) 60px; display: grid; grid-template-columns: 1fr 1.4fr; gap: 36px; align-items: center; }
+  .stay .eyebrow { margin: 0 0 10px; font-size: 12px; letter-spacing: .16em; text-transform: uppercase; color: #a5643e; }
+  .stay h2 { margin: 0 0 12px; font-family: ui-serif, Georgia, serif; font-weight: 500; font-size: clamp(1.7rem, 3.2vw, 2.5rem); line-height: 1.1; letter-spacing: -0.01em; }
+  .stay p { margin: 0; color: var(--muted); line-height: 1.6; }
+  .rooms { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; }
+  .room { background: #fff; border-radius: 16px; padding: 16px; border: 1px solid #eadfcd; }
+  .room b { display: block; font-size: 15px; margin-bottom: 4px; }
+  .room span { font-size: 13px; color: var(--muted); }
+  .room em { display: block; font-style: normal; margin-top: 12px; font-weight: 650; font-size: 14px; color: #a5643e; }
+
+  /* footer */
+  .footer { position: relative; isolation: isolate; overflow: hidden; background: #e9d4ae; }
+  .fx { position: absolute; inset: 0; z-index: -1; pointer-events: none; }
+  .fx canvas { display: block; width: 100%; height: 100%; }
+  .wrap { max-width: 1200px; margin: 0 auto; padding: 64px clamp(16px, 5vw, 56px) 0; }
+
+  .sea { display: grid; grid-template-columns: 1fr minmax(280px, 440px); gap: 32px; align-items: end; color: var(--sea-ink); text-shadow: 0 1px 12px rgba(4,40,56,.35); }
+  .brand { font-family: ui-serif, Georgia, serif; font-size: 28px; letter-spacing: .02em; display: flex; align-items: center; gap: 10px; }
+  .brand svg { width: 30px; height: 30px; }
+  .sea p { margin: 10px 0 0; color: var(--sea-muted); line-height: 1.55; max-width: 44ch; font-size: 15px; }
+  .news label { display: block; font-size: 13px; font-weight: 600; margin-bottom: 8px; letter-spacing: .02em; }
+  .news .row { display: flex; gap: 8px; }
+  .news input { flex: 1; min-width: 0; padding: 13px 15px; border-radius: 999px; border: 1px solid rgba(255,255,255,.35); background: rgba(3,52,70,.45); color: #fff; font: inherit; font-size: 14px; backdrop-filter: blur(6px); }
+  .news input::placeholder { color: #a9d3d9; }
+  .news button { padding: 13px 18px; border-radius: 999px; border: 0; background: #fff; color: #0b4a5f; font: inherit; font-weight: 700; font-size: 14px; cursor: pointer; white-space: nowrap; }
+  .news input:focus-visible, .news button:focus-visible { outline: 2px solid #fff; outline-offset: 2px; }
+
+  .gap { height: clamp(150px, 17vw, 210px); }
+
+  .cols { display: grid; grid-template-columns: repeat(4, 1fr) 1.2fr; gap: 24px; padding-bottom: 36px; }
+  .cols h3 { font-size: 12px; letter-spacing: .14em; text-transform: uppercase; color: #8a4f2c; margin: 0 0 14px; font-weight: 700; }
+  .cols ul { list-style: none; margin: 0; padding: 0; display: grid; gap: 10px; font-size: 14.5px; color: #3a2c1f; }
+  .cols a:hover { color: #000; text-decoration: underline; text-underline-offset: 3px; }
+  .cols a:focus-visible { outline: 2px solid #8a4f2c; outline-offset: 2px; }
+  .contact { font-size: 14px; line-height: 1.65; color: #3a2c1f; }
+  .contact strong { display: block; font-size: 15px; color: var(--ink); }
+
+  .legal { border-top: 1px solid rgba(80,52,28,.2); display: flex; flex-wrap: wrap; gap: 10px 24px; justify-content: space-between; padding: 18px 0 26px; font-size: 13px; color: #5c4a37; }
+  .legal nav { display: flex; flex-wrap: wrap; gap: 6px 18px; }
+  .legal a:hover { color: var(--ink); }
+
+  @media (max-width: 900px) {
+    .stay { grid-template-columns: 1fr; }
+    .sea { grid-template-columns: 1fr; }
+    .cols { grid-template-columns: repeat(2, 1fr); gap: 28px 20px; }
+    .contact { grid-column: 1 / -1; }
+  }
+  @media (max-width: 560px) {
+    .rooms { grid-template-columns: 1fr; }
+    .room { display: grid; grid-template-columns: 1fr auto; align-items: center; gap: 2px 10px; padding: 12px 14px; }
+    .room em { margin: 0; grid-row: 1 / 3; grid-column: 2; }
+    .wrap { padding-top: 48px; }
+    .gap { height: 140px; }
+  }
+</style>
+</head>
+<body>
+<section class="stay" aria-label="Rooms">
+  <div>
+    <p class="eyebrow">Book direct · best rate guaranteed</p>
+    <h2>Wake up thirty steps from the tide line.</h2>
+    <p>Every room at Saltmere opens onto the dunes. Breakfast is served on the deck until eleven.</p>
+  </div>
+  <div class="rooms">
+    <div class="room"><b>Dune Room</b><span>Garden view, sleeps 2</span><em>from $240</em></div>
+    <div class="room"><b>Tide Suite</b><span>Ocean terrace, sleeps 3</span><em>from $390</em></div>
+    <div class="room"><b>Beach House</b><span>Private path, sleeps 6</span><em>from $720</em></div>
+  </div>
+</section>
+
+<footer class="footer">
+  <div class="fx" data-fx aria-hidden="true"></div>
+  <div class="wrap">
+    <div class="sea">
+      <div>
+        <a class="brand" href="#"><svg viewBox="0 0 32 32" aria-hidden="true"><circle cx="16" cy="12" r="6" fill="#ffd27a"/><path d="M2 21c4-3 8-3 12 0s8 3 12 0 4-2 4-2v4s-1 1-4 2c-4 2-8 2-12-1s-8-3-12 0z" fill="#fff"/></svg>Saltmere</a>
+        <p>A 38-room beach hotel on the quiet end of Corrow Bay. Surf lessons, slow mornings, sunsets from the dunes.</p>
+      </div>
+      <form class="news" onsubmit="event.preventDefault(); this.querySelector('button').textContent = 'You’re in';">
+        <label for="email">Off-season offers, twice a year</label>
+        <div class="row"><input id="email" type="email" placeholder="Your email" autocomplete="email"><button type="submit">Sign up</button></div>
+      </form>
+    </div>
+
+    <div class="gap"></div>
+
+    <div class="cols" data-shore>
+      <div><h3>Stay</h3><ul><li><a href="#">Rooms &amp; suites</a></li><li><a href="#">Beach houses</a></li><li><a href="#">Offers</a></li><li><a href="#">Gift cards</a></li></ul></div>
+      <div><h3>Experience</h3><ul><li><a href="#">Surf school</a></li><li><a href="#">Tide pool walks</a></li><li><a href="#">Spa &amp; sauna</a></li><li><a href="#">Dune kitchen</a></li></ul></div>
+      <div><h3>Plan</h3><ul><li><a href="#">Getting here</a></li><li><a href="#">Weddings</a></li><li><a href="#">Retreats</a></li><li><a href="#">FAQ</a></li></ul></div>
+      <div><h3>About</h3><ul><li><a href="#">Our story</a></li><li><a href="#">Sustainability</a></li><li><a href="#">Careers</a></li><li><a href="#">Press</a></li></ul></div>
+      <div class="contact"><strong>Front desk, 7am to 11pm</strong>14 Shore Road, Corrow Bay<br>+1 (555) 014-2290<br>stay@saltmere.example</div>
+    </div>
+
+    <div class="legal">
+      <span>© 2026 Saltmere Hotels Ltd. · Rates shown per night before tax</span>
+      <nav aria-label="Legal"><a href="#">Privacy</a><a href="#">Terms</a><a href="#">Cookies</a><a href="#">Accessibility</a></nav>
+    </div>
+  </div>
+</footer>
+
+<script type="importmap">
+{
+  "imports": {
+    "three": "https://cdn.jsdelivr.net/npm/three@0.186.1/build/three.module.js",
+    "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.186.1/examples/jsm/"
+  }
+}
+</script>
+
+<script type="module">
+import * as THREE from 'three';
+
+/**
+ * Top-down shoreline with swash, foam and wet sand.
+ * Usage: const fx = mount(element, { shoreEl, period, colors }); later fx.destroy();
+ * shoreEl: the dry-sand content starts at this element; the shoreline sits well above it.
+ */
+function mount(container, { shoreEl = null, period = 7.5, colors = { deep: '#0a4a66', shallow: '#3fc6c0', sand: '#ecd7b0', wet: '#a98a62' } } = {}) {
+  const reduceMotion = matchMedia('(prefers-reduced-motion: reduce)').matches;
+  const MAX_RIPPLES = 8;
+
+  const renderer = new THREE.WebGLRenderer({ antialias: false });
+  renderer.setPixelRatio(Math.min(devicePixelRatio, 1.5));
+  container.appendChild(renderer.domElement);
+
+  const scene = new THREE.Scene();
+  const camera = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
+
+  const ripples = Array.from({ length: MAX_RIPPLES }, () => new THREE.Vector4(0, 0, -100, 0));
+  const uniforms = {
+    uTime: { value: 3.1 },
+    uRes: { value: new THREE.Vector2(1, 1) },
+    uPR: { value: 1 },
+    uShore: { value: 300 },
+    uPeriod: { value: period },
+    uRip: { value: ripples },
+    uDeep: { value: new THREE.Color(colors.deep) },
+    uShallow: { value: new THREE.Color(colors.shallow) },
+    uSand: { value: new THREE.Color(colors.sand) },
+    uWet: { value: new THREE.Color(colors.wet) }
+  };
+
+  const material = new THREE.ShaderMaterial({
+    uniforms,
+    vertexShader: `void main() { gl_Position = vec4(position.xy, 0.0, 1.0); }`,
+    fragmentShader: /* glsl */`
+      #define NR ${MAX_RIPPLES}
+      uniform float uTime, uPR, uShore, uPeriod;
+      uniform vec2 uRes;
+      uniform vec4 uRip[NR];
+      uniform vec3 uDeep, uShallow, uSand, uWet;
+
+      float hash(vec2 p) { p = fract(p * vec2(234.34, 435.345)); p += dot(p, p + 34.23); return fract(p.x * p.y); }
+      vec2 hash2(vec2 p) { return fract(sin(vec2(dot(p, vec2(127.1, 311.7)), dot(p, vec2(269.5, 183.3)))) * 43758.5453); }
+      float vnoise(vec2 p) {
+        vec2 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f);
+        return mix(mix(hash(i), hash(i + vec2(1, 0)), f.x), mix(hash(i + vec2(0, 1)), hash(i + vec2(1, 1)), f.x), f.y);
+      }
+      float fbm(vec2 p) { float a = 0.5, s = 0.0; for (int i = 0; i < 4; i++) { s += a * vnoise(p); p = p * 2.03 + 17.1; a *= 0.5; } return s; }
+      float n1(float x) { return vnoise(vec2(x, 0.37)); }
+      // distance to Voronoi cell borders: thin borders read as foam lace
+      float voronoiEdge(vec2 p) {
+        vec2 i = floor(p), f = fract(p);
+        float d1 = 8.0, d2 = 8.0;
+        for (int y = -1; y <= 1; y++) for (int x = -1; x <= 1; x++) {
+          vec2 g = vec2(float(x), float(y));
+          vec2 o = hash2(i + g);
+          vec2 r = g + o - f;
+          float d = dot(r, r);
+          if (d < d1) { d2 = d1; d1 = d; } else if (d < d2) { d2 = d; }
+        }
+        return sqrt(d2) - sqrt(d1);
+      }
+      float upProfile(float c) {
+        // fast uprush, slow backwash
+        return c < 0.3 ? 1.0 - pow(1.0 - c / 0.3, 2.2) : 1.0 - smoothstep(0.0, 1.0, (c - 0.3) / 0.7);
+      }
+
+      void main() {
+        float unit = 100.0 * uPR;                    // 1 unit = 100 CSS px
+        vec2 p = gl_FragCoord.xy / unit;
+        float t = uTime;
+
+        // ripple rings (also bend the water slightly)
+        float ring = 0.0;
+        for (int i = 0; i < NR; i++) {
+          vec4 r = uRip[i];
+          float age = t - r.z;
+          if (age < 0.0 || age > 4.0) continue;
+          float dist = length(p - r.xy / unit);
+          float front = age * 0.55;
+          float k = (dist - front) / (0.05 + age * 0.05);
+          ring += sin(k * 3.0) * exp(-k * k) * exp(-age * 1.1) * r.w * smoothstep(0.0, 0.3, age);
+        }
+
+        float shoreY = uShore / unit;
+        float sx = p.x;
+        float shore = shoreY + 0.32 * (fbm(vec2(sx * 0.32, 1.7)) - 0.5) + 0.08 * sin(sx * 0.9 + 1.3);
+        float d = shore - p.y;                       // > 0 on the beach, < 0 in the sea
+
+        // wave cycle varies a little along the beach
+        float phase = t / uPeriod + 0.35 * fbm(vec2(sx * 0.18, 4.2));
+        float c = fract(phase);
+        float idx = floor(phase);
+        float runA = 0.5 + 0.38 * n1(sx * 0.55 + idx * 7.13);
+        float runPrev = 0.5 + 0.38 * n1(sx * 0.55 + (idx - 1.0) * 7.13);
+        float up = upProfile(c);
+        float front = mix(-0.22, runA, up) + 0.035 * (vnoise(vec2(sx * 6.0, t * 0.5)) - 0.5);
+
+        // wet-sand memory: the highest point reached recently, drying over time
+        float reach = c < 0.3 ? max(front, runPrev * (0.94 - 0.15 * c)) : runA;
+        float dry = c < 0.3 ? 0.55 + c : 0.0 + (c - 0.3) * 0.9;
+        float wetMask = smoothstep(reach + 0.04, reach - 0.12, d);
+
+        vec3 col;
+        // ---- sand ----
+        float grain = hash(floor(gl_FragCoord.xy / max(1.0, uPR * 1.2)));
+        float blot = fbm(p * 1.3);
+        float windRip = sin(p.y * 15.0 + fbm(p * 0.9) * 9.0 + p.x * 1.5);
+        vec3 sand = uSand * (0.93 + 0.1 * blot) + (grain - 0.5) * 0.05;
+        sand *= 1.0 - 0.025 * windRip * smoothstep(0.6, 1.6, d);
+        // pebbles and shells
+        vec2 pc = p * 5.0; vec2 pi = floor(pc); vec2 pf = fract(pc) - 0.5;
+        float ph = hash(pi + 3.7);
+        vec2 po = (hash2(pi) - 0.5) * 0.5;
+        float peb = smoothstep(0.075, 0.05, length(pf - po)) * step(0.965, ph) * smoothstep(0.5, 1.0, d);
+        sand = mix(sand, mix(vec3(0.55, 0.47, 0.4), vec3(0.95, 0.9, 0.84), hash(pi + 9.1)), peb * 0.8);
+        sand -= vec3(0.05, 0.045, 0.035) * smoothstep(0.09, 0.05, length(pf - po + vec2(0.02, 0.02))) * step(0.965, ph) * (1.0 - peb) * smoothstep(0.5, 1.0, d);
+
+        vec3 wetSand = mix(uWet, uSand * 0.86, smoothstep(0.0, reach + 0.1, d) * 0.55) + (grain - 0.5) * 0.03;
+        float wetAmt = wetMask * (1.0 - 0.45 * dry * smoothstep(-0.1, reach, d));
+        col = mix(sand, wetSand, wetAmt);
+        // sheen on freshly wet sand
+        col += vec3(0.06, 0.07, 0.07) * wetAmt * smoothstep(0.35, 0.0, abs(d - reach * 0.7)) * (1.0 - dry);
+
+        // ---- thin swash water over the sand ----
+        if (d < front) {
+          float h = front - d;
+          float sheet = smoothstep(0.0, 0.5, h);
+          vec2 w = p * vec2(2.4, 3.2) + vec2(0.0, -t * 0.25);
+          float caus = pow(1.0 - abs(sin(fbm(w) * 9.0)), 6.0);
+          vec3 water = mix(wetSand * vec3(0.86, 1.0, 1.02), uShallow, 0.35 + 0.45 * sheet);
+          water += vec3(0.6, 0.9, 0.9) * caus * 0.12 * (1.0 - sheet * 0.5);
+          col = mix(col, water, 0.6 + 0.35 * sheet);
+          // residual foam lace inside the swash
+          float lace = voronoiEdge(p * vec2(5.0, 7.0) + vec2(0.0, -front * 3.0) + fbm(p * 3.0));
+          float laceMask = smoothstep(0.09, 0.0, lace) * smoothstep(0.6, 0.0, h) * (0.35 + 0.65 * smoothstep(0.3, 0.9, fbm(p * 2.0 + t * 0.1)));
+          col = mix(col, vec3(0.96, 0.98, 0.97), laceMask * (c < 0.3 ? 0.55 : 0.75));
+        }
+        // ---- foam edge on the swash front ----
+        float edgeN = fbm(vec2(sx * 7.0, t * 0.6));
+        float edge = exp(-abs(d - front) / (0.02 + 0.03 * edgeN)) * step(d, front + 0.06);
+        float edgeBand = smoothstep(0.0, -0.12, d - front) * smoothstep(-0.35, -0.05, d - front) * smoothstep(0.08, 0.0, voronoiEdge(p * 9.0 + vec2(t * 0.2, 0.0)));
+        float foamAmt = clamp(edge * (0.7 + 0.5 * edgeN) + edgeBand * 0.55, 0.0, 1.0) * (c < 0.3 ? 1.0 : 1.0 - 0.6 * (c - 0.3));
+        col = mix(col, vec3(0.97, 0.99, 0.98), foamAmt * step(-0.3, d));
+
+        // ---- open sea ----
+        if (d < -0.02) {
+          float depth = -d;
+          vec2 wp = p + vec2(ring * 0.05);
+          float shade = smoothstep(0.0, 2.6, depth);
+          vec3 sea = mix(uShallow, uDeep, shade);
+          sea = mix(sea, uDeep * 0.75, smoothstep(2.6, 5.0, depth));
+          // caustic shimmer in the shallows
+          float caus = pow(1.0 - abs(sin(fbm(wp * 1.8 + vec2(t * 0.05, -t * 0.12)) * 10.0)), 5.0);
+          sea += vec3(0.5, 0.95, 0.9) * caus * 0.12 * (1.0 - shade) * (0.4 + 0.6 * fbm(wp * 0.7 + t * 0.03));
+          // swell and breaking crests, synced to the swash cycle
+          float L = 1.55;
+          float dd = depth + 0.22;
+          float wv = dd / L + phase;
+          float cf = fract(wv);
+          sea *= 0.94 + 0.08 * sin(wv * 6.2831);
+          float crestN = smoothstep(0.3, 0.75, fbm(vec2(sx * 2.0 + floor(wv) * 5.0, dd * 1.5)));
+          float crest = smoothstep(0.08, 0.0, cf) + smoothstep(0.93, 1.0, cf) * 0.6;
+          float near = smoothstep(4.0, 0.6, dd);
+          float lace = smoothstep(0.12, 0.0, voronoiEdge(wp * vec2(4.0, 6.0) + vec2(t * 0.15, phase * 2.0)));
+          sea = mix(sea, vec3(0.93, 0.98, 0.98), crest * near * crestN * (0.45 + 0.55 * lace) * 0.9);
+          // trailing foam behind crests close to shore
+          float foamPatch = smoothstep(0.45, 0.75, fbm(wp * 1.6 + vec2(0.0, phase * 1.5)));
+          sea = mix(sea, vec3(0.85, 0.95, 0.95), lace * foamPatch * smoothstep(1.4, 0.2, dd) * 0.35 * smoothstep(0.15, 0.5, cf) * (1.0 - smoothstep(0.5, 0.9, cf)));
+          // sun glints
+          vec2 gc = floor(wp * 14.0);
+          float gh = hash(gc);
+          float gl = step(0.985, gh) * pow(max(0.0, sin(t * (1.5 + gh * 3.0) + gh * 40.0)), 12.0);
+          gl *= smoothstep(0.25, 0.0, length(fract(wp * 14.0) - 0.5));
+          sea += gl * 0.7 * smoothstep(0.3, 1.5, depth);
+          sea += ring * 0.08;
+          // darken the top for the white footer copy
+          sea *= 1.0 - 0.34 * smoothstep(0.9, 3.8, depth);
+          col = mix(col, sea, smoothstep(-0.02, -0.12, d));
+        } else {
+          col += ring * 0.03;
+        }
+
+        gl_FragColor = vec4(col, 1.0);
+        #include <colorspace_fragment>
+      }
+    `
+  });
+  const quad = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), material);
+  scene.add(quad);
+
+  // ---- Pointer ripples (positions in drawing-buffer pixels, origin bottom-left) ----
+  let next = 0, lastDrop = 0;
+  const drop = (e, strength) => {
+    const r = container.getBoundingClientRect();
+    const x = e.clientX - r.left, y = e.clientY - r.top;
+    if (x < 0 || y < 0 || x > r.width || y > r.height) return;
+    const pr = renderer.getPixelRatio();
+    ripples[next].set(x * pr, (r.height - y) * pr, uniforms.uTime.value, strength);
+    next = (next + 1) % MAX_RIPPLES;
+  };
+  const onMove = e => {
+    if (reduceMotion) return;
+    const now = performance.now();
+    if (now - lastDrop > 220) { lastDrop = now; drop(e, 0.45); }
+  };
+  const onDown = e => { if (!reduceMotion) drop(e, 1); };
+  window.addEventListener('pointermove', onMove, { passive: true });
+  window.addEventListener('pointerdown', onDown, { passive: true });
+
+  const render = () => renderer.render(scene, camera);
+
+  const resize = () => {
+    const w = Math.max(1, container.clientWidth), h = Math.max(1, container.clientHeight);
+    renderer.setSize(w, h, false);
+    renderer.getDrawingBufferSize(uniforms.uRes.value);
+    uniforms.uPR.value = renderer.getPixelRatio();
+    let shoreCss = h * 0.5;
+    if (shoreEl) {
+      const cr = container.getBoundingClientRect(), sr = shoreEl.getBoundingClientRect();
+      shoreCss = (cr.bottom - sr.top) + 125;          // CSS px from the bottom
+    }
+    uniforms.uShore.value = shoreCss * uniforms.uPR.value;
+    render();
+  };
+  const ro = new ResizeObserver(resize);
+  ro.observe(container);
+
+  let last = performance.now(), visible = true;
+  const frame = now => {
+    const dt = Math.min((now - last) / 1000, 0.1); last = now;
+    uniforms.uTime.value += dt;
+    render();
+  };
+  const updateLoop = () => {
+    const run = visible && !document.hidden && !reduceMotion;
+    if (run) last = performance.now();
+    renderer.setAnimationLoop(run ? frame : null);
+  };
+  const io = new IntersectionObserver(([entry]) => { visible = entry.isIntersecting; updateLoop(); });
+  io.observe(container);
+  document.addEventListener('visibilitychange', updateLoop);
+
+  resize();
+  updateLoop();
+
+  return {
+    destroy() {
+      renderer.setAnimationLoop(null);
+      io.disconnect();
+      ro.disconnect();
+      document.removeEventListener('visibilitychange', updateLoop);
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerdown', onDown);
+      quad.geometry.dispose();
+      material.dispose();
+      renderer.dispose();
+      renderer.domElement.remove();
+    }
+  };
+}
+
+mount(document.querySelector('[data-fx]'), { shoreEl: document.querySelector('[data-shore]') });
+</script>
+</body>
+</html>

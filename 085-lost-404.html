@@ -1,0 +1,405 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>085 · Lost in Space 404</title>
+<!--
+@title Lost in Space 404
+@category UI & Micro-interactions
+@use 404 error page of a developer platform: floating voxel "404", drifting debris, a search box and ways back
+@prompt Make a "lost in space" 404 page for a developer platform in Three.js. Build the number 404 from 47 rounded voxel blocks (one InstancedMesh of RoundedBoxGeometry laid out from a 5×7 bitmap font, peach-to-coral instance colors) floating in zero gravity, each bobbing on its own phase, among instanced faceted rocks, a ringed planet with canvas textures and a Points starfield, with camera parallax toward the pointer. Clicking empty space or a "Give it a nudge" button knocks the blocks apart on damped springs. The 404 sits on an empty HTML placeholder measured with getBoundingClientRect; the heading, a search form with an aria-live result and the links are real HTML. Make it website-ready: mount it into a container element with a ResizeObserver, cap the pixel ratio, pause rendering when it is off-screen or the tab is hidden, show a still frame for prefers-reduced-motion, and return a destroy() function that cleans everything up. One HTML file, Three.js from a CDN import map, no external assets.
+@tech InstancedMesh voxel text from a bitmap font, damped spring impulses, raycast to a plane, CanvasTexture planet and ring, Points starfield
+@stat 47 voxel blocks + 46 rocks (2 instanced draws), 1,400 stars, about 89k vertices, 5 draw calls
+@controls Move the cursor for parallax · Click empty space or press "Give it a nudge" to knock the blocks loose
+-->
+<style>
+  :root { --bg: #0a0f24; --ink: #f4f1ff; --muted: #a7abcf; --accent: #ffad7d; --line: rgba(244,241,255,.14); }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; background: var(--bg); color: var(--ink); font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+  a { color: inherit; text-decoration: none; }
+  .sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0; }
+
+  .space { position: relative; min-height: 100vh; min-height: 100svh; display: grid; grid-template-rows: auto 1fr auto; overflow: hidden; isolation: isolate;
+    background: radial-gradient(ellipse 70% 60% at 70% 40%, #1c2350 0%, #0f1533 45%, #0a0f24 100%); }
+  .fx { position: absolute; inset: 0; z-index: -1; }
+  .fx canvas { display: block; width: 100%; height: 100%; }
+  .fx::after { content: ""; position: absolute; inset: 0; pointer-events: none; background: linear-gradient(90deg, rgba(10,15,36,.82) 0%, rgba(10,15,36,.45) 38%, rgba(10,15,36,0) 60%); }
+
+  .nav { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 22px clamp(16px, 5vw, 64px); }
+  .logo { font-weight: 760; letter-spacing: -0.02em; font-size: 18px; display: flex; align-items: center; gap: 10px; }
+  .logo i { width: 22px; height: 22px; border-radius: 50%; border: 2px solid var(--accent); display: block; position: relative; }
+  .logo i::after { content: ""; position: absolute; width: 8px; height: 8px; border-radius: 50%; background: var(--accent); right: -5px; top: -3px; box-shadow: 0 0 10px var(--accent); }
+  .links { display: flex; gap: 26px; font-size: 14px; color: var(--muted); }
+  .links a:hover { color: var(--ink); }
+
+  .wrap { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.05fr); gap: clamp(20px, 4vw, 56px); align-items: center; padding: 8px clamp(16px, 5vw, 64px) 32px; }
+  .eyebrow { display: inline-flex; align-items: center; gap: 10px; font-size: 13px; font-family: ui-monospace, Menlo, Consolas, monospace; color: var(--accent); margin: 0 0 18px; }
+  .eyebrow::before { content: ""; width: 8px; height: 8px; border-radius: 50%; background: var(--accent); animation: blink 1.6s steps(2) infinite; }
+  @keyframes blink { 50% { opacity: .2; } }
+  @media (prefers-reduced-motion: reduce) { .eyebrow::before { animation: none; } }
+  h1 { font-size: clamp(2.3rem, 5vw, 4.2rem); line-height: 1.04; letter-spacing: -0.035em; margin: 0 0 18px; font-weight: 750; text-wrap: balance; }
+  .sub { font-size: clamp(1rem, 1.4vw, 1.12rem); line-height: 1.6; color: var(--muted); max-width: 46ch; margin: 0 0 26px; }
+
+  .search { display: flex; gap: 8px; max-width: 460px; padding: 6px; border: 1px solid var(--line); border-radius: 14px; background: rgba(16,22,52,.72); backdrop-filter: blur(6px); }
+  .search input { flex: 1; min-width: 0; font: inherit; font-size: 15px; color: var(--ink); background: transparent; border: 0; padding: 10px 10px; }
+  .search input::placeholder { color: #7d82ab; }
+  .search input:focus { outline: none; }
+  .search:focus-within { border-color: rgba(255,173,125,.6); }
+  .search button { font: inherit; font-size: 14px; font-weight: 650; border: 0; border-radius: 10px; padding: 10px 16px; background: rgba(244,241,255,.1); color: var(--ink); cursor: pointer; }
+  .status { min-height: 1.5em; font-size: 14px; color: var(--muted); margin: 10px 0 18px; }
+  .status b { color: var(--ink); }
+  .actions { display: flex; flex-wrap: wrap; gap: 12px; }
+  .btn { display: inline-flex; align-items: center; gap: 8px; font: inherit; font-size: 15px; font-weight: 650; padding: 13px 20px; border-radius: 12px; cursor: pointer; border: 0; }
+  .btn.primary { background: var(--accent); color: #2a1206; }
+  .btn.ghost { background: transparent; color: var(--ink); border: 1px solid var(--line); }
+  .btn:focus-visible, .search button:focus-visible, a:focus-visible { outline: 2px solid var(--ink); outline-offset: 3px; }
+  .visual { width: 100%; aspect-ratio: 16 / 9; }
+
+  .quick { display: flex; flex-wrap: wrap; gap: 8px 22px; list-style: none; margin: 0; padding: 18px clamp(16px, 5vw, 64px) 24px; border-top: 1px solid var(--line); font-size: 14px; color: var(--muted); }
+  .quick li:first-child { color: #7d82ab; }
+  .quick a { border-bottom: 1px solid transparent; }
+  .quick a:hover { color: var(--ink); border-color: currentColor; }
+
+  @media (max-width: 820px) {
+    .links { display: none; }
+    .fx::after { background: linear-gradient(180deg, rgba(10,15,36,0) 0%, rgba(10,15,36,0) 30%, rgba(10,15,36,.75) 52%, rgba(10,15,36,.9) 100%); }
+    .wrap { grid-template-columns: 1fr; gap: 6px; align-items: start; padding-top: 0; }
+    .visual { order: -1; aspect-ratio: 2 / 1; }
+  }
+</style>
+</head>
+<body>
+<section class="space">
+  <div class="fx" data-fx aria-hidden="true"></div>
+
+  <header class="nav">
+    <a class="logo" href="#"><i></i>Parsec Relay</a>
+    <nav class="links" aria-label="Main"><a href="#">Platform</a><a href="#">Docs</a><a href="#">Pricing</a><a href="#">Status</a></nav>
+    <a class="btn ghost" href="#" style="padding:9px 14px;font-size:14px">Dashboard</a>
+  </header>
+
+  <main class="wrap">
+    <div class="copy">
+      <p class="eyebrow">Error 404 · signal lost</p>
+      <h1>This page drifted out of orbit.</h1>
+      <p class="sub">The link may be broken, or the page moved during our last launch. Search the docs or head back to somewhere with gravity.</p>
+      <form class="search" id="search" role="search">
+        <label class="sr-only" for="q">Search Parsec Relay docs</label>
+        <input id="q" name="q" type="search" placeholder="Search docs, e.g. webhooks" autocomplete="off">
+        <button type="submit">Search</button>
+      </form>
+      <p class="status" id="status" aria-live="polite"></p>
+      <div class="actions">
+        <a class="btn primary" href="#">Back to home</a>
+        <button class="btn ghost" id="nudge" type="button">Give it a nudge</button>
+      </div>
+    </div>
+    <div class="visual" aria-hidden="true"></div>
+  </main>
+
+  <ul class="quick">
+    <li>Popular:</li>
+    <li><a href="#">Quickstart</a></li>
+    <li><a href="#">Webhooks</a></li>
+    <li><a href="#">Rate limits</a></li>
+    <li><a href="#">System status</a></li>
+    <li><a href="#">Contact support</a></li>
+  </ul>
+</section>
+
+<script type="importmap">
+{
+  "imports": {
+    "three": "https://cdn.jsdelivr.net/npm/three@0.186.1/build/three.module.js",
+    "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.186.1/examples/jsm/"
+  }
+}
+</script>
+
+<script type="module">
+import * as THREE from 'three';
+import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
+
+const FONT = {
+  '4': ['00010', '00110', '01010', '10010', '11111', '00010', '00010'],
+  '0': ['01110', '10001', '10011', '10101', '11001', '10001', '01110']
+};
+
+/**
+ * Floating voxel "404" with debris and stars.
+ * Usage: const fx = mount(el, { anchor, text, colors }); fx.nudge(); fx.destroy();
+ */
+function mount(container, { anchor = null, text = '404', colors = ['#ffe2b6', '#ffa77a', '#ff7466'], rocks = 46, starCount = 1400 } = {}) {
+  const reduceMotion = matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+  const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
+  renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+  renderer.setClearColor(0x000000, 0);
+  renderer.toneMapping = THREE.NeutralToneMapping;
+  container.appendChild(renderer.domElement);
+
+  const scene = new THREE.Scene();
+  const camera = new THREE.PerspectiveCamera(40, 1, 0.1, 200);
+  const CAM_Z = 30;
+  camera.position.set(0, 0, CAM_Z);
+
+  scene.add(new THREE.HemisphereLight('#b8c2ff', '#3a2448', 1.9));
+  const fill = new THREE.DirectionalLight('#ffd8c4', 1.1); fill.position.set(2, 1, 20); scene.add(fill);
+  const key = new THREE.DirectionalLight('#ffe4c8', 3.0); key.position.set(-8, 10, 12);
+  const rim = new THREE.DirectionalLight('#7088ff', 1.8); rim.position.set(10, -3, -8);
+  scene.add(key, rim);
+
+  // --- Voxel 404 ---------------------------------------------------------------------------
+  const homes = [];
+  const GAP = 1.6, CW = 5, CH = 7;
+  const totalW = text.length * CW + (text.length - 1) * GAP;
+  [...text].forEach((ch, ci) => {
+    const rows = FONT[ch] || FONT['0'];
+    rows.forEach((row, r) => [...row].forEach((bit, c) => {
+      if (bit === '1') homes.push(new THREE.Vector3(ci * (CW + GAP) + c - totalW / 2 + 0.5, (CH - 1) / 2 - r, 0));
+    }));
+  });
+  const N = homes.length;
+  const boxGeo = new RoundedBoxGeometry(0.92, 0.92, 0.92, 3, 0.17);
+  const boxMat = new THREE.MeshStandardMaterial({ roughness: 0.42, metalness: 0.05 });
+  const blocks = new THREE.InstancedMesh(boxGeo, boxMat, N);
+  blocks.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+  const cA = new THREE.Color(colors[0]), cB = new THREE.Color(colors[1]), cC = new THREE.Color(colors[2]), col = new THREE.Color();
+  const off = new Float32Array(N * 3), vel = new Float32Array(N * 3), rot = new Float32Array(N * 3), avel = new Float32Array(N * 3), phase = new Float32Array(N);
+  homes.forEach((h, i) => {
+    const u = (h.x + totalW / 2) / totalW, v = (h.y + CH / 2) / CH;
+    col.lerpColors(cA, cB, THREE.MathUtils.clamp(u * 1.2 - v * 0.3 + 0.1, 0, 1));
+    col.lerp(cC, Math.max(0, u - 0.55) * 1.4 * (1 - v));
+    col.offsetHSL(0, 0, (Math.random() - 0.5) * 0.06);
+    blocks.setColorAt(i, col);
+    phase[i] = Math.random() * Math.PI * 2;
+  });
+  const word = new THREE.Group();
+  word.add(blocks);
+  scene.add(word);
+
+  // --- Debris rocks --------------------------------------------------------------------------
+  const rockGeo = new THREE.IcosahedronGeometry(1, 0);
+  const rockMat = new THREE.MeshStandardMaterial({ color: '#59608f', roughness: 0.9, flatShading: true });
+  const rockMesh = new THREE.InstancedMesh(rockGeo, rockMat, rocks);
+  rockMesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+  const R = [];
+  for (let i = 0; i < rocks; i++) {
+    const s = 0.12 + Math.pow(Math.random(), 3) * 0.7;
+    R.push({
+      p: new THREE.Vector3((Math.random() - 0.5) * 60, (Math.random() - 0.5) * 34, -34 + Math.random() * 38),
+      v: new THREE.Vector3(0.25 + Math.random() * 0.5, (Math.random() - 0.5) * 0.25, 0),
+      r: new THREE.Euler(Math.random() * 6, Math.random() * 6, 0), w: new THREE.Vector3(Math.random(), Math.random(), Math.random()).multiplyScalar(0.6),
+      s: new THREE.Vector3(s * (0.8 + Math.random() * 0.5), s * (0.6 + Math.random() * 0.4), s)
+    });
+    rockMesh.setColorAt(i, col.set('#59608f').offsetHSL((Math.random() - 0.5) * 0.06, 0, (Math.random() - 0.5) * 0.12));
+  }
+  scene.add(rockMesh);
+
+  // --- Stars -------------------------------------------------------------------------------
+  const starGeo = new THREE.BufferGeometry();
+  const sp = new Float32Array(starCount * 3), sc = new Float32Array(starCount * 3);
+  for (let i = 0; i < starCount; i++) {
+    sp[i * 3] = (Math.random() - 0.5) * 220; sp[i * 3 + 1] = (Math.random() - 0.5) * 130; sp[i * 3 + 2] = -60 - Math.random() * 40;
+    col.setHSL(0.6 + Math.random() * 0.12, 0.6, 0.75 + Math.random() * 0.25);
+    sc[i * 3] = col.r; sc[i * 3 + 1] = col.g; sc[i * 3 + 2] = col.b;
+  }
+  starGeo.setAttribute('position', new THREE.BufferAttribute(sp, 3));
+  starGeo.setAttribute('color', new THREE.BufferAttribute(sc, 3));
+  const starMat = new THREE.PointsMaterial({ size: 0.28, vertexColors: true, transparent: true, opacity: 0.85, depthWrite: false });
+  const stars = new THREE.Points(starGeo, starMat);
+  scene.add(stars);
+
+  // --- Ringed planet -----------------------------------------------------------------------
+  const canvasTex = (w, h, draw) => {
+    const c = document.createElement('canvas'); c.width = w; c.height = h;
+    draw(c.getContext('2d'), w, h);
+    const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; return t;
+  };
+  const planetTex = canvasTex(512, 256, (g, w, h) => {
+    const grd = g.createLinearGradient(0, 0, 0, h);
+    [['#3d2f6e', 0], ['#7a5aa8', .22], ['#e59ab0', .38], ['#6b4f9a', .5], ['#f2c4a0', .62], ['#5a4790', .78], ['#2b2557', 1]].forEach(([cc, o]) => grd.addColorStop(o, cc));
+    g.fillStyle = grd; g.fillRect(0, 0, w, h);
+    for (let i = 0; i < 70; i++) { g.fillStyle = `rgba(255,255,255,${Math.random() * 0.07})`; g.fillRect(0, Math.random() * h, w, 1 + Math.random() * 4); }
+  });
+  const ringTex = canvasTex(512, 512, (g, w) => {
+    const c = w / 2;
+    for (let r = 0; r < c; r++) {
+      const u = r / c;
+      if (u < 0.62) continue;
+      const a = (0.25 + 0.55 * Math.abs(Math.sin(u * 40) * Math.sin(u * 13))) * Math.min(1, (u - 0.62) * 12) * Math.min(1, (1 - u) * 14);
+      g.strokeStyle = `rgba(255,214,190,${a.toFixed(3)})`; g.lineWidth = 1.2;
+      g.beginPath(); g.arc(c, c, r, 0, Math.PI * 2); g.stroke();
+    }
+  });
+  const planetGeo = new THREE.SphereGeometry(3, 48, 32);
+  const planetMat = new THREE.MeshStandardMaterial({ map: planetTex, roughness: 0.85 });
+  const planet = new THREE.Mesh(planetGeo, planetMat);
+  const ringGeo = new THREE.PlaneGeometry(13, 13);
+  const ringMat = new THREE.MeshBasicMaterial({ map: ringTex, transparent: true, side: THREE.DoubleSide, depthWrite: false, opacity: 0.85 });
+  const ringMesh = new THREE.Mesh(ringGeo, ringMat);
+  ringMesh.rotation.x = -Math.PI / 2;
+  const planetRig = new THREE.Group();
+  planetRig.add(planet, ringMesh);
+  planetRig.rotation.set(0.42, 0, -0.35);
+  scene.add(planetRig);
+
+  // --- Layout from the anchor element --------------------------------------------------------
+  let wordScale = 1, baseY = 0;
+  const layout = () => {
+    const r = container.getBoundingClientRect();
+    const visH = 2 * Math.tan(THREE.MathUtils.degToRad(camera.fov / 2)) * CAM_Z;
+    const k = visH / Math.max(1, r.height);
+    if (anchor) {
+      const a = anchor.getBoundingClientRect();
+      word.position.x = (a.left + a.width / 2 - r.left - r.width / 2) * k;
+      baseY = -(a.top + a.height / 2 - r.top - r.height / 2) * k;
+      wordScale = Math.min(a.width * 0.92 / totalW, a.height * 0.8 / CH) * k;
+    } else { word.position.x = 0; baseY = 0; wordScale = r.width * 0.6 / totalW * k; }
+    word.scale.setScalar(wordScale);
+    const visW = visH * r.width / Math.max(1, r.height);
+    const wide = r.width > 820;
+    // screen-space spot, pushed back to z = -18 (scale by depth so perspective keeps it there)
+    const depth = (CAM_Z + 18) / CAM_Z;
+    planetRig.position.set((wide ? 0.44 : 0.36) * visW * depth, (wide ? -0.36 : -0.3) * visH * depth, -18);
+    planetRig.scale.setScalar(wide ? 1.15 : 0.75);
+  };
+
+  // --- Pointer / nudge ---------------------------------------------------------------------
+  const pointer = new THREE.Vector2(), pointerTarget = new THREE.Vector2();
+  const ray = new THREE.Raycaster(), ndc = new THREE.Vector2(), hit = new THREE.Vector3(), local = new THREE.Vector3();
+  const plane = new THREE.Plane(new THREE.Vector3(0, 0, 1), 0);
+  const toNdc = e => { const r = container.getBoundingClientRect(); ndc.set(((e.clientX - r.left) / r.width) * 2 - 1, -((e.clientY - r.top) / r.height) * 2 + 1); };
+  const onMove = e => { toNdc(e); pointerTarget.copy(ndc); };
+  const impulse = (lx, ly, strength) => {
+    for (let i = 0; i < N; i++) {
+      const dx = homes[i].x + off[i * 3] - lx, dy = homes[i].y + off[i * 3 + 1] - ly;
+      const d = Math.hypot(dx, dy) + 0.6;
+      const f = strength / (1 + d * d * 0.08);
+      vel[i * 3] += dx / d * f; vel[i * 3 + 1] += dy / d * f; vel[i * 3 + 2] += f * (0.6 + Math.random() * 0.8);
+      avel[i * 3] += (Math.random() - 0.5) * f * 2.2; avel[i * 3 + 1] += (Math.random() - 0.5) * f * 2.2; avel[i * 3 + 2] += (Math.random() - 0.5) * f * 1.4;
+    }
+  };
+  const onDown = e => {
+    if (e.target.closest && e.target.closest('a, button, input, label, select, textarea, form')) return;
+    const r = container.getBoundingClientRect();
+    if (e.clientY < r.top || e.clientY > r.bottom) return;
+    toNdc(e);
+    ray.setFromCamera(ndc, camera);
+    if (!ray.ray.intersectPlane(plane, hit)) return;
+    local.copy(hit); word.worldToLocal(local);
+    impulse(local.x, local.y, 9);
+  };
+  window.addEventListener('pointermove', onMove, { passive: true });
+  window.addEventListener('pointerdown', onDown);
+
+  // --- Simulation ----------------------------------------------------------------------------
+  const dummy = new THREE.Object3D();
+  let time = 4;
+  const writeBlocks = () => {
+    for (let i = 0; i < N; i++) {
+      const k = i * 3, ph = phase[i];
+      dummy.position.set(homes[i].x + off[k], homes[i].y + off[k + 1] + Math.sin(time * 0.9 + ph) * 0.07, off[k + 2] + Math.sin(time * 0.6 + ph * 1.3) * 0.12);
+      dummy.rotation.set(rot[k] + Math.sin(time * 0.7 + ph) * 0.07, rot[k + 1] + Math.cos(time * 0.5 + ph) * 0.07, rot[k + 2]);
+      dummy.scale.setScalar(1);
+      dummy.updateMatrix();
+      blocks.setMatrixAt(i, dummy.matrix);
+    }
+    blocks.instanceMatrix.needsUpdate = true;
+  };
+  const writeRocks = dt => {
+    for (let i = 0; i < rocks; i++) {
+      const o = R[i];
+      o.p.addScaledVector(o.v, dt);
+      if (o.p.x > 32) o.p.x = -32;
+      o.r.x += o.w.x * dt; o.r.y += o.w.y * dt;
+      dummy.position.copy(o.p); dummy.rotation.copy(o.r); dummy.scale.copy(o.s);
+      dummy.updateMatrix();
+      rockMesh.setMatrixAt(i, dummy.matrix);
+    }
+    rockMesh.instanceMatrix.needsUpdate = true;
+  };
+  const step = dt => {
+    time += dt;
+    const K = 5.5, C = 1.7;
+    for (let k = 0; k < N * 3; k++) {
+      vel[k] += (-K * off[k] - C * vel[k]) * dt; off[k] += vel[k] * dt;
+      avel[k] += (-K * 0.8 * rot[k] - C * avel[k]) * dt; rot[k] += avel[k] * dt;
+    }
+    pointer.lerp(pointerTarget, Math.min(1, dt * 2));
+    word.position.y = baseY + Math.sin(time * 0.5) * 0.35 * wordScale;
+    word.rotation.set(Math.sin(time * 0.31) * 0.08 - pointer.y * 0.16, Math.sin(time * 0.23) * 0.22 + pointer.x * 0.3, Math.sin(time * 0.17) * 0.05);
+    planet.rotation.y += dt * 0.05;
+    camera.position.x = pointer.x * 1.6; camera.position.y = pointer.y * 1.0;
+    camera.lookAt(0, 0, -8);
+    writeBlocks();
+    writeRocks(dt);
+  };
+
+  const render = () => renderer.render(scene, camera);
+  const resize = () => {
+    const w = Math.max(1, container.clientWidth), h = Math.max(1, container.clientHeight);
+    renderer.setSize(w, h, false);
+    camera.aspect = w / h;
+    camera.updateProjectionMatrix();
+    layout();
+    step(0);
+    render();
+  };
+  const ro = new ResizeObserver(resize);
+  ro.observe(container);
+  if (anchor) ro.observe(anchor);
+
+  let last = performance.now(), visible = true;
+  const frame = now => {
+    const dt = Math.min(Math.max((now - last) / 1000, 0), 0.1); last = now;
+    step(dt);
+    render();
+  };
+  const updateLoop = () => {
+    const run = visible && !document.hidden && !reduceMotion;
+    if (run) last = performance.now();
+    renderer.setAnimationLoop(run ? frame : null);
+  };
+  const io = new IntersectionObserver(([entry]) => { visible = entry.isIntersecting; updateLoop(); });
+  io.observe(container);
+  document.addEventListener('visibilitychange', updateLoop);
+
+  resize();
+  updateLoop();
+
+  return {
+    nudge() { if (!reduceMotion) impulse(0, -1, 11); },
+    destroy() {
+      renderer.setAnimationLoop(null);
+      io.disconnect();
+      ro.disconnect();
+      document.removeEventListener('visibilitychange', updateLoop);
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerdown', onDown);
+      [boxGeo, rockGeo, starGeo, planetGeo, ringGeo].forEach(g => g.dispose());
+      [boxMat, rockMat, starMat, planetMat, ringMat].forEach(m => m.dispose());
+      planetTex.dispose(); ringTex.dispose();
+      blocks.dispose(); rockMesh.dispose();
+      renderer.dispose();
+      renderer.domElement.remove();
+    }
+  };
+}
+
+const fx = mount(document.querySelector('[data-fx]'), { anchor: document.querySelector('.visual') });
+document.getElementById('nudge').addEventListener('click', () => fx.nudge());
+
+const status = document.getElementById('status');
+document.getElementById('search').addEventListener('submit', e => {
+  e.preventDefault();
+  const q = document.getElementById('q').value.trim();
+  if (!q) { status.textContent = 'Type a word or two to search the docs.'; return; }
+  status.textContent = '';
+  const b = document.createElement('b'); b.textContent = `“${q}”`;
+  status.append('Nothing called ', b, ' up here yet. Try Quickstart or Webhooks below.');
+});
+</script>
+</body>
+</html>

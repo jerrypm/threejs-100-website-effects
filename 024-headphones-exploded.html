@@ -1,0 +1,528 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>024 · Exploded View</title>
+<!--
+@title Exploded View
+@category Product Showcase
+@use Headphones product page, the "what's inside" spec section with an exploded view and numbered callouts
+@prompt Build the "what's inside" spec section of a headphones page in Three.js on deep navy with lime accents, next to a numbered spec list. Model the headphones from LatheGeometry cups and driver cones, TorusGeometry cushions and yokes, CanvasTexture circuit board, battery and cover plate, and a TubeGeometry headband, lit by RoomEnvironment through PMREMGenerator over a blueprint grid. A range slider and an Explode / Assemble button drive a staggered, eased explode along the cup axis. Numbered HTML callouts with SVG leader lines follow projected anchors and stay inside the stage. Colorway buttons recolor it; dragging rotates it (touch-action: pan-y). Make it website-ready: mount it into a container element with a ResizeObserver, cap the pixel ratio, pause rendering when it is off-screen or the tab is hidden, show a still frame for prefers-reduced-motion, and return a destroy() function that cleans everything up. One HTML file, Three.js from a CDN import map, no external assets.
+@tech LatheGeometry and TubeGeometry parts, staggered explode animation, projected HTML callouts with SVG leader lines, CanvasTexture details, RoomEnvironment PMREM
+@stat 28 meshes, about 28k triangles, 5 projected callouts
+@controls Drag the slider or press Explode / Assemble · Drag the model to rotate · Colorway buttons recolor the headphones
+-->
+<style>
+  :root { --bg: #0a0f1d; --panel: #111829; --ink: #e9edf5; --muted: #8f9ab2; --line: rgba(233,237,245,.12); --accent: #d8ff4f; }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; background: var(--bg); color: var(--ink); font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+  a { color: inherit; text-decoration: none; }
+  button { font: inherit; color: inherit; }
+
+  .nav { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 18px clamp(16px, 4vw, 48px); border-bottom: 1px solid var(--line); }
+  .logo { font-weight: 800; font-size: 18px; letter-spacing: -0.02em; display: flex; align-items: center; gap: 10px; }
+  .logo i { width: 20px; height: 20px; border-radius: 50%; border: 5px solid var(--accent); display: block; }
+  .tabs { display: flex; gap: 24px; font-size: 14px; color: var(--muted); }
+  .tabs a[aria-current] { color: var(--ink); }
+  .nav .buy { font-size: 14px; font-weight: 650; background: var(--accent); color: #0a0f1d; padding: 9px 16px; border-radius: 999px; }
+
+  .spec { display: grid; grid-template-columns: minmax(0, .8fr) minmax(0, 1.5fr); gap: clamp(20px, 3vw, 40px); padding: clamp(20px, 3vw, 36px) clamp(16px, 4vw, 48px) 40px; align-items: start; }
+  .head { display: flex; flex-direction: column; gap: 22px; padding-top: 12px; }
+  .eyebrow { font-size: 12px; letter-spacing: .18em; text-transform: uppercase; color: var(--accent); font-weight: 700; margin: 0 0 12px; }
+  h1 { font-size: clamp(2.2rem, 3.6vw, 3.4rem); line-height: 1; letter-spacing: -0.04em; margin: 0 0 14px; font-weight: 760; }
+  .lede { color: var(--muted); max-width: 52ch; line-height: 1.6; margin: 0; }
+  .buybox { display: flex; align-items: center; gap: 16px; flex-wrap: wrap; }
+  .price { margin: 0; }
+  .price b { font-size: 28px; letter-spacing: -0.02em; display: block; }
+  .price span { font-size: 13px; color: var(--muted); }
+  .add { border: 0; background: var(--ink); color: var(--bg); font-weight: 700; padding: 14px 22px; border-radius: 999px; cursor: pointer; }
+
+  .stage { position: relative; height: calc(100svh - 61px - 64px); min-height: 520px; max-height: 820px; border-radius: 26px; border: 1px solid var(--line); background: radial-gradient(60% 70% at 50% 45%, #18223a 0%, #0e1426 60%, #0a0f1d 100%); overflow: hidden; }
+  .fx { position: absolute; inset: 0; }
+  .fx canvas { display: block; width: 100%; height: 100%; touch-action: pan-y; cursor: grab; }
+  .fx canvas:active { cursor: grabbing; }
+  .callouts { position: absolute; inset: 0; pointer-events: none; }
+  .callouts svg { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; }
+  .callouts line { stroke: var(--accent); stroke-width: 1; stroke-opacity: .75; }
+  .callouts circle { fill: var(--accent); }
+  .co { position: absolute; left: 0; top: 0; display: flex; align-items: center; gap: 8px; white-space: nowrap; font-size: 13px; font-weight: 600; background: rgba(10,15,29,.82); border: 1px solid rgba(216,255,79,.35); padding: 5px 10px 5px 5px; border-radius: 999px; backdrop-filter: blur(4px); will-change: transform; }
+  .co .n { width: 20px; height: 20px; border-radius: 50%; background: var(--accent); color: #0a0f1d; font-size: 11px; font-weight: 800; display: grid; place-items: center; }
+
+  .bar { position: absolute; left: 16px; right: 16px; bottom: 16px; display: flex; gap: 12px; align-items: center; flex-wrap: wrap; justify-content: space-between; }
+  .ctrl { display: flex; align-items: center; gap: 12px; background: rgba(10,15,29,.78); border: 1px solid var(--line); padding: 8px 10px 8px 16px; border-radius: 999px; backdrop-filter: blur(6px); }
+  .ctrl label { font-size: 13px; color: var(--muted); }
+  input[type=range] { width: clamp(110px, 18vw, 220px); accent-color: var(--accent); }
+  .toggle { border: 0; background: var(--accent); color: #0a0f1d; font-weight: 700; font-size: 13px; padding: 9px 14px; border-radius: 999px; cursor: pointer; min-width: 92px; }
+  .colors { display: flex; gap: 6px; background: rgba(10,15,29,.78); border: 1px solid var(--line); padding: 6px; border-radius: 999px; }
+  .colors button { border: 0; background: transparent; font-size: 13px; padding: 7px 12px; border-radius: 999px; cursor: pointer; color: var(--muted); display: flex; gap: 7px; align-items: center; }
+  .colors button i { width: 12px; height: 12px; border-radius: 50%; background: var(--c); display: block; }
+  .colors button[aria-pressed="true"] { background: rgba(233,237,245,.1); color: var(--ink); }
+  button:focus-visible, input:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+
+  .list { display: grid; gap: 0; border-top: 1px solid var(--line); margin: 0; }
+  .list div { display: grid; grid-template-columns: 28px 1fr; column-gap: 10px; padding: 11px 0; border-bottom: 1px solid var(--line); }
+  .list .n { grid-row: span 2; display: inline-grid; place-items: center; width: 20px; height: 20px; border-radius: 50%; background: var(--accent); color: #0a0f1d; font-size: 11px; font-weight: 800; margin-top: 1px; }
+  .list b { display: block; font-size: 14px; }
+  .list span:not(.n) { font-size: 13px; color: var(--muted); line-height: 1.5; }
+
+  @media (max-width: 1100px) and (min-width: 861px) { .lede { font-size: 15px; } h1 { font-size: 2.4rem; } }
+  @media (max-width: 860px) {
+    .tabs { display: none; }
+    .spec { grid-template-columns: 1fr; }
+    .head { display: contents; }
+    .head > div:first-child { order: 1; } .stage { order: 2; } .buybox { order: 3; } .list { order: 4; }
+    .co { padding: 4px; } .co .t { display: none; }
+    .stage { height: 64svh; min-height: 420px; }
+    .bar { left: 10px; right: 10px; bottom: 10px; gap: 8px; }
+    .ctrl { padding-left: 12px; }
+  }
+</style>
+</head>
+<body>
+<nav class="nav" aria-label="Product">
+  <a class="logo" href="#"><i></i>Halden</a>
+  <div class="tabs"><a href="#">Overview</a><a href="#" aria-current="page">Tech specs</a><a href="#">Compare</a><a href="#">Reviews</a></div>
+  <a class="buy" href="#">Buy</a>
+</nav>
+
+<section class="spec" aria-labelledby="h">
+  <div class="head">
+    <div>
+      <p class="eyebrow">Halden One · Inside</p>
+      <h1 id="h">Take it apart.<br>We already did.</h1>
+      <p class="lede">Every layer of the Halden One is replaceable with a single screwdriver, from the cushions to the battery. Slide to see how it goes together.</p>
+    </div>
+    <div class="buybox">
+      <p class="price"><b>$349</b><span>Free 2-day shipping</span></p>
+      <button class="add" id="add">Add to cart</button>
+    </div>
+    <div class="list">
+      <div><span class="n">1</span><b>40 mm beryllium drivers</b><span>4 Hz–40 kHz, tuned for flat mids.</span></div>
+      <div><span class="n">2</span><b>Memory-foam cushions</b><span>Magnetic, swap in 5 seconds.</span></div>
+      <div><span class="n">3</span><b>Hybrid ANC, 8 mics</b><span>Adapts 50 times a second.</span></div>
+      <div><span class="n">4</span><b>60-hour battery</b><span>10 min charge = 6 hours.</span></div>
+      <div><span class="n">5</span><b>Aluminium headband</b><span>254 g, slides 32 mm per side.</span></div>
+    </div>
+  </div>
+
+  <div class="stage">
+    <div class="fx" data-fx role="img" aria-label="Exploded 3D view of the Halden One headphones"></div>
+    <div class="bar">
+      <div class="ctrl">
+        <label for="explode">Explode</label>
+        <input id="explode" type="range" min="0" max="100" value="100">
+        <button class="toggle" id="toggle">Assemble</button>
+      </div>
+      <div class="colors" role="group" aria-label="Colorway">
+        <button data-c="0" aria-pressed="true" style="--c:#d8cdbd"><i></i>Sand</button>
+        <button data-c="1" aria-pressed="false" style="--c:#4a505a"><i></i>Graphite</button>
+        <button data-c="2" aria-pressed="false" style="--c:#a9b8a4"><i></i>Sage</button>
+      </div>
+    </div>
+  </div>
+</section>
+
+<script type="importmap">
+{
+  "imports": {
+    "three": "https://cdn.jsdelivr.net/npm/three@0.186.1/build/three.module.js",
+    "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.186.1/examples/jsm/"
+  }
+}
+</script>
+
+<script type="module">
+import * as THREE from 'three';
+import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
+import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
+
+const COLORWAYS = [
+  { shell: '#d8cdbd', pad: '#b3a692', metal: '#d2ccc2' },
+  { shell: '#4a505a', pad: '#2c3037', metal: '#9aa0a8' },
+  { shell: '#a9b8a4', pad: '#87977f', metal: '#c9cec6' }
+];
+
+/**
+ * Exploded headphones with projected callouts.
+ * Usage: const fx = mount(el, { colorway: 0, callouts }); fx.setExplode(0..1, animate); fx.setColorway(i); fx.destroy();
+ */
+function mount(container, {
+  colorway = 0,
+  accent = '#d8ff4f',
+  callouts = [
+    { text: '40 mm beryllium driver', part: 'driverR', offset: [-40, 118] },
+    { text: 'Memory-foam cushion', part: 'cushionL', offset: [-120, 104] },
+    { text: 'Hybrid ANC · 8 mics', part: 'pcbR', offset: [30, -128] },
+    { text: '60-hour battery', part: 'batteryR', offset: [56, 112] },
+    { text: 'Aluminium headband', part: 'band', offset: [-150, -26] }
+  ],
+  onExplode = () => {},
+  bottomInset = () => 0        // px kept free at the bottom of the stage (e.g. for a control bar)
+} = {}) {
+  const reduceMotion = matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+  const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
+  renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+  renderer.toneMapping = THREE.NeutralToneMapping;
+  container.appendChild(renderer.domElement);
+  const canvas = renderer.domElement;
+
+  const scene = new THREE.Scene();
+  const pmrem = new THREE.PMREMGenerator(renderer);
+  const room = new RoomEnvironment();
+  const envTex = pmrem.fromScene(room, 0.04).texture;
+  scene.environment = envTex;
+  scene.environmentIntensity = 0.9;
+  room.dispose(); pmrem.dispose();
+  const key = new THREE.DirectionalLight(0xffffff, 1.6); key.position.set(2, 4, 4); scene.add(key);
+  const rim = new THREE.DirectionalLight(accent, 1.4); rim.position.set(-4, 1.5, -3); scene.add(rim);
+
+  const camera = new THREE.PerspectiveCamera(30, 1, 0.1, 60);
+
+  const textures = [];
+  const tex = (w, h, draw, srgb = true) => {
+    const c = document.createElement('canvas'); c.width = w; c.height = h;
+    draw(c.getContext('2d'), w, h);
+    const t = new THREE.CanvasTexture(c);
+    if (srgb) t.colorSpace = THREE.SRGBColorSpace;
+    t.anisotropy = 4; textures.push(t);
+    return t;
+  };
+
+  // ---------- textures ----------
+  const coneTex = tex(32, 256, (g, w, h) => {
+    g.fillStyle = '#2b2f36'; g.fillRect(0, 0, w, h);
+    for (let y = 0; y < h; y += 10) { g.fillStyle = y % 20 ? 'rgba(255,255,255,.08)' : 'rgba(0,0,0,.25)'; g.fillRect(0, y, w, 4); }
+  });
+  const grillTex = tex(256, 256, (g, w, h) => {
+    g.fillStyle = '#1b1f27'; g.fillRect(0, 0, w, h);
+    g.fillStyle = '#3a404c';
+    for (let y = 6; y < h; y += 10) for (let x = (y / 10 % 2) * 5 + 6; x < w; x += 10) { g.beginPath(); g.arc(x, y, 2.6, 0, 7); g.fill(); }
+  });
+  grillTex.wrapS = grillTex.wrapT = THREE.RepeatWrapping; grillTex.repeat.set(2, 2);
+  const pcbTex = tex(256, 256, (g, w, h) => {
+    g.fillStyle = '#123b34'; g.fillRect(0, 0, w, h);
+    g.strokeStyle = '#d6b45c'; g.lineWidth = 2;
+    for (let i = 0; i < 26; i++) {
+      let x = Math.random() * w, y = Math.random() * h;
+      g.beginPath(); g.moveTo(x, y);
+      for (let k = 0; k < 3; k++) { if (k % 2) x += (Math.random() - .5) * 120; else y += (Math.random() - .5) * 120; g.lineTo(x, y); }
+      g.stroke();
+      g.fillStyle = '#d6b45c'; g.beginPath(); g.arc(x, y, 3.5, 0, 7); g.fill();
+    }
+    g.fillStyle = '#0b0d10'; g.fillRect(90, 90, 76, 76);
+    g.fillStyle = '#0b0d10'; g.fillRect(30, 180, 40, 30); g.fillRect(186, 40, 34, 46);
+    g.fillStyle = '#d8ff4f'; g.font = '700 14px system-ui, sans-serif'; g.fillText('HX-3', 108, 134);
+  });
+  const battTex = tex(256, 256, (g, w, h) => {
+    g.fillStyle = '#2e4a7a'; g.fillRect(0, 0, w, h);
+    g.fillStyle = 'rgba(255,255,255,.9)'; g.font = '800 34px system-ui, sans-serif'; g.textAlign = 'center';
+    g.fillText('Li-ion', w / 2, 110); g.font = '600 22px system-ui, sans-serif'; g.fillText('3.7 V · 1,100 mAh', w / 2, 150);
+    g.fillStyle = '#d8ff4f'; g.fillRect(w / 2 - 40, 176, 80, 6);
+  });
+  const coverTex = tex(512, 512, (g, w, h) => {
+    g.fillStyle = '#ffffff'; g.fillRect(0, 0, w, h);
+    // brushed radial finish
+    for (let i = 0; i < 900; i++) {
+      const r = Math.random() * w / 2;
+      g.strokeStyle = `rgba(0,0,0,${Math.random() * .06})`; g.lineWidth = 1;
+      g.beginPath(); g.arc(w / 2, h / 2, r, 0, Math.PI * 2); g.stroke();
+    }
+    // engraved logo ring
+    g.strokeStyle = 'rgba(0,0,0,.35)'; g.lineWidth = 16; g.beginPath(); g.arc(w / 2, h / 2, 54, 0, 7); g.stroke();
+    g.strokeStyle = 'rgba(255,255,255,.6)'; g.lineWidth = 3; g.beginPath(); g.arc(w / 2, h / 2 + 2, 62, 0.2, Math.PI - 0.2); g.stroke();
+  });
+  const floorTex = tex(1024, 1024, (g, w, h) => {
+    g.clearRect(0, 0, w, h);
+    g.strokeStyle = 'rgba(160,190,255,.35)'; g.lineWidth = 1.5;
+    for (let i = 0; i <= w; i += 32) { g.beginPath(); g.moveTo(i, 0); g.lineTo(i, h); g.stroke(); g.beginPath(); g.moveTo(0, i); g.lineTo(w, i); g.stroke(); }
+    g.strokeStyle = 'rgba(216,255,79,.35)'; g.lineWidth = 2;
+    g.beginPath(); g.arc(w / 2, h / 2, 250, 0, 7); g.stroke();
+    g.setLineDash([8, 10]); g.beginPath(); g.arc(w / 2, h / 2, 330, 0, 7); g.stroke(); g.setLineDash([]);
+    // fade out to the edges
+    g.globalCompositeOperation = 'destination-in';
+    const grd = g.createRadialGradient(w / 2, h / 2, 0, w / 2, h / 2, w / 2);
+    grd.addColorStop(0, 'rgba(0,0,0,1)'); grd.addColorStop(.55, 'rgba(0,0,0,.6)'); grd.addColorStop(1, 'rgba(0,0,0,0)');
+    g.fillStyle = grd; g.fillRect(0, 0, w, h);
+  });
+  const glowTex = tex(256, 256, (g, w, h) => {
+    const grd = g.createRadialGradient(w / 2, h / 2, 0, w / 2, h / 2, w / 2);
+    grd.addColorStop(0, 'rgba(0,0,0,.6)'); grd.addColorStop(.5, 'rgba(0,0,0,.25)'); grd.addColorStop(1, 'rgba(0,0,0,0)');
+    g.fillStyle = grd; g.fillRect(0, 0, w, h);
+  });
+
+  // ---------- materials ----------
+  const CW = COLORWAYS[colorway];
+  const shellMat = new THREE.MeshPhysicalMaterial({ color: CW.shell, roughness: 0.5, clearcoat: 0.35, clearcoatRoughness: 0.3, side: THREE.DoubleSide });
+  const padMat = new THREE.MeshPhysicalMaterial({ color: CW.pad, roughness: 0.88, sheen: 1, sheenRoughness: 0.5, sheenColor: new THREE.Color(0xffffff) });
+  const metalMat = new THREE.MeshPhysicalMaterial({ color: CW.metal, metalness: 1, roughness: 0.3 });
+  const coverMat = new THREE.MeshPhysicalMaterial({ color: CW.metal, map: coverTex, metalness: 1, roughness: 0.28 });
+  const grillMat = new THREE.MeshStandardMaterial({ map: grillTex, roughness: 0.8, side: THREE.DoubleSide });
+  const coneMat = new THREE.MeshStandardMaterial({ map: coneTex, roughness: 0.45, metalness: 0.3, side: THREE.DoubleSide });
+  const domeMat = new THREE.MeshPhysicalMaterial({ color: '#d9c7a0', metalness: 1, roughness: 0.18 });
+  const darkMetal = new THREE.MeshStandardMaterial({ color: '#30343b', metalness: 0.9, roughness: 0.35 });
+  const pcbMat = new THREE.MeshStandardMaterial({ map: pcbTex, roughness: 0.55, metalness: 0.1 });
+  const battMat = new THREE.MeshStandardMaterial({ map: battTex, roughness: 0.4 });
+
+  // ---------- shared geometries ----------
+  const toX = g => g.rotateZ(-Math.PI / 2);    // lathe/cylinder axis y -> +x
+  const shellGeo = toX(new THREE.LatheGeometry([[0.45, -0.1], [0.5, -0.085], [0.525, -0.01], [0.515, 0.08], [0.47, 0.15], [0.39, 0.195], [0.345, 0.2], [0.33, 0.19]].map(([r, h]) => new THREE.Vector2(r, h)), 96));
+  const cushionGeo = new THREE.TorusGeometry(0.37, 0.1, 24, 72); cushionGeo.rotateY(Math.PI / 2); cushionGeo.scale(0.75, 1, 1);
+  const grillGeo = new THREE.CircleGeometry(0.38, 64); grillGeo.rotateY(-Math.PI / 2);
+  const coneGeo = toX(new THREE.LatheGeometry([[0.36, 0], [0.33, 0.006], [0.25, 0.024], [0.15, 0.045], [0.075, 0.062]].map(([r, h]) => new THREE.Vector2(r, h)), 64));
+  const surroundGeo = new THREE.TorusGeometry(0.35, 0.02, 10, 64); surroundGeo.rotateY(Math.PI / 2);
+  const domeGeo = new THREE.SphereGeometry(0.08, 32, 12, 0, Math.PI * 2, 0, Math.PI / 2); domeGeo.rotateZ(Math.PI / 2); domeGeo.scale(0.6, 1, 1);
+  const magnetGeo = toX(new THREE.CylinderGeometry(0.13, 0.13, 0.05, 40));
+  const pcbGeo = new RoundedBoxGeometry(0.025, 0.42, 0.34, 2, 0.01);
+  const battGeo = new RoundedBoxGeometry(0.06, 0.3, 0.22, 3, 0.02);
+  const coverGeo = toX(new THREE.CylinderGeometry(0.335, 0.335, 0.03, 72));
+  const yokeGeo = new THREE.TorusGeometry(0.58, 0.022, 12, 64, Math.PI); yokeGeo.rotateY(Math.PI / 2);
+  const sliderGeo = new RoundedBoxGeometry(0.045, 0.3, 0.07, 3, 0.02);
+
+  const meshes = [];
+  const M = (geo, mat, parent) => { const m = new THREE.Mesh(geo, mat); parent.add(m); meshes.push(m); return m; };
+
+  // ---------- assemble ----------
+  const model = new THREE.Group();
+  scene.add(model);
+  const parts = [];   // { obj, base: Vector3, dir: Vector3 (exploded offset), delay }
+  const named = {};
+  const part = (name, obj, offset, delay) => {
+    parts.push({ obj, base: obj.position.clone(), off: offset, delay });
+    if (name) named[name] = obj;
+    return obj;
+  };
+
+  const CUP_X = 0.8;
+  [1, -1].forEach(side => {
+    const cup = new THREE.Group();
+    cup.position.x = CUP_X * side;
+    if (side < 0) cup.rotation.y = Math.PI;      // local +x always points away from the head
+    cup.scale.y = 1.12;
+    model.add(cup);
+    const S = side > 0 ? 'R' : 'L';
+    const g = (x) => { const o = new THREE.Group(); o.position.x = x; cup.add(o); return o; };
+
+    const cushion = g(-0.17); M(cushionGeo, padMat, cushion);
+    part('cushion' + S, cushion, new THREE.Vector3(-0.4, 0, 0), 0.0);
+    const grill = g(-0.1); M(grillGeo, grillMat, grill);
+    part('grill' + S, grill, new THREE.Vector3(-0.22, 0, 0), 0.05);
+    const driver = g(-0.08);
+    M(coneGeo, coneMat, driver); M(surroundGeo, darkMetal, driver);
+    const dome = M(domeGeo, domeMat, driver); dome.position.x = 0.062;
+    const mag = M(magnetGeo, darkMetal, driver); mag.position.x = 0.09;
+    part('driver' + S, driver, new THREE.Vector3(-0.05, 0, 0), 0.1);
+    const pcb = g(0.06); M(pcbGeo, pcbMat, pcb);
+    part('pcb' + S, pcb, new THREE.Vector3(0.24, 0, 0), 0.15);
+    const batt = g(0.12); M(battGeo, battMat, batt);
+    part('battery' + S, batt, new THREE.Vector3(0.44, 0, 0), 0.2);
+    const shell = g(0); M(shellGeo, shellMat, shell);
+    part('shell' + S, shell, new THREE.Vector3(0.64, 0, 0), 0.25);
+    const cover = g(0.212); M(coverGeo, [metalMat, coverMat, metalMat], cover);
+    part('cover' + S, cover, new THREE.Vector3(0.92, 0, 0), 0.3);
+    const yoke = g(0.03); M(yokeGeo, metalMat, yoke);
+    part(null, yoke, new THREE.Vector3(0, 0.12 / 1.12, 0), 0.2);
+  });
+
+  // headband: metal band + padded inner band, plus the two sliders
+  const bandCurve = new THREE.EllipseCurve(0, 0.84, CUP_X, 0.74, 0, Math.PI);
+  const arc3 = (curve, a0 = 0, a1 = 1) => new THREE.CatmullRomCurve3(Array.from({ length: 41 }, (_, i) => { const p = curve.getPoint(a0 + (a1 - a0) * i / 40); return new THREE.Vector3(p.x, p.y, 0); }));
+  const bandGeo = new THREE.TubeGeometry(arc3(bandCurve), 120, 0.03, 12, false); bandGeo.scale(1, 1, 1.5);
+  const padCurve = new THREE.EllipseCurve(0, 0.84, CUP_X - 0.07, 0.67, 0, Math.PI);
+  const padGeo = new THREE.TubeGeometry(arc3(padCurve, 0.13, 0.87), 100, 0.055, 16, false); padGeo.scale(1, 1, 1.75);
+  const band = new THREE.Group(); M(bandGeo, metalMat, band); model.add(band);
+  part('band', band, new THREE.Vector3(0, 0.5, 0), 0.3);
+  const pad = new THREE.Group(); M(padGeo, padMat, pad); model.add(pad);
+  part(null, pad, new THREE.Vector3(0, 0.26, 0), 0.25);
+  [1, -1].forEach(side => {
+    const s = new THREE.Group(); s.position.set(side * (CUP_X + 0.03), 0.8, 0); M(sliderGeo, metalMat, s); model.add(s);
+    part(null, s, new THREE.Vector3(0, 0.3, 0), 0.22);
+  });
+
+  // floor grid + soft shadow
+  const floorMat = new THREE.MeshBasicMaterial({ map: floorTex, transparent: true, depthWrite: false, toneMapped: false, opacity: 0.5 });
+  const floor = new THREE.Mesh(new THREE.PlaneGeometry(7, 7), floorMat);
+  floor.rotation.x = -Math.PI / 2; floor.position.y = -0.98;
+  scene.add(floor);
+  const glowMat = new THREE.MeshBasicMaterial({ map: glowTex, transparent: true, depthWrite: false, toneMapped: false });
+  const glow = new THREE.Mesh(new THREE.PlaneGeometry(1, 1), glowMat);
+  glow.rotation.x = -Math.PI / 2; glow.position.y = -0.975; glow.scale.set(3.4, 1.6, 1);
+  scene.add(glow);
+
+  // ---------- callouts (HTML, positioned from projected anchors) ----------
+  const overlay = document.createElement('div'); overlay.className = 'callouts'; overlay.setAttribute('aria-hidden', 'true');
+  const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+  overlay.appendChild(svg);
+  container.appendChild(overlay);
+  const anchors = callouts.map((c, i) => {
+    const anchor = new THREE.Object3D();
+    if (c.part === 'band') anchor.position.set(-0.52, 0.84 + 0.74 * Math.sin(Math.acos(0.52 / CUP_X)), 0);
+    named[c.part].add(anchor);
+    const el = document.createElement('div'); el.className = 'co';
+    el.innerHTML = `<span class="n">${i + 1}</span><span class="t"></span>`;
+    el.querySelector('.t').textContent = c.text;
+    overlay.appendChild(el);
+    const line = document.createElementNS('http://www.w3.org/2000/svg', 'line');
+    const dot = document.createElementNS('http://www.w3.org/2000/svg', 'circle'); dot.setAttribute('r', '3.5');
+    svg.append(line, dot);
+    return { anchor, el, line, dot, offset: c.offset, w: 0, h: 0 };
+  });
+  let safeBottom = 0;
+  const measure = () => { safeBottom = bottomInset(); anchors.forEach(a => { a.w = a.el.offsetWidth; a.h = a.el.offsetHeight; }); };   // cached: no layout reads per frame
+  const v = new THREE.Vector3();
+  let cw = 1, ch = 1;
+  const placeCallouts = alpha => {
+    const small = cw < 700, k = small ? 0.5 : 1;
+    overlay.style.opacity = alpha.toFixed(3);
+    for (const a of anchors) {
+      a.anchor.getWorldPosition(v).project(camera);
+      const x = (v.x * 0.5 + 0.5) * cw, y = (-v.y * 0.5 + 0.5) * ch;
+      const right = a.offset[0] >= 0;
+      // the pill hangs off its left edge (label to the right) or its right edge (label to the left),
+      // clamped inside the stage and above the bottom inset (the control bar)
+      let px = x + a.offset[0] * k - (right ? 0 : a.w);
+      px = THREE.MathUtils.clamp(px, 10, cw - a.w - 10);
+      const ly = THREE.MathUtils.clamp(y + a.offset[1] * k, 10 + a.h / 2, ch - safeBottom - a.h / 2);
+      const lx = right ? px : px + a.w;
+      a.el.style.transform = `translate(${px.toFixed(1)}px, ${(ly - a.h / 2).toFixed(1)}px)`;
+      a.line.setAttribute('x1', x.toFixed(1)); a.line.setAttribute('y1', y.toFixed(1));
+      a.line.setAttribute('x2', lx.toFixed(1)); a.line.setAttribute('y2', ly.toFixed(1));
+      a.dot.setAttribute('cx', x.toFixed(1)); a.dot.setAttribute('cy', y.toFixed(1));
+    }
+  };
+
+  // ---------- explode state ----------
+  // starts exploded so the first frame already shows the callouts
+  let explode = 1, explodeTarget = 1, time = 0, dragYaw = 0, yawVel = 0;
+  const ease = x => x < 0 ? 0 : x > 1 ? 1 : x * x * (3 - 2 * x);
+  const applyExplode = () => {
+    for (const p of parts) {
+      const e = ease((explode - p.delay * 0.6) / (1 - 0.3 * 0.6));
+      p.obj.position.copy(p.base).addScaledVector(p.off, e);
+    }
+  };
+  const pose = () => {
+    model.rotation.y = -0.42 + dragYaw + (reduceMotion ? 0 : Math.sin(time * 0.35) * 0.12);
+    model.rotation.x = 0.06;
+    model.position.y = -0.12 * explode;
+  };
+
+  const render = () => {
+    renderer.render(scene, camera);
+    placeCallouts(ease((explode - 0.55) / 0.4));
+  };
+  let running = false;
+  const setExplode = (val, animate = true) => {
+    explodeTarget = THREE.MathUtils.clamp(val, 0, 1);
+    if (!animate || !running) { explode = explodeTarget; applyExplode(); pose(); render(); onExplode(explode); }
+  };
+  const colorTargets = { shell: new THREE.Color(CW.shell), pad: new THREE.Color(CW.pad), metal: new THREE.Color(CW.metal) };
+  const setColorway = i => {
+    const c = COLORWAYS[i];
+    colorTargets.shell.set(c.shell); colorTargets.pad.set(c.pad); colorTargets.metal.set(c.metal);
+    if (!running) { lerpColors(1); render(); }
+  };
+  const lerpColors = k => {
+    shellMat.color.lerp(colorTargets.shell, k); padMat.color.lerp(colorTargets.pad, k);
+    metalMat.color.lerp(colorTargets.metal, k); coverMat.color.lerp(colorTargets.metal, k);
+  };
+
+  // ---------- drag to rotate ----------
+  let dragging = false, lastX = 0, lastT = 0;
+  const down = e => { dragging = true; lastX = e.clientX; lastT = performance.now(); canvas.setPointerCapture(e.pointerId); };
+  const move = e => {
+    if (!dragging) return;
+    const now = performance.now(), d = (e.clientX - lastX) * 0.008;
+    dragYaw += d; yawVel = d / Math.max(0.016, (now - lastT) / 1000);
+    lastX = e.clientX; lastT = now;
+    if (!running) { pose(); render(); }
+  };
+  const up = e => { dragging = false; if (canvas.hasPointerCapture(e.pointerId)) canvas.releasePointerCapture(e.pointerId); };
+  canvas.addEventListener('pointerdown', down);
+  canvas.addEventListener('pointermove', move);
+  canvas.addEventListener('pointerup', up);
+  canvas.addEventListener('pointercancel', up);
+
+  // ---------- size / loop ----------
+  const resize = () => {
+    cw = Math.max(1, container.clientWidth); ch = Math.max(1, container.clientHeight);
+    renderer.setSize(cw, ch, false);
+    camera.aspect = cw / ch;
+    const vf = THREE.MathUtils.degToRad(camera.fov), tv = Math.tan(vf / 2);
+    const small = cw < 700;
+    const fitW = small ? 4.5 : 5.3, fitH = small ? 3.4 : 4.1;
+    const dist = Math.max(fitH / 2 / tv, fitW / 2 / (tv * camera.aspect));
+    camera.position.set(0, 0.9 + dist * 0.16, dist);
+    camera.lookAt(0, small ? 0.12 : 0.28, 0);
+    camera.updateProjectionMatrix();
+    measure();
+    applyExplode(); pose(); render();
+  };
+  const ro = new ResizeObserver(resize);
+  ro.observe(container);
+
+  let last = performance.now(), visible = true;
+  const frame = now => {
+    const dt = Math.min((now - last) / 1000, 0.1); last = now;
+    time += dt;
+    if (!dragging) { dragYaw += yawVel * dt; yawVel *= Math.pow(0.05, dt); }
+    if (Math.abs(explodeTarget - explode) > 1e-4) {
+      explode += (explodeTarget - explode) * Math.min(1, dt * 3.2);
+      if (Math.abs(explodeTarget - explode) < 0.002) explode = explodeTarget;
+      onExplode(explode);
+    }
+    lerpColors(Math.min(1, dt * 5));
+    applyExplode(); pose();
+    render();
+  };
+  const updateLoop = () => {
+    running = visible && !document.hidden && !reduceMotion;
+    if (running) last = performance.now();
+    renderer.setAnimationLoop(running ? frame : null);
+  };
+  const io = new IntersectionObserver(([entry]) => { visible = entry.isIntersecting; updateLoop(); });
+  io.observe(container);
+  document.addEventListener('visibilitychange', updateLoop);
+
+  resize();
+  updateLoop();
+
+  return {
+    setExplode, setColorway,
+    get explodeTarget() { return explodeTarget; },
+    destroy() {
+      renderer.setAnimationLoop(null);
+      io.disconnect(); ro.disconnect();
+      document.removeEventListener('visibilitychange', updateLoop);
+      canvas.removeEventListener('pointerdown', down);
+      canvas.removeEventListener('pointermove', move);
+      canvas.removeEventListener('pointerup', up);
+      canvas.removeEventListener('pointercancel', up);
+      [shellGeo, cushionGeo, grillGeo, coneGeo, surroundGeo, domeGeo, magnetGeo, pcbGeo, battGeo, coverGeo, yokeGeo, sliderGeo, bandGeo, padGeo, floor.geometry, glow.geometry].forEach(g => g.dispose());
+      [shellMat, padMat, metalMat, coverMat, grillMat, coneMat, domeMat, darkMetal, pcbMat, battMat, floorMat, glowMat].forEach(m => m.dispose());
+      textures.forEach(t => t.dispose()); envTex.dispose();
+      renderer.dispose();
+      canvas.remove(); overlay.remove();
+    }
+  };
+}
+
+const $ = id => document.getElementById(id);
+const slider = $('explode'), toggle = $('toggle');
+const bar = document.querySelector('.bar');
+const fx = mount(document.querySelector('[data-fx]'), {
+  onExplode(e) { slider.value = Math.round(e * 100); },
+  bottomInset: () => bar.offsetHeight + 24
+});
+const syncToggle = () => { toggle.textContent = fx.explodeTarget > 0.5 ? 'Assemble' : 'Explode'; };
+slider.addEventListener('input', () => { fx.setExplode(slider.value / 100, false); syncToggle(); });
+toggle.addEventListener('click', () => { fx.setExplode(fx.explodeTarget > 0.5 ? 0 : 1); syncToggle(); });
+document.querySelectorAll('[data-c]').forEach(b => b.addEventListener('click', () => {
+  document.querySelectorAll('[data-c]').forEach(o => o.setAttribute('aria-pressed', String(o === b)));
+  fx.setColorway(+b.dataset.c);
+}));
+$('add').addEventListener('click', () => { $('add').textContent = 'Added ✓'; });
+</script>
+</body>
+</html>

@@ -1,0 +1,590 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>056 · Iris</title>
+<!--
+@title Iris
+@category Cursor Interactions
+@use Optics or biotech product hero, a close-up procedural eye that tracks the visitor inside thin HUD measurement rings
+@prompt Create a hero for a contactless eye-scanner brand with a close-up procedural eye that follows the cursor, in Three.js. In a ShaderMaterial, refract the view ray through the cornea onto a recessed iris plane for parallax, build iris fibers, crypts and a limbal ring from 3D noise around a dilating pupil, plus sclera veins and a softbox catchlight. Sphere-cap eyelids with lashes blink, follow the gaze and cast occlusion. Spring saccades move the eye, a ghost target makes it glance around when idle, tapping triggers a pupil reflex, and thin HUD rings and HTML readouts frame it. Make it website-ready: mount it into a container element with a ResizeObserver, cap the pixel ratio, pause rendering when it is off-screen or the tab is hidden, show a still frame for prefers-reduced-motion, and return a destroy() function that cleans everything up. One HTML file, Three.js from a CDN import map, no external assets.
+@tech Refractive iris parallax shader, 3D value-noise iris fibers, world-space procedural catchlights, sphere-cap eyelids with occlusion, spring saccades
+@stat 1 eyeball (12,500 vertices), 2 eyelids with 96 lashes, 8 HUD line objects, about 16 draw calls
+@controls Move the pointer and the eye follows it · Click or tap to test the pupil reflex · Glances around on its own when idle
+-->
+<style>
+  :root { --bg: #05090b; --ink: #eef6f5; --muted: #8fa3a3; --line: rgba(111,243,224,.22); --hud: #6ff3e0; }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; background: var(--bg); color: var(--ink); font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+  a { color: inherit; text-decoration: none; }
+
+  .hero { position: relative; min-height: 100vh; min-height: 100svh; display: grid; grid-template-rows: auto 1fr; overflow: hidden; isolation: isolate; background: var(--bg); }
+  .fx { position: absolute; inset: 0; z-index: -1; pointer-events: none; }
+  .fx canvas { display: block; width: 100%; height: 100%; }
+
+  .nav { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 22px clamp(16px, 5vw, 64px); }
+  .logo { font-weight: 650; letter-spacing: .14em; text-transform: uppercase; font-size: 14px; display: flex; align-items: center; gap: 12px; }
+  .logo svg { display: block; }
+  .links { display: flex; gap: 28px; font-size: 14px; color: var(--muted); }
+  .links a:hover { color: var(--ink); }
+  .demo { font-size: 13px; padding: 9px 16px; border: 1px solid var(--line); border-radius: 999px; color: var(--hud); }
+
+  .content { align-self: center; padding: 16px clamp(16px, 5vw, 64px) 56px; max-width: 600px; }
+  .eyebrow { font: 12px ui-monospace, Menlo, Consolas, monospace; letter-spacing: .12em; text-transform: uppercase; color: var(--hud); margin: 0 0 22px; display: flex; gap: 10px; align-items: center; }
+  .eyebrow::before { content: ""; width: 6px; height: 6px; border: 1px solid var(--hud); border-radius: 50%; }
+  h1 { font-size: clamp(2.5rem, 5.2vw, 4.4rem); line-height: 1.02; letter-spacing: -0.04em; margin: 0 0 22px; font-weight: 600; text-wrap: balance; }
+  h1 span { color: var(--muted); }
+  .sub { font-size: clamp(1rem, 1.35vw, 1.12rem); line-height: 1.65; color: var(--muted); max-width: 48ch; margin: 0 0 30px; }
+  .cta { display: flex; flex-wrap: wrap; gap: 12px; }
+  .btn { display: inline-flex; align-items: center; gap: 10px; padding: 14px 22px; border-radius: 10px; font-weight: 600; font-size: 15px; }
+  .btn.primary { background: var(--hud); color: #03201c; }
+  .btn.ghost { border: 1px solid rgba(238,246,245,.18); }
+  .btn:focus-visible, .demo:focus-visible { outline: 2px solid var(--hud); outline-offset: 3px; }
+  .stats { display: grid; grid-template-columns: repeat(3, auto); justify-content: start; gap: 8px 36px; margin: 40px 0 0; padding: 22px 0 0; list-style: none; border-top: 1px solid rgba(238,246,245,.1); }
+  .stats b { display: block; font-size: 22px; font-weight: 600; letter-spacing: -0.02em; }
+  .stats span { font-size: 13px; color: var(--muted); }
+
+  .readout { position: absolute; right: clamp(16px, 4vw, 48px); bottom: 32px; margin: 0; font: 11px/1.9 ui-monospace, Menlo, Consolas, monospace; letter-spacing: .08em; color: var(--muted); pointer-events: none; text-transform: uppercase; display: grid; grid-template-columns: auto auto; gap: 0 18px; }
+  .readout dd { margin: 0; color: var(--hud); text-align: right; min-width: 15ch; font-variant-numeric: tabular-nums; }
+
+  @media (max-width: 820px) {
+    .links { display: none; }
+    .content { align-self: end; padding-bottom: 32px; }
+    .stats { gap: 8px 22px; margin-top: 28px; }
+    .stats b { font-size: 18px; }
+    .readout { display: none; }
+  }
+</style>
+</head>
+<body>
+<section class="hero">
+  <div class="fx" data-fx aria-hidden="true"></div>
+
+  <nav class="nav" aria-label="Main">
+    <a class="logo" href="#"><svg width="26" height="16" viewBox="0 0 26 16" aria-hidden="true"><path d="M1 8c4-6 20-6 24 0-4 6-20 6-24 0z" fill="none" stroke="#6ff3e0" stroke-width="1.4"/><circle cx="13" cy="8" r="3.4" fill="#6ff3e0"/></svg>Halvard Optics</a>
+    <div class="links"><a href="#">Iris One</a><a href="#">Clinical evidence</a><a href="#">Integrations</a><a href="#">Company</a></div>
+    <a class="demo" href="#">Book a demo</a>
+  </nav>
+
+  <div class="content">
+    <p class="eyebrow">Iris One · contactless ocular scanner</p>
+    <h1>Retinal imaging, <span>without the drops.</span></h1>
+    <p class="sub">Iris One maps pupil response, tear film and gaze stability in eight seconds from 40 cm away. No dilation drops, no chin rest, and the results are in your clinic records before the patient stands up.</p>
+    <div class="cta">
+      <a class="btn primary" href="#">Request a clinic demo</a>
+      <a class="btn ghost" href="#">Read the validation study</a>
+    </div>
+    <ul class="stats">
+      <li><b>8 s</b><span>full scan</span></li>
+      <li><b>0.05 mm</b><span>pupil accuracy</span></li>
+      <li><b>3,200</b><span>eyes in trial</span></li>
+    </ul>
+  </div>
+
+  <dl class="readout" aria-hidden="true">
+    <dt>Pupil Ø</dt><dd data-readout="pupil">4.4 mm</dd>
+    <dt>Gaze</dt><dd data-readout="gaze">+0.0° / +0.0°</dd>
+    <dt>Status</dt><dd data-readout="status">idle scan</dd>
+  </dl>
+</section>
+
+<script type="importmap">
+{
+  "imports": {
+    "three": "https://cdn.jsdelivr.net/npm/three@0.186.1/build/three.module.js",
+    "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.186.1/examples/jsm/"
+  }
+}
+</script>
+
+<script type="module">
+import * as THREE from 'three';
+
+const NOISE3 = /* glsl */`
+  float hash3(vec3 p) { p = fract(p * 0.3183099 + 0.1); p *= 17.0; return fract(p.x * p.y * p.z * (p.x + p.y + p.z)); }
+  float vnoise3(vec3 x) {
+    vec3 i = floor(x), f = fract(x);
+    f = f * f * (3.0 - 2.0 * f);
+    return mix(mix(mix(hash3(i), hash3(i + vec3(1,0,0)), f.x), mix(hash3(i + vec3(0,1,0)), hash3(i + vec3(1,1,0)), f.x), f.y),
+               mix(mix(hash3(i + vec3(0,0,1)), hash3(i + vec3(1,0,1)), f.x), mix(hash3(i + vec3(0,1,1)), hash3(i + vec3(1,1,1)), f.x), f.y), f.z);
+  }
+  float fbm3(vec3 p) { return vnoise3(p) * 0.55 + vnoise3(p * 2.03 + 7.1) * 0.3 + vnoise3(p * 4.1 + 3.3) * 0.15; }
+`;
+
+const EYE_VERT = /* glsl */`
+  varying vec3 vPos, vNw, vW;
+  void main() {
+    vPos = position;
+    vNw = normalize(mat3(modelMatrix) * normal);
+    vec4 w = modelMatrix * vec4(position, 1.0);
+    vW = w.xyz;
+    gl_Position = projectionMatrix * viewMatrix * w;
+  }
+`;
+const EYE_FRAG = /* glsl */`
+  uniform vec3 uCamObj, uLight, uFwd, uIrisIn, uIrisOut, uSclera, uHud;
+  uniform vec4 uLidU, uLidL;
+  uniform float uPupil;
+  varying vec3 vPos, vNw, vW;
+  ${NOISE3}
+
+  vec3 env(vec3 R) {
+    vec2 uv = R.xy / (1.0 + max(R.z, 0.0));
+    vec3 c = vec3(0.012, 0.02, 0.022) * (0.6 + 0.4 * R.y);
+    // tall rounded softbox, upper left
+    vec2 w = (uv - vec2(-0.3, 0.28)) / vec2(0.075, 0.13);
+    float box = length(max(abs(w) - vec2(0.55), 0.0)) - 0.45;
+    c += vec3(1.0, 0.97, 0.92) * 2.4 * smoothstep(0.12, -0.08, box);
+    // small cool fill dot, lower right
+    c += uHud * 0.9 * smoothstep(0.05, 0.02, length(uv - vec2(0.33, -0.22)));
+    // soft fill from below right
+    c += vec3(0.25, 0.3, 0.32) * smoothstep(0.5, 0.0, length(uv - vec2(0.5, -0.45)));
+    return c;
+  }
+
+  void main() {
+    vec3 p = normalize(vPos);
+    vec3 Nw = normalize(vNw);
+    vec3 Vw = normalize(cameraPosition - vW);
+    vec3 Vo = normalize(uCamObj - vPos);
+    vec3 L = normalize(uLight);
+    float front = p.z;
+
+    // ---- sclera ----
+    float ang = acos(clamp(front, -1.0, 1.0));
+    vec3 sc = uSclera;
+    sc = mix(sc, vec3(0.78, 0.56, 0.52), smoothstep(0.8, 1.6, ang) * 0.55);
+    float vn = vnoise3(p * 7.0) * 0.7 + vnoise3(p * 17.0) * 0.3;
+    float vein = pow(1.0 - abs(vn * 2.0 - 1.0), 14.0);
+    float vn2 = vnoise3(p * 23.0 + 4.0);
+    vein += pow(1.0 - abs(vn2 * 2.0 - 1.0), 22.0) * 0.6;
+    sc = mix(sc, vec3(0.62, 0.12, 0.1), clamp(vein, 0.0, 1.0) * smoothstep(0.62, 1.25, ang) * 0.55);
+    float dl = dot(Nw, L);
+    vec3 col = sc * (0.18 + 0.82 * clamp((dl + 0.35) / 1.35, 0.0, 1.0));
+
+    // ---- iris seen through the cornea (refracted onto a recessed plane) ----
+    float limbus = smoothstep(0.835, 0.875, front);
+    if (front > 0.8) {
+      vec3 r = refract(-Vo, p, 1.0 / 1.376);
+      float t = (0.79 - p.z) / min(r.z, -0.05);
+      vec3 q = p + r * t;
+      float rho = length(q.xy) / 0.5;
+      float phi = atan(q.y, q.x);
+      vec2 cs = vec2(cos(phi), sin(phi));
+      float s = clamp((rho - uPupil) / (1.0 - uPupil), 0.0, 1.0);
+
+      float fib = vnoise3(vec3(cs * 24.0, s * 2.6 + 1.7));
+      float fib2 = vnoise3(vec3(cs * 61.0, s * 5.0));
+      float blot = fbm3(vec3(cs * 4.0, s * 3.0 + 2.0));
+      vec3 ic = mix(uIrisIn, uIrisOut, smoothstep(0.12, 0.7, s + (blot - 0.5) * 0.35));
+      ic *= 0.45 + 0.9 * fib * (0.55 + 0.45 * fib2);
+      float cr = 0.3 + 0.07 * (vnoise3(vec3(cs * 6.0, 3.1)) - 0.5);
+      ic += uIrisIn * 0.55 * smoothstep(0.07, 0.0, abs(s - cr)) * (0.6 + 0.4 * fib);
+      float crypt = smoothstep(0.6, 0.78, vnoise3(vec3(cs * 13.0, s * 4.0 + 8.0))) * smoothstep(0.18, 0.4, s) * smoothstep(0.92, 0.6, s);
+      ic *= 1.0 - crypt * 0.65;
+      ic *= mix(1.0, 0.12, smoothstep(0.74, 1.0, s));                    // limbal ring
+      ic = mix(ic, vec3(0.1, 0.05, 0.02), smoothstep(0.04, 0.0, s));     // pupillary ruff
+      float pupil = smoothstep(uPupil + 0.012, uPupil - 0.012, rho);
+      ic = mix(ic, vec3(0.004, 0.006, 0.008), pupil);
+      ic = mix(ic, sc * 0.5, smoothstep(1.0, 1.1, rho));                  // outside the iris disc
+      float il = 0.3 + 0.9 * max(dot(normalize(uFwd), L) * 0.6 + 0.4, 0.0);
+      col = mix(col, ic * il, limbus);
+    }
+
+    // ---- eyelid contact occlusion ----
+    float du = dot(p, uLidU.xyz) - uLidU.w;
+    float dd = dot(p, uLidL.xyz) - uLidL.w;
+    float ao = smoothstep(-0.32, 0.03, du) * 0.82 + smoothstep(-0.18, 0.03, dd) * 0.5;
+    col *= 1.0 - clamp(ao, 0.0, 0.9);
+    // darker toward the eye corners / silhouette
+    col *= mix(0.35, 1.0, smoothstep(1.45, 0.6, ang));
+
+    // ---- wet cornea reflections (fixed in world space) ----
+    vec3 R = reflect(-Vw, Nw);
+    float F = 0.02 + 0.98 * pow(1.0 - max(dot(Nw, Vw), 0.0), 5.0);
+    float wet = mix(0.45, 1.0, limbus);
+    col += env(R) * (0.22 + F) * wet * (1.0 - clamp(ao, 0.0, 0.9) * 0.7);
+
+    gl_FragColor = vec4(col, 1.0);
+    #include <colorspace_fragment>
+  }
+`;
+
+const LID_VERT = /* glsl */`
+  varying vec3 vNw, vW, vLocal;
+  void main() {
+    vLocal = position;
+    vNw = normalize(mat3(modelMatrix) * normal);
+    vec4 w = modelMatrix * vec4(position, 1.0);
+    vW = w.xyz;
+    gl_Position = projectionMatrix * viewMatrix * w;
+  }
+`;
+const LID_FRAG = /* glsl */`
+  uniform vec3 uSkin, uBg, uLight, uRigC;
+  uniform float uWet, uRigS, uCap;
+  varying vec3 vNw, vW, vLocal;
+  float h2(vec3 p) { p = fract(p * 0.3183099 + 0.1); p *= 17.0; return fract(p.x * p.y * p.z * (p.x + p.y + p.z)); }
+  void main() {
+    vec3 N = normalize(vNw), V = normalize(cameraPosition - vW), L = normalize(uLight);
+    float d = dot(N, L);
+    vec3 col = uSkin * (0.12 + 0.88 * clamp((d + 0.25) / 1.25, 0.0, 1.0));
+    col += uSkin * vec3(1.0, 0.45, 0.35) * pow(clamp(1.0 - abs(d), 0.0, 1.0), 3.0) * 0.18;     // warm terminator
+    col *= 0.9 + 0.2 * h2(floor(vLocal * 140.0));                                             // fine skin grain
+    float spec = pow(max(dot(reflect(-L, N), V), 0.0), mix(10.0, 70.0, uWet));
+    col += vec3(1.0, 0.92, 0.86) * spec * mix(0.06, 0.8, uWet);
+    // skin falls off into darkness away from the eye opening and toward the back
+    float fromPole = acos(clamp(normalize(vLocal).y, -1.0, 1.0));
+    float nearEdge = smoothstep(uCap - 0.6, uCap - 0.03, fromPole);
+    float front = smoothstep(0.42, 0.95, (vW.z - uRigC.z) / (uRigS * 1.05));
+    float vis = pow(nearEdge, 2.2) * front;
+    float fres = 1.0 - max(dot(N, V), 0.0);
+    vis *= 1.0 - smoothstep(0.45, 0.95, fres);
+    col = mix(uBg, col, vis);
+    gl_FragColor = vec4(col, 1.0);
+    #include <colorspace_fragment>
+  }
+`;
+
+/**
+ * Procedural eye that follows the pointer.
+ * Usage: const fx = mount(element, { irisInner, irisOuter, hud }); later fx.destroy();
+ */
+function mount(container, {
+  irisInner = '#d99a3a', irisOuter = '#2f8f86', hud = '#6ff3e0', fitAbove = document.querySelector('.content'),
+  readouts = { pupil: document.querySelector('[data-readout="pupil"]'), gaze: document.querySelector('[data-readout="gaze"]'), status: document.querySelector('[data-readout="status"]') }
+} = {}) {
+  const reduceMotion = matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+  const renderer = new THREE.WebGLRenderer({ antialias: true });
+  renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+  renderer.setClearColor(0x05090b, 1);
+  container.appendChild(renderer.domElement);
+
+  const scene = new THREE.Scene();
+  const camera = new THREE.PerspectiveCamera(30, 1, 0.1, 50);
+  camera.position.set(0, 0, 7);
+
+  const bgColor = new THREE.Color('#0d2224');
+  const lightW = new THREE.Vector3(-0.55, 0.65, 0.75).normalize();
+
+  // soft background glow behind the eye
+  const glowGeo = new THREE.PlaneGeometry(1, 1);
+  const glowMat = new THREE.ShaderMaterial({
+    uniforms: { uC: { value: new THREE.Color('#0d2224') }, uE: { value: new THREE.Color('#05090b') } },
+    vertexShader: `varying vec2 vUv; void main() { vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }`,
+    fragmentShader: `uniform vec3 uC, uE; varying vec2 vUv; void main() { float d = length(vUv - 0.5) * 2.0; gl_FragColor = vec4(mix(uC, uE, smoothstep(0.0, 1.0, d)), 1.0);
+      #include <colorspace_fragment>
+    }`,
+    depthWrite: false
+  });
+  const glow = new THREE.Mesh(glowGeo, glowMat);
+  glow.position.z = -2;
+  glow.renderOrder = -1;
+  scene.add(glow);
+
+  const rig = new THREE.Group();        // socket: position + scale, holds lids and HUD
+  scene.add(rig);
+
+  // eyeball
+  const eyeGeo = new THREE.SphereGeometry(1, 128, 96);
+  eyeGeo.rotateX(Math.PI / 2);            // move the sphere poles off the gaze axis (+z)
+  const eyeMat = new THREE.ShaderMaterial({
+    uniforms: {
+      uCamObj: { value: new THREE.Vector3() }, uLight: { value: lightW.clone() }, uFwd: { value: new THREE.Vector3(0, 0, 1) },
+      uIrisIn: { value: new THREE.Color(irisInner) }, uIrisOut: { value: new THREE.Color(irisOuter) },
+      uSclera: { value: new THREE.Color('#e9e3da') }, uHud: { value: new THREE.Color(hud) },
+      uLidU: { value: new THREE.Vector4(0, 1, 0, 0.5) }, uLidL: { value: new THREE.Vector4(0, -1, 0, 0.5) },
+      uPupil: { value: 0.36 }
+    },
+    vertexShader: EYE_VERT, fragmentShader: EYE_FRAG
+  });
+  const eye = new THREE.Mesh(eyeGeo, eyeMat);
+  rig.add(eye);
+
+  // eyelids: sphere caps around +y / -y with a rolled rim, tilted about x to open
+  const LID_R = 1.045, CAP = 1.95;
+  const capGeo = new THREE.SphereGeometry(LID_R, 96, 40, 0, Math.PI * 2, 0, CAP);
+  const rimGeo = new THREE.TorusGeometry(Math.sin(CAP) * LID_R, 0.05, 14, 120);
+  rimGeo.rotateX(Math.PI / 2);
+  rimGeo.translate(0, Math.cos(CAP) * LID_R, 0);
+  const lidUniforms = { uSkin: { value: new THREE.Color('#a87865') }, uBg: { value: bgColor }, uLight: { value: lightW }, uRigC: { value: new THREE.Vector3() }, uRigS: { value: 1 }, uCap: { value: CAP } };
+  const lidMat = new THREE.ShaderMaterial({ uniforms: { ...lidUniforms, uWet: { value: 0 } }, vertexShader: LID_VERT, fragmentShader: LID_FRAG });
+  const rimMat = new THREE.ShaderMaterial({ uniforms: { ...lidUniforms, uWet: { value: 1 } }, vertexShader: LID_VERT, fragmentShader: LID_FRAG });
+  // eyelashes: short curves rooted on the rim that curl back toward the lid's pole
+  const lashGeo = lower => {
+    const pts = [], n = lower ? 26 : 70, base = lower ? 0.07 : 0.2;
+    const hash = x => { const v = Math.sin(x) * 43758.5453; return v - Math.floor(v); };
+    for (let i = 0; i < n; i++) {
+      const f = Math.min(1, Math.max(0, (i + 0.5 + (hash(i * 3.7) - 0.5) * 0.9) / n));
+      const phi = Math.PI / 2 + (f - 0.5) * 2.0;
+      const st = Math.sin(CAP), ct = Math.cos(CAP);
+      const N = new THREE.Vector3(-Math.cos(phi) * st, ct, Math.sin(phi) * st);
+      const T = new THREE.Vector3(-Math.cos(phi) * ct, -st, Math.sin(phi) * ct);
+      const Bn = new THREE.Vector3(Math.sin(phi), 0, Math.cos(phi));          // along the rim
+      const len = base * (0.3 + 0.7 * Math.pow(Math.sin(f * Math.PI), 0.7)) * (0.55 + 0.75 * hash(i * 9.1 + 2.0));
+      const fan = (f - 0.5) * 1.3 + (hash(i * 5.3) - 0.5) * 0.3;              // splay toward the corners
+      const B = N.clone().multiplyScalar(LID_R + 0.03);
+      let prev = B.clone();
+      for (let k = 1; k <= 5; k++) {
+        const t = k / 5;
+        const P = B.clone().addScaledVector(N, len * t * 0.9).addScaledVector(T, len * (0.55 * t - 1.25 * t * t)).addScaledVector(Bn, -len * fan * t * t);
+        pts.push(prev, P); prev = P;
+      }
+    }
+    return new THREE.BufferGeometry().setFromPoints(pts);
+  };
+  const lashMat = new THREE.LineBasicMaterial({ color: '#120b09', transparent: true, opacity: 0.75 });
+  const lashGeos = [lashGeo(false), lashGeo(true)];
+  const makeLid = lower => {
+    const pivot = new THREE.Group();
+    const inner = new THREE.Group();
+    if (lower) inner.rotation.z = Math.PI;
+    inner.add(new THREE.Mesh(capGeo, lidMat), new THREE.Mesh(rimGeo, rimMat), new THREE.LineSegments(lashGeos[lower ? 1 : 0], lashMat));
+    pivot.add(inner);
+    rig.add(pivot);
+    return pivot;
+  };
+  const upper = makeLid(false), lower = makeLid(true);
+  const DEG = Math.PI / 180;
+  const setLids = (eu, el) => {           // eu / el: elevation (rad) of the lid edge at the front centre
+    upper.rotation.x = -(eu + CAP - Math.PI / 2);
+    lower.rotation.x = (-el + CAP - Math.PI / 2);
+  };
+
+  // ---------- HUD ----------
+  const hudMats = [];
+  const hudMat = (opacity, dashed) => {
+    const m = dashed ? new THREE.LineDashedMaterial({ color: hud, transparent: true, opacity, dashSize: 0.05, gapSize: 0.04, depthTest: false })
+                     : new THREE.LineBasicMaterial({ color: hud, transparent: true, opacity, depthTest: false });
+    m.userData.base = opacity;
+    hudMats.push(m); return m;
+  };
+  const circlePts = (r, a0 = 0, a1 = Math.PI * 2, n = 160) => {
+    const pts = [];
+    for (let i = 0; i <= n; i++) { const a = a0 + (a1 - a0) * i / n; pts.push(new THREE.Vector3(Math.cos(a) * r, Math.sin(a) * r, 0)); }
+    return pts;
+  };
+  const hudGroup = new THREE.Group(); hudGroup.renderOrder = 10; rig.add(hudGroup);
+  const hudGeos = [];
+  const addLine = (pts, mat, Kind = THREE.Line) => {
+    const g = new THREE.BufferGeometry().setFromPoints(pts); hudGeos.push(g);
+    const l = new Kind(g, mat); l.renderOrder = 10; hudGroup.add(l);
+    if (mat.isLineDashedMaterial) l.computeLineDistances();
+    return l;
+  };
+  addLine(circlePts(1.2), hudMat(0.35));
+  const tickPts = [];
+  for (let i = 0; i < 72; i++) {
+    const a = i / 72 * Math.PI * 2, long = i % 6 === 0, r0 = 1.36, r1 = long ? 1.46 : 1.4;
+    tickPts.push(new THREE.Vector3(Math.cos(a) * r0, Math.sin(a) * r0, 0), new THREE.Vector3(Math.cos(a) * r1, Math.sin(a) * r1, 0));
+  }
+  const ticks = addLine(tickPts, hudMat(0.45), THREE.LineSegments);
+  addLine(circlePts(1.36), hudMat(0.18));
+  const dashed = addLine(circlePts(1.56), hudMat(0.45, true));
+  const arcPts = [];
+  for (let k = 0; k < 3; k++) { const a0 = k * Math.PI * 2 / 3; const p = circlePts(1.64, a0, a0 + 0.55, 30); for (let i = 0; i < p.length - 1; i++) arcPts.push(p[i], p[i + 1]); }
+  const arcs = addLine(arcPts, hudMat(0.7), THREE.LineSegments);
+  // reticle (where the eye is looking) + vector line from the rim
+  const reticle = new THREE.Group(); reticle.renderOrder = 10; scene.add(reticle);
+  const retMat = hudMat(0.8);
+  { const g1 = new THREE.BufferGeometry().setFromPoints(circlePts(0.09, 0, Math.PI * 2, 48)); hudGeos.push(g1); const c = new THREE.Line(g1, retMat); c.renderOrder = 10; reticle.add(c);
+    const tp = []; for (let i = 0; i < 4; i++) { const a = i * Math.PI / 2; tp.push(new THREE.Vector3(Math.cos(a) * 0.13, Math.sin(a) * 0.13, 0), new THREE.Vector3(Math.cos(a) * 0.2, Math.sin(a) * 0.2, 0)); }
+    const g2 = new THREE.BufferGeometry().setFromPoints(tp); hudGeos.push(g2); const t = new THREE.LineSegments(g2, retMat); t.renderOrder = 10; reticle.add(t); }
+  const vecGeo = new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(), new THREE.Vector3()]); hudGeos.push(vecGeo);
+  const vecLine = new THREE.Line(vecGeo, hudMat(0.3)); vecLine.renderOrder = 10; vecLine.frustumCulled = false; scene.add(vecLine);
+
+  // ---------- pointer (container-relative) + ghost saccades ----------
+  const ndc = new THREE.Vector2(), ray = new THREE.Raycaster(), zPlane = new THREE.Plane(new THREE.Vector3(0, 0, 1), 0);
+  const userHit = new THREE.Vector3(), target = new THREE.Vector3(), ghostT = new THREE.Vector3();
+  const ptr = { last: -1e9 };
+  const toWorld = (cx, cy, out) => {
+    const r = container.getBoundingClientRect();
+    ndc.set((cx - r.left) / r.width * 2 - 1, 1 - (cy - r.top) / r.height * 2);
+    ray.setFromCamera(ndc, camera);
+    return ray.ray.intersectPlane(zPlane, out);
+  };
+  const inside = e => { const r = container.getBoundingClientRect(); return e.clientX >= r.left && e.clientX <= r.right && e.clientY >= r.top && e.clientY <= r.bottom; };
+  const onMove = e => {
+    if (!inside(e)) return;
+    toWorld(e.clientX, e.clientY, userHit); ptr.last = performance.now();
+    if (reduceMotion) { target.copy(userHit); snap(); render(); writeReadouts(); }
+  };
+  let reflex = 0, flash = 0;
+  const onDown = e => {
+    if (!inside(e)) return;
+    toWorld(e.clientX, e.clientY, userHit); ptr.last = performance.now();
+    reflex = 1; flash = 1; blinkT = 0;
+    if (reduceMotion) { target.copy(userHit); reflex = 0.6; flash = 0; snap(); render(); writeReadouts(); }
+  };
+  window.addEventListener('pointermove', onMove, { passive: true });
+  window.addEventListener('pointerdown', onDown, { passive: true });
+
+  let halfW = 1, halfH = 1, narrow = false;
+  let nextSaccade = 0, ghostLookAtViewer = false;
+  const pickGhost = t => {
+    ghostLookAtViewer = Math.random() < 0.25;
+    if (ghostLookAtViewer) ghostT.set(rig.position.x, rig.position.y, 0);
+    else ghostT.set((Math.random() * 2 - 1) * halfW * 0.85, (Math.random() * 2 - 1) * halfH * 0.75, 0);
+    nextSaccade = t + (ghostLookAtViewer ? 1.8 : 0.5 + Math.random() * 1.2);
+  };
+
+  // ---------- state ----------
+  const gaze = { yaw: 0, pitch: 0, vy: 0, vp: 0 };
+  const lid = { u: 24 * DEG, l: -30 * DEG };
+  let pupil = 0.36, pupilV = 0, time = 0, blinkT = 2.5, blink = 0, idleState = true;
+  const gazeAngles = () => {
+    const dx = target.x - rig.position.x, dy = target.y - rig.position.y, dz = 3.4;
+    return [Math.max(-0.62, Math.min(0.62, Math.atan2(dx, dz))), Math.max(-0.42, Math.min(0.42, Math.atan2(dy, Math.hypot(dx, dz))))];
+  };
+  const snap = () => { const [y, p] = gazeAngles(); gaze.yaw = y; gaze.pitch = p; gaze.vy = gaze.vp = 0; lid.u = (24 + p / DEG * 0.55) * DEG; lid.l = (-30 + p / DEG * 0.3) * DEG; pupil = 0.36 - reflex * 0.12; };
+
+  const step = (dt, now) => {
+    time += dt;
+    const idle = now - ptr.last > 2000;
+    idleState = idle;
+    if (idle) {
+      if (time > nextSaccade) pickGhost(time);
+      target.copy(ghostT);
+      target.x += Math.sin(time * 7.3) * 0.006; target.y += Math.cos(time * 6.1) * 0.006;   // micro tremor
+    } else target.copy(userHit);
+    const [ty, tp] = gazeAngles();
+    const K = 700, D = 2 * Math.sqrt(K) * 0.9;
+    gaze.vy += ((ty - gaze.yaw) * K - gaze.vy * D) * dt; gaze.yaw += gaze.vy * dt;
+    gaze.vp += ((tp - gaze.pitch) * K - gaze.vp * D) * dt; gaze.pitch += gaze.vp * dt;
+    // lids follow vertical gaze, blink every few seconds
+    lid.u += ((24 + gaze.pitch / DEG * 0.55) * DEG - lid.u) * Math.min(1, dt * 14);
+    lid.l += ((-30 + gaze.pitch / DEG * 0.3) * DEG - lid.l) * Math.min(1, dt * 14);
+    blinkT -= dt;
+    if (blinkT <= 0 && blinkT > -0.27) {
+      const b = -blinkT;
+      blink = b < 0.07 ? b / 0.07 : b < 0.11 ? 1 : Math.max(0, 1 - (b - 0.11) / 0.16);
+    } else if (blinkT <= -0.27) { blinkT = 2.5 + Math.random() * 3.5; blink = 0; }
+    // pupil: slow hippus, constrict when the pointer is near the eye, reflex on tap
+    const near = Math.max(0, 1 - Math.hypot(target.x - rig.position.x, target.y - rig.position.y) / (rig.scale.x * 2.2));
+    const goal = 0.37 + 0.035 * Math.sin(time * 0.7) + 0.02 * Math.sin(time * 1.9) - near * 0.07 - reflex * 0.17;
+    pupilV += ((goal - pupil) * 90 - pupilV * 12) * dt; pupil += pupilV * dt;
+    reflex = Math.max(0, reflex - dt * 0.45);
+    flash = Math.max(0, flash - dt * 2.2);
+  };
+  const simulate = (dt, now = performance.now()) => {
+    let left = dt;
+    while (left > 1e-6) { const h = Math.min(1 / 120, left); step(h, now); left -= h; }
+  };
+
+  const tmpQ = new THREE.Quaternion(), tmpV = new THREE.Vector3(), tmpM = new THREE.Matrix4(), euler = new THREE.Euler();
+  let readoutT = 0;
+  const writeReadouts = () => {
+    if (!readouts) return;
+    const sgn = v => (v >= 0 ? '+' : '−') + Math.abs(v).toFixed(1);
+    if (readouts.pupil) readouts.pupil.textContent = (pupil * 11.8).toFixed(1) + ' mm';
+    if (readouts.gaze) readouts.gaze.textContent = `${sgn(gaze.yaw / DEG)}° / ${sgn(gaze.pitch / DEG)}°`;
+    if (readouts.status) readouts.status.textContent = reflex > 0.3 ? 'reflex test' : idleState ? 'idle scan' : 'tracking';
+  };
+
+  const render = () => {
+    euler.set(-gaze.pitch, gaze.yaw, 0, 'YXZ');
+    eye.quaternion.setFromEuler(euler);
+    const eu = lid.u + (-17 * DEG - lid.u) * blink, el = lid.l + (-11 * DEG - lid.l) * blink;
+    setLids(eu, el);
+    rig.updateMatrixWorld(true);
+    // uniforms in eyeball object space
+    tmpM.copy(eye.matrixWorld).invert();
+    eyeMat.uniforms.uCamObj.value.copy(camera.position).applyMatrix4(tmpM);
+    eyeMat.uniforms.uFwd.value.set(0, 0, 1).applyQuaternion(eye.getWorldQuaternion(tmpQ));
+    eyeMat.uniforms.uPupil.value = Math.max(0.16, Math.min(0.6, pupil));
+    const lidAxis = (pivot, lowerLid, out) => {
+      tmpV.set(0, lowerLid ? -1 : 1, 0).applyQuaternion(pivot.quaternion).applyQuaternion(tmpQ.copy(eye.quaternion).invert());
+      out.set(tmpV.x, tmpV.y, tmpV.z, Math.cos(CAP));
+    };
+    lidAxis(upper, false, eyeMat.uniforms.uLidU.value);
+    lidAxis(lower, true, eyeMat.uniforms.uLidL.value);
+    // HUD
+    ticks.rotation.z = time * 0.05; dashed.rotation.z = -time * 0.12; arcs.rotation.z = time * 0.3;
+    for (const m of hudMats) m.opacity = Math.min(1, m.userData.base + flash * 0.6);
+    reticle.position.set(target.x, target.y, 0.5);
+    reticle.scale.setScalar(rig.scale.x * (1 + flash * 0.5));
+    reticle.rotation.z = time * 0.4;
+    const dx = target.x - rig.position.x, dy = target.y - rig.position.y, dl = Math.hypot(dx, dy) || 1;
+    const pa = vecGeo.attributes.position;
+    const rr = 1.64 * rig.scale.x;
+    const show = dl > rr + 0.1;
+    pa.setXYZ(0, rig.position.x + dx / dl * rr, rig.position.y + dy / dl * rr, 0.5);
+    pa.setXYZ(1, show ? target.x - dx / dl * 0.2 * rig.scale.x : rig.position.x + dx / dl * rr, show ? target.y - dy / dl * 0.2 * rig.scale.x : rig.position.y + dy / dl * rr, 0.5);
+    pa.needsUpdate = true;
+    renderer.render(scene, camera);
+  };
+
+  const resize = () => {
+    const w = Math.max(1, container.clientWidth), h = Math.max(1, container.clientHeight);
+    renderer.setSize(w, h, false);
+    camera.aspect = w / h; camera.updateProjectionMatrix();
+    halfH = Math.tan(camera.fov * DEG / 2) * camera.position.z; halfW = halfH * camera.aspect;
+    narrow = w < 820 || camera.aspect < 1;
+    const R = 1.68;
+    if (narrow) {
+      // fit the eye between the nav and the top of the text block
+      const top = 70, bottom = fitAbove ? fitAbove.getBoundingClientRect().top - container.getBoundingClientRect().top - 8 : h * 0.5;
+      const availPx = Math.max(140, bottom - top), pxPerUnit = h / (2 * halfH);
+      const s = Math.min(halfW * 0.92 / R, availPx / pxPerUnit / (2 * R));
+      rig.scale.setScalar(s);
+      rig.position.set(0, halfH - (top + availPx / 2) / pxPerUnit, 0);
+    } else {
+      const s = Math.min(1, halfH * 0.86 / R, halfW * 0.46 / R);
+      rig.scale.setScalar(s);
+      rig.position.set(Math.max(halfW * 0.3, halfW - R * s - halfW * 0.1), -halfH * 0.02, 0);
+    }
+    lidUniforms.uRigC.value.copy(rig.position); lidUniforms.uRigS.value = rig.scale.x;
+    glow.scale.set(halfW * 4, halfW * 4, 1);
+    glow.position.set(rig.position.x, rig.position.y, -2);
+    if (!ptr.init) { target.set(rig.position.x - halfW * 0.4, rig.position.y + halfH * 0.12, 0); ghostT.copy(target); userHit.copy(target); snap(); ptr.init = true; }
+    else if (reduceMotion) snap();
+    render();
+  };
+  const ro = new ResizeObserver(resize);
+  ro.observe(container);
+  if (fitAbove) ro.observe(fitAbove);
+
+  let last = performance.now(), visible = true;
+  const frame = now => {
+    const dt = Math.max(0, Math.min((now - last) / 1000, 0.1)); last = now;
+    simulate(dt, now);
+    render();
+    readoutT -= dt;
+    if (readoutT <= 0) { readoutT = 0.15; writeReadouts(); }
+  };
+  const updateLoop = () => {
+    const run = visible && !document.hidden && !reduceMotion;
+    if (run) last = performance.now();
+    renderer.setAnimationLoop(run ? frame : null);
+  };
+  const io = new IntersectionObserver(([entry]) => { visible = entry.isIntersecting; updateLoop(); });
+  io.observe(container);
+  document.addEventListener('visibilitychange', updateLoop);
+
+  nextSaccade = 1.4;
+  resize();
+  writeReadouts();
+  updateLoop();
+
+  return {
+    destroy() {
+      renderer.setAnimationLoop(null);
+      io.disconnect();
+      ro.disconnect();
+      document.removeEventListener('visibilitychange', updateLoop);
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerdown', onDown);
+      [glowGeo, eyeGeo, capGeo, rimGeo, ...lashGeos, ...hudGeos].forEach(g => g.dispose());
+      [glowMat, eyeMat, lidMat, rimMat, lashMat, ...hudMats].forEach(m => m.dispose());
+      renderer.dispose();
+      renderer.domElement.remove();
+    }
+  };
+}
+
+mount(document.querySelector('[data-fx]'));
+</script>
+</body>
+</html>

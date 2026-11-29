@@ -1,0 +1,372 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>014 · Floating Icons</title>
+<!--
+@title Floating Icons
+@category Section Backgrounds
+@use Integrations section of a workflow-automation SaaS, app-style tiles drifting in depth around the search box
+@prompt Create a floating-icons background for the "integrations" section of a workflow-automation SaaS page with Three.js. Build about 30 rounded app tiles: one InstancedMesh of RoundedBoxGeometry bodies with a MeshStandardMaterial and per-instance colors, plus a second InstancedMesh of front-face planes whose ShaderMaterial picks a cell from one CanvasTexture atlas of 16 invented glyphs (bolt, calendar, chat bubble, layers, leaf, cloud and so on) drawn on gradient squares, so there are no real logos. Spread the tiles through depth, keep the near ones out of the central text column, let them rise slowly with gentle tumbling and wrap off-screen, and fade distant tiles into the pale blue-gray background with fog. The camera eases toward the pointer for parallax, and clicking or tapping a tile makes it spin. Search box, category chips and buttons are real HTML over a soft veil. Make it website-ready: mount it into a container element with a ResizeObserver, cap the pixel ratio, pause rendering when it is off-screen or the tab is hidden, show a still frame for prefers-reduced-motion, and return a destroy() function that cleans everything up. One HTML file, Three.js from a CDN import map, no external assets.
+@tech InstancedMesh, RoundedBoxGeometry, CanvasTexture glyph atlas, linear fog, Raycaster instance picking
+@stat 30 tiles, 2 instanced draw calls, about 53k vertices
+@controls Move the cursor for parallax · Click or tap a tile to spin it · Tiles drift on their own
+-->
+<style>
+  :root { --bg: #edf1f8; --ink: #121a2c; --muted: #5a6479; --line: rgba(18,26,44,.1); --accent: #2856e6; }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; background: var(--bg); color: var(--ink); font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+  a { color: inherit; text-decoration: none; }
+
+  .prev { background: #fff; border-bottom: 1px solid var(--line); padding: 26px clamp(16px, 5vw, 64px); }
+  .steps { list-style: none; margin: 0 auto; padding: 0; max-width: 1080px; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 20px; }
+  .steps li { display: flex; gap: 12px; align-items: baseline; font-size: 14px; color: var(--muted); line-height: 1.5; }
+  .steps b { flex: none; width: 26px; height: 26px; border-radius: 50%; display: grid; place-items: center; font-size: 13px; background: var(--ink); color: #fff; }
+  .steps strong { color: var(--ink); display: block; font-size: 15px; }
+
+  .integrations { position: relative; isolation: isolate; overflow: hidden; min-height: 720px; display: grid; place-items: center; padding: 96px clamp(16px, 5vw, 64px); }
+  .fx { position: absolute; inset: 0; z-index: -2; }
+  .fx canvas { display: block; width: 100%; height: 100%; }
+  .veil { position: absolute; inset: 0; z-index: -1; pointer-events: none; background: radial-gradient(ellipse 46% 52% at 50% 50%, rgba(237,241,248,.92) 0%, rgba(237,241,248,.72) 55%, rgba(237,241,248,0) 100%); }
+
+  .content { max-width: 640px; text-align: center; }
+  .eyebrow { display: inline-flex; align-items: center; gap: 8px; font-size: 13px; font-weight: 600; color: var(--accent); margin: 0 0 16px; }
+  .eyebrow::before { content: ""; width: 8px; height: 8px; border-radius: 2px; background: var(--accent); transform: rotate(45deg); }
+  h2 { margin: 0 0 16px; font-size: clamp(2rem, 4.6vw, 3.25rem); line-height: 1.05; letter-spacing: -0.035em; font-weight: 760; text-wrap: balance; }
+  .content > p { margin: 0 auto 28px; color: var(--muted); font-size: 17px; line-height: 1.6; max-width: 52ch; }
+
+  .search { display: flex; align-items: center; gap: 10px; background: #fff; border: 1px solid var(--line); border-radius: 14px; padding: 6px 6px 6px 16px; box-shadow: 0 20px 40px -24px rgba(18,26,44,.35); max-width: 520px; margin: 0 auto 16px; }
+  .search svg { flex: none; }
+  .search input { flex: 1; min-width: 0; border: 0; outline: 0; font: inherit; font-size: 15px; color: var(--ink); background: transparent; padding: 8px 0; }
+  .search button { flex: none; border: 0; font: inherit; font-weight: 600; font-size: 14px; background: var(--ink); color: #fff; border-radius: 10px; padding: 10px 16px; cursor: pointer; }
+  .search:focus-within { outline: 2px solid var(--accent); outline-offset: 2px; }
+  .chips { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; margin: 0 0 30px; padding: 0; list-style: none; }
+  .chips button { font: inherit; font-size: 13px; color: var(--muted); background: rgba(255,255,255,.75); border: 1px solid var(--line); border-radius: 999px; padding: 6px 12px; cursor: pointer; }
+  .chips button[aria-pressed="true"] { background: var(--ink); color: #fff; border-color: var(--ink); }
+  .meta { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px 20px; font-size: 14px; color: var(--muted); }
+  .meta a { color: var(--accent); font-weight: 600; }
+
+  @media (max-width: 720px) {
+    .steps { grid-template-columns: 1fr; gap: 12px; }
+    .integrations { padding: 72px 16px; min-height: 680px; }
+    .veil { background: radial-gradient(ellipse 80% 50% at 50% 50%, rgba(237,241,248,.95) 0%, rgba(237,241,248,.86) 65%, rgba(237,241,248,.35) 100%); }
+    .search button { padding: 10px 12px; }
+  }
+</style>
+</head>
+<body>
+<div class="prev" aria-label="How it works">
+  <ol class="steps">
+    <li><b>1</b><span><strong>Connect your tools</strong>Sign in once; Relaymint handles tokens and retries.</span></li>
+    <li><b>2</b><span><strong>Pick a trigger</strong>A new invoice, a form reply, a failed payment.</span></li>
+    <li><b>3</b><span><strong>Let it run</strong>Every step is logged so you can replay any run.</span></li>
+  </ol>
+</div>
+
+<section class="integrations" aria-labelledby="int-title">
+  <div class="fx" data-fx aria-hidden="true"></div>
+  <div class="veil" aria-hidden="true"></div>
+
+  <div class="content">
+    <p class="eyebrow">Integrations</p>
+    <h2 id="int-title">Plugs into the 140+ tools your team already lives in</h2>
+    <p>Pull data from your CRM, push it to your ledger, ping the right channel. Every connector is maintained by us and tested against live sandboxes nightly.</p>
+    <form class="search" role="search" onsubmit="return false">
+      <svg width="18" height="18" viewBox="0 0 20 20" fill="none" stroke="#5a6479" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="9" cy="9" r="6"/><path d="M13.5 13.5L18 18"/></svg>
+      <label for="q" style="position:absolute;left:-9999px">Search integrations</label>
+      <input id="q" type="search" placeholder="Search: invoices, CRM, chat…" autocomplete="off">
+      <button type="submit">Search</button>
+    </form>
+    <ul class="chips" aria-label="Categories">
+      <li><button type="button" aria-pressed="true">All</button></li>
+      <li><button type="button" aria-pressed="false">CRM</button></li>
+      <li><button type="button" aria-pressed="false">Finance</button></li>
+      <li><button type="button" aria-pressed="false">Messaging</button></li>
+      <li><button type="button" aria-pressed="false">Storage</button></li>
+      <li><button type="button" aria-pressed="false">Dev tools</button></li>
+    </ul>
+    <div class="meta"><span>New this month: Ledgerly, Parcelpost and Huddlebox</span><a href="#">Build your own with the API →</a></div>
+  </div>
+</section>
+
+<script type="importmap">
+{
+  "imports": {
+    "three": "https://cdn.jsdelivr.net/npm/three@0.186.1/build/three.module.js",
+    "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.186.1/examples/jsm/"
+  }
+}
+</script>
+
+<script type="module">
+import * as THREE from 'three';
+import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
+
+// chip toggle (page UI, not part of the effect)
+document.querySelectorAll('.chips button').forEach(b => b.addEventListener('click', () => {
+  document.querySelectorAll('.chips button').forEach(o => o.setAttribute('aria-pressed', String(o === b)));
+}));
+
+/** Draw 16 invented app glyphs on gradient squares into one 4x4 atlas. */
+function makeAtlas(gradients) {
+  const S = 256, N = 4;
+  const cv = document.createElement('canvas');
+  cv.width = cv.height = S * N;
+  const g = cv.getContext('2d');
+  const rr = (x, y, w, h, r) => { g.beginPath(); g.roundRect(x, y, w, h, r); };
+  const glyphs = [
+    () => { g.beginPath(); g.moveTo(140, 40); g.lineTo(80, 136); g.lineTo(124, 136); g.lineTo(110, 216); g.lineTo(176, 112); g.lineTo(132, 112); g.closePath(); g.fill(); },                       // bolt
+    () => { rr(60, 70, 136, 124, 18); g.stroke(); g.beginPath(); g.moveTo(60, 108); g.lineTo(196, 108); g.moveTo(98, 52); g.lineTo(98, 82); g.moveTo(158, 52); g.lineTo(158, 82); g.stroke(); g.fillRect(84, 128, 24, 20); g.fillRect(118, 128, 24, 20); g.fillRect(84, 158, 24, 20); }, // calendar
+    () => { rr(52, 62, 152, 108, 30); g.fill(); g.beginPath(); g.moveTo(84, 160); g.lineTo(76, 204); g.lineTo(124, 166); g.fill(); g.save(); g.globalCompositeOperation = 'destination-out'; [96, 128, 160].forEach(x => { g.beginPath(); g.arc(x, 116, 11, 0, 7); g.fill(); }); g.restore(); }, // chat
+    () => { [0, 34, 68].forEach((o, i) => { g.globalAlpha = 1 - i * 0.28; g.beginPath(); g.moveTo(128, 56 + o); g.lineTo(206, 96 + o); g.lineTo(128, 136 + o); g.lineTo(50, 96 + o); g.closePath(); g.fill(); }); g.globalAlpha = 1; }, // layers
+    () => { g.beginPath(); g.moveTo(64, 196); g.bezierCurveTo(56, 108, 120, 56, 200, 56); g.bezierCurveTo(204, 140, 150, 196, 64, 196); g.fill(); g.save(); g.globalCompositeOperation = 'destination-out'; g.lineWidth = 10; g.beginPath(); g.moveTo(70, 190); g.quadraticCurveTo(120, 130, 176, 84); g.stroke(); g.restore(); }, // leaf
+    () => { g.beginPath(); g.arc(98, 146, 40, Math.PI * 0.5, Math.PI * 1.5); g.arc(136, 112, 50, Math.PI * 1.1, Math.PI * 1.9); g.arc(172, 146, 38, Math.PI * 1.5, Math.PI * 0.5); g.closePath(); g.fill(); }, // cloud
+    () => { g.beginPath(); for (let i = 0; i < 6; i++) { const a = Math.PI / 6 + i * Math.PI / 3; g.lineTo(128 + Math.cos(a) * 80, 128 + Math.sin(a) * 80); } g.closePath(); g.stroke(); g.beginPath(); g.arc(128, 128, 22, 0, 7); g.fill(); }, // hex
+    () => { g.save(); g.translate(128, 128); for (let i = 0; i < 6; i++) { g.rotate(Math.PI / 3); g.beginPath(); g.ellipse(0, -44, 18, 40, 0, 0, 7); g.fill(); } g.restore(); }, // flower
+    () => { [[64, 150, 30, 50], [106, 110, 30, 90], [148, 76, 30, 124]].forEach(r => { rr(r[0], r[1], r[2], r[3], 8); g.fill(); }); g.fillRect(56, 196, 136, 0); }, // bars
+    () => { g.beginPath(); g.moveTo(44, 196); g.lineTo(108, 92); g.lineTo(140, 140); g.lineTo(160, 116); g.lineTo(212, 196); g.closePath(); g.fill(); g.beginPath(); g.arc(178, 74, 18, 0, 7); g.fill(); }, // mountain
+    () => { rr(48, 72, 160, 112, 16); g.stroke(); g.beginPath(); g.moveTo(54, 80); g.lineTo(128, 140); g.lineTo(202, 80); g.stroke(); }, // envelope
+    () => { g.beginPath(); g.ellipse(128, 72, 64, 22, 0, 0, 7); g.stroke(); g.beginPath(); g.moveTo(64, 72); g.lineTo(64, 184); g.ellipse(128, 184, 64, 22, 0, Math.PI, 0, true); g.lineTo(192, 72); g.stroke(); g.beginPath(); g.ellipse(128, 128, 64, 22, 0, 0, Math.PI); g.stroke(); }, // database
+    () => { g.beginPath(); g.arc(128, 128, 70, 0, 7); g.stroke(); g.beginPath(); g.moveTo(128, 78); g.lineTo(128, 128); g.lineTo(162, 150); g.stroke(); }, // clock
+    () => { g.beginPath(); g.arc(128, 128, 40, 0, 7); g.fill(); g.save(); g.translate(128, 128); g.rotate(-0.5); g.beginPath(); g.ellipse(0, 0, 92, 34, 0, 0, 7); g.stroke(); g.restore(); }, // orbit
+    () => { g.beginPath(); g.moveTo(128, 48); g.lineTo(196, 80); g.lineTo(196, 136); g.quadraticCurveTo(190, 188, 128, 214); g.quadraticCurveTo(66, 188, 60, 136); g.lineTo(60, 80); g.closePath(); g.stroke(); g.beginPath(); g.moveTo(98, 132); g.lineTo(120, 154); g.lineTo(160, 108); g.stroke(); }, // shield
+    () => { [[60, 60], [136, 60], [60, 136], [136, 136]].forEach(([x, y], i) => { rr(x, y, 60, 60, i === 3 ? 30 : 14); g.fill(); }); } // grid
+  ];
+  glyphs.forEach((draw, i) => {
+    const cx = (i % N) * S, cy = Math.floor(i / N) * S;
+    const [a, b] = gradients[i % gradients.length];
+    g.save();
+    g.translate(cx, cy);
+    const grad = g.createLinearGradient(0, 0, S, S);
+    grad.addColorStop(0, a); grad.addColorStop(1, b);
+    g.fillStyle = grad;
+    rr(6, 6, S - 12, S - 12, 58); g.fill();
+    const hl = g.createLinearGradient(0, 0, 0, S);
+    hl.addColorStop(0, 'rgba(255,255,255,.28)'); hl.addColorStop(0.5, 'rgba(255,255,255,0)');
+    g.fillStyle = hl; rr(6, 6, S - 12, S - 12, 58); g.fill();
+    g.fillStyle = g.strokeStyle = '#ffffff';
+    g.lineWidth = 16; g.lineCap = g.lineJoin = 'round';
+    draw();
+    g.restore();
+  });
+  const tex = new THREE.CanvasTexture(cv);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = 4;
+  return tex;
+}
+
+/**
+ * Floating integration tiles.
+ * Usage: const fx = mount(element, { count, background, speed }); later fx.destroy();
+ */
+function mount(container, { count = 30, background = '#edf1f8', speed = 1 } = {}) {
+  const reduceMotion = matchMedia('(prefers-reduced-motion: reduce)').matches;
+  const gradients = [
+    ['#ffb347', '#ff6a3d'], ['#5b8cff', '#2a4fd6'], ['#3fd1a0', '#139a78'], ['#b47cff', '#6b3fe0'],
+    ['#ff7aa8', '#e2386f'], ['#4cc9f0', '#2386c8'], ['#ffd54a', '#f0a10f'], ['#8ee05a', '#3ea83a']
+  ];
+
+  const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: false, powerPreference: 'high-performance' });
+  renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+  renderer.setClearColor(background);
+  container.appendChild(renderer.domElement);
+
+  const scene = new THREE.Scene();
+  const bgColor = new THREE.Color(background);
+  scene.fog = new THREE.Fog(bgColor, 9, 18);
+  const FOV = 35, CAM_Z = 10;
+  const camera = new THREE.PerspectiveCamera(FOV, 1, 0.1, 60);
+  camera.position.z = CAM_Z;
+  const tanHalf = Math.tan(THREE.MathUtils.degToRad(FOV / 2));
+
+  scene.add(new THREE.HemisphereLight('#ffffff', '#b9c4dc', 1.6));
+  const sun = new THREE.DirectionalLight('#ffffff', 1.8);
+  sun.position.set(-3, 5, 6);
+  scene.add(sun);
+
+  const atlas = makeAtlas(gradients);
+  const bodyGeo = new RoundedBoxGeometry(1, 1, 0.3, 3, 0.2);
+  const bodyMat = new THREE.MeshStandardMaterial({ color: '#ffffff', roughness: 0.38, metalness: 0 });
+  const bodies = new THREE.InstancedMesh(bodyGeo, bodyMat, count);
+
+  const faceGeo = new THREE.PlaneGeometry(0.9, 0.9);
+  const cells = new Float32Array(count * 2);
+  const faceMat = new THREE.ShaderMaterial({
+    uniforms: {
+      uMap: { value: atlas },
+      uFogColor: { value: bgColor },
+      uFogNear: { value: scene.fog.near },
+      uFogFar: { value: scene.fog.far }
+    },
+    vertexShader: /* glsl */`
+      attribute vec2 aCell;
+      varying vec2 vUv;
+      varying float vShade, vDepth;
+      void main() {
+        vUv = (uv + aCell) / 4.0;
+        vec4 mv = modelViewMatrix * instanceMatrix * vec4(position, 1.0);
+        vec3 n = normalize(normalMatrix * mat3(instanceMatrix) * vec3(0.0, 0.0, 1.0));
+        vShade = 0.86 + 0.2 * max(dot(n, normalize(vec3(-0.35, 0.55, 0.75))), 0.0);
+        vDepth = -mv.z;
+        gl_Position = projectionMatrix * mv;
+      }`,
+    fragmentShader: /* glsl */`
+      uniform sampler2D uMap;
+      uniform vec3 uFogColor;
+      uniform float uFogNear, uFogFar;
+      varying vec2 vUv;
+      varying float vShade, vDepth;
+      void main() {
+        vec4 t = texture2D(uMap, vUv);
+        if (t.a < 0.03) discard;
+        vec3 col = mix(t.rgb * vShade, uFogColor, smoothstep(uFogNear, uFogFar, vDepth));
+        gl_FragColor = vec4(col, t.a);
+        #include <colorspace_fragment>
+      }`,
+    transparent: true, depthWrite: false
+  });
+  faceGeo.setAttribute('aCell', new THREE.InstancedBufferAttribute(cells, 2));
+  const faces = new THREE.InstancedMesh(faceGeo, faceMat, count);
+  faces.renderOrder = 1;
+  scene.add(bodies, faces);
+
+  // tile state
+  const rnd = (a, b) => a + Math.random() * (b - a);
+  const tiles = [];
+  const col = new THREE.Color();
+  for (let i = 0; i < count; i++) {
+    const z = -6 + (i / count) * 8 + rnd(-0.3, 0.3);    // -6 (far) … 2 (near)
+    const near = z > -2.5;
+    const side = i % 2 ? 1 : -1;
+    const glyph = i % 16;
+    tiles.push({
+      z, near,
+      nx: near ? side * rnd(0.52, 0.95) : z > -4.6 ? side * rnd(0.42, 1.0) : rnd(-0.95, 0.95),
+      ny: rnd(-1.2, 1.2),
+      rise: rnd(0.035, 0.06) * (near ? 1.3 : 0.8),
+      rx: rnd(-0.5, 0.5), ry: rnd(-0.6, 0.6), rz: rnd(-0.3, 0.3),
+      wx: rnd(0.15, 0.35), wy: rnd(0.15, 0.4), ph: rnd(0, 6.28),
+      spin: 0, spinA: 0,
+      s: rnd(0.85, 1.1)
+    });
+    cells[i * 2] = glyph % 4;
+    cells[i * 2 + 1] = 3 - Math.floor(glyph / 4);
+    col.set(gradients[glyph % gradients.length][1]);
+    bodies.setColorAt(i, col);
+  }
+  bodies.instanceColor.needsUpdate = true;
+
+  const dummy = new THREE.Object3D();
+  const faceOffset = new THREE.Matrix4().makeTranslation(0, 0, 0.152);
+  const faceM = new THREE.Matrix4();
+  let aspect = 1, sizeK = 1, time = 12;
+
+  const layout = () => {
+    for (let i = 0; i < count; i++) {
+      const t = tiles[i];
+      const halfH = (CAM_Z - t.z) * tanHalf;
+      let ny = t.ny + time * t.rise;
+      ny = ((ny + 1.3) % 2.6 + 2.6) % 2.6 - 1.3;        // wrap well outside the view
+      dummy.position.set(t.nx * halfH * aspect, ny * halfH, t.z);
+      dummy.rotation.set(
+        t.rx + Math.sin(time * t.wx + t.ph) * 0.35,
+        t.ry + Math.sin(time * t.wy + t.ph * 1.3) * 0.45 + t.spinA,
+        t.rz + Math.sin(time * 0.2 + t.ph) * 0.12
+      );
+      dummy.scale.setScalar(t.s * sizeK);
+      dummy.updateMatrix();
+      bodies.setMatrixAt(i, dummy.matrix);
+      faceM.multiplyMatrices(dummy.matrix, faceOffset);
+      faces.setMatrixAt(i, faceM);
+    }
+    bodies.instanceMatrix.needsUpdate = true;
+    faces.instanceMatrix.needsUpdate = true;
+    bodies.computeBoundingSphere();
+  };
+
+  // pointer parallax + tap to spin
+  const target = new THREE.Vector2(), cur = new THREE.Vector2();
+  const ndc = new THREE.Vector2();
+  const raycaster = new THREE.Raycaster();
+  const onMove = e => {
+    const r = container.getBoundingClientRect();
+    target.set(((e.clientX - r.left) / r.width) * 2 - 1, -(((e.clientY - r.top) / r.height) * 2 - 1)).clampScalar(-1.2, 1.2);
+  };
+  const onDown = e => {
+    const r = container.getBoundingClientRect();
+    if (e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom) return;
+    ndc.set(((e.clientX - r.left) / r.width) * 2 - 1, -(((e.clientY - r.top) / r.height) * 2 - 1));
+    raycaster.setFromCamera(ndc, camera);
+    const hit = raycaster.intersectObject(bodies, false)[0];
+    if (hit && hit.instanceId !== undefined) {
+      tiles[hit.instanceId].spin += Math.PI * 2;
+      if (reduceMotion) { tiles[hit.instanceId].spinA += Math.PI; layout(); render(); }
+    }
+  };
+  window.addEventListener('pointermove', onMove, { passive: true });
+  window.addEventListener('pointerdown', onDown, { passive: true });
+
+  const render = () => {
+    camera.position.set(cur.x * 0.8, cur.y * 0.5, CAM_Z);
+    camera.lookAt(0, 0, -2);
+    renderer.render(scene, camera);
+  };
+
+  const resize = () => {
+    const w = Math.max(1, container.clientWidth), h = Math.max(1, container.clientHeight);
+    renderer.setSize(w, h, false);
+    camera.aspect = aspect = w / h;
+    camera.updateProjectionMatrix();
+    sizeK = THREE.MathUtils.clamp(0.45 + aspect * 0.4, 0.62, 1);
+    layout();
+    render();
+  };
+  const ro = new ResizeObserver(resize);
+  ro.observe(container);
+
+  let last = performance.now(), visible = true;
+  const frame = now => {
+    const dt = Math.min((now - last) / 1000, 0.1); last = now;
+    time += dt * speed;
+    for (const t of tiles) {
+      if (t.spin > 0) { const s = Math.min(t.spin, dt * 7); t.spin -= s; t.spinA += s; }
+    }
+    cur.lerp(target, Math.min(1, dt * 2));
+    layout();
+    render();
+  };
+  const updateLoop = () => {
+    const run = visible && !document.hidden && !reduceMotion;
+    if (run) last = performance.now();
+    renderer.setAnimationLoop(run ? frame : null);
+  };
+  const io = new IntersectionObserver(([entry]) => { visible = entry.isIntersecting; updateLoop(); });
+  io.observe(container);
+  document.addEventListener('visibilitychange', updateLoop);
+
+  resize();
+  updateLoop();
+
+  return {
+    destroy() {
+      renderer.setAnimationLoop(null);
+      io.disconnect();
+      ro.disconnect();
+      document.removeEventListener('visibilitychange', updateLoop);
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerdown', onDown);
+      bodyGeo.dispose(); faceGeo.dispose();
+      bodyMat.dispose(); faceMat.dispose();
+      bodies.dispose(); faces.dispose();
+      atlas.dispose();
+      renderer.dispose();
+      renderer.domElement.remove();
+    }
+  };
+}
+
+mount(document.querySelector('[data-fx]'));
+</script>
+</body>
+</html>

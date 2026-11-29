@@ -1,0 +1,300 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>032 · Kinetic Type Ribbon</title>
+<!--
+@title Kinetic Type Ribbon
+@category Text Effects
+@use Creative agency hero, a full-bleed band of twisting type ribbons between the headline and the intro copy
+@prompt Create a kinetic type band for a creative agency hero in Three.js. Two long ribbons cross a cream page; each is a segmented PlaneGeometry that a ShaderMaterial vertex shader bends into a travelling wave and twists around its length. Draw the services in a heavy system font with star separators on a canvas, use it as a repeating CanvasTexture sized to the ribbon height times the pixel ratio, and scroll it endlessly in opposite directions. Back faces un-mirror the text and swap the two colours. Pointer movement and scrolling fling the ribbons faster before they ease back. Headline, copy and buttons stay HTML. Make it website-ready: mount it into a container element with a ResizeObserver, cap the pixel ratio, pause rendering when it is off-screen or the tab is hidden, show a still frame for prefers-reduced-motion, and return a destroy() function that cleans everything up. One HTML file, Three.js from a CDN import map, no external assets.
+@tech Vertex-shader twist and wave deformation, repeating CanvasTexture type, gl_FrontFacing two-tone faces, pointer and scroll velocity inertia
+@stat 2 ribbons × 1,204 vertices, 2 draw calls
+@controls Move the cursor or scroll to fling the ribbons · Scrolls on its own when idle
+-->
+<style>
+  :root { --bg: #efe9de; --ink: #151412; --muted: #5c574e; --lime: #d4ff3f; --orange: #ff5b35; --line: rgba(21,20,18,.16); }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; background: var(--bg); color: var(--ink); font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+  a { color: inherit; text-decoration: none; }
+  .sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0 0 0 0); clip-path: inset(50%); white-space: nowrap; border: 0; }
+
+  .hero { min-height: 100vh; min-height: 100svh; display: flex; flex-direction: column; overflow: hidden; }
+  .nav { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 22px clamp(16px, 5vw, 64px); }
+  .logo { font-weight: 800; letter-spacing: -0.03em; font-size: 19px; display: flex; align-items: center; gap: 8px; }
+  .logo i { width: 12px; height: 12px; background: var(--orange); border-radius: 50%; box-shadow: 14px 0 0 var(--ink); margin-right: 14px; display: block; }
+  .links { display: flex; gap: 28px; font-size: 14px; color: var(--muted); }
+  .links a:hover { color: var(--ink); }
+  .pill { border: 1px solid var(--ink); padding: 10px 18px; border-radius: 999px; font-size: 14px; font-weight: 600; }
+  .pill:focus-visible, .btn:focus-visible { outline: 2px solid var(--orange); outline-offset: 3px; }
+
+  .head { padding: clamp(18px, 4vw, 48px) clamp(16px, 5vw, 64px) 0; display: grid; grid-template-columns: 1fr auto; align-items: end; gap: 24px; }
+  .eyebrow { font-size: 13px; font-weight: 600; letter-spacing: .14em; text-transform: uppercase; color: var(--muted); margin: 0 0 16px; }
+  h1 { font-size: clamp(2.6rem, 6.6vw, 5.8rem); line-height: .95; letter-spacing: -0.045em; margin: 0; font-weight: 800; max-width: 13ch; }
+  h1 em { font-style: normal; color: var(--orange); }
+  .badge { width: 132px; height: 132px; border-radius: 50%; border: 1px solid var(--line); display: grid; place-items: center; text-align: center; font-size: 12px; line-height: 1.35; color: var(--muted); }
+  .badge b { display: block; color: var(--ink); font-size: 26px; letter-spacing: -0.03em; }
+
+  .band { position: relative; height: clamp(220px, 25vw, 330px); margin: clamp(4px, 1vw, 12px) 0; }
+  .band canvas { display: block; width: 100%; height: 100%; }
+
+  .foot { padding: 0 clamp(16px, 5vw, 64px) 40px; display: grid; grid-template-columns: minmax(0, 1.3fr) minmax(0, 1fr) auto; gap: 28px 48px; align-items: end; }
+  .foot p { margin: 0; font-size: clamp(1rem, 1.35vw, 1.12rem); line-height: 1.6; color: var(--muted); max-width: 46ch; }
+  .services { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: 8px; }
+  .services li { font-size: 13px; border: 1px solid var(--line); padding: 6px 12px; border-radius: 999px; }
+  .cta { display: flex; gap: 10px; flex-wrap: wrap; }
+  .btn { display: inline-flex; align-items: center; padding: 15px 24px; border-radius: 999px; font-weight: 650; font-size: 15px; }
+  .btn.primary { background: var(--ink); color: var(--bg); }
+  .btn.ghost { border: 1px solid var(--line); }
+
+  @media (max-width: 860px) {
+    .links { display: none; }
+    .foot { grid-template-columns: 1fr; }
+    .badge { display: none; }
+    .head { grid-template-columns: 1fr; }
+  }
+</style>
+</head>
+<body>
+<section class="hero">
+  <nav class="nav" aria-label="Main">
+    <a class="logo" href="#"><i></i>Fold &amp; Fathom</a>
+    <div class="links"><a href="#">Work</a><a href="#">Studio</a><a href="#">Journal</a><a href="#">Careers</a></div>
+    <a class="pill" href="#">Start a project</a>
+  </nav>
+
+  <div class="head">
+    <div>
+      <p class="eyebrow">Independent studio · Lisbon &amp; Leeds</p>
+      <h1>We put a <em>twist</em> in every brief.</h1>
+    </div>
+    <div class="badge"><span><b>140+</b>launches since<br>2014</span></div>
+  </div>
+
+  <div class="band" data-fx aria-hidden="true"></div>
+
+  <div class="foot">
+    <p>We are a 22-person team of designers, animators and engineers. We build identities, websites that load in a blink, and the motion systems that hold them together.</p>
+    <div>
+      <h2 class="sr-only">Services</h2>
+      <ul class="services">
+        <li>Brand identity</li><li>Motion design</li><li>Websites</li><li>Packaging</li><li>Type design</li><li>Campaigns</li>
+      </ul>
+    </div>
+    <div class="cta">
+      <a class="btn primary" href="#">See our work</a>
+      <a class="btn ghost" href="#">Book a call</a>
+    </div>
+  </div>
+</section>
+
+<script type="importmap">
+{
+  "imports": {
+    "three": "https://cdn.jsdelivr.net/npm/three@0.186.1/build/three.module.js",
+    "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.186.1/examples/jsm/"
+  }
+}
+</script>
+
+<script type="module">
+import * as THREE from 'three';
+
+/** Draw words + star separators into a white-on-transparent mask. Returns { canvas, aspect }. */
+function makeStrip(words, heightPx, canvas = document.createElement('canvas')) {
+  const ctx = canvas.getContext('2d');
+  const font = `850 ${Math.round(heightPx * 0.56)}px system-ui, -apple-system, "Segoe UI", Roboto, sans-serif`;
+  ctx.font = font;
+  const gap = heightPx * 0.34, star = heightPx * 0.2;
+  const widths = words.map(w => ctx.measureText(w).width);
+  const total = Math.ceil(widths.reduce((a, b) => a + b, 0) + words.length * (gap * 2 + star * 2));
+  canvas.width = Math.min(total, 8192); canvas.height = heightPx;
+  const k = canvas.width / total;                 // only shrinks if we hit the max texture width
+  ctx.setTransform(k, 0, 0, 1, 0, 0);
+  ctx.clearRect(0, 0, total, heightPx);
+  ctx.font = font; ctx.fillStyle = '#fff'; ctx.textBaseline = 'middle';
+  let x = 0;
+  words.forEach((w, i) => {
+    ctx.fillText(w, x, heightPx * 0.53);
+    x += widths[i] + gap;
+    const cx = x + star, cy = heightPx * 0.5, r = star, ri = star * 0.28;   // 4-point star
+    ctx.beginPath();
+    for (let j = 0; j < 8; j++) {
+      const a = j * Math.PI / 4 - Math.PI / 2, rr = j % 2 ? ri : r;
+      ctx.lineTo(cx + Math.cos(a) * rr, cy + Math.sin(a) * rr);
+    }
+    ctx.closePath(); ctx.fill();
+    x += star * 2 + gap;
+  });
+  return { canvas, aspect: total / heightPx };
+}
+
+/**
+ * Twisting kinetic-type ribbons.
+ * Usage: const fx = mount(element, { ribbons, speed }); later fx.destroy();
+ */
+function mount(container, {
+  speed = 1,
+  ribbons = [
+    { words: ['BRAND IDENTITY', 'MOTION DESIGN', 'WEBSITES', 'PACKAGING'], front: '#151412', frontInk: '#d4ff3f', back: '#d4ff3f', backInk: '#151412', dir: 1, slope: -0.1, phase: 0, y: 0.04 },
+    { words: ['TYPE DESIGN', 'CAMPAIGNS', 'ART DIRECTION', 'CONTENT'], front: '#ff5b35', frontInk: '#fff4e8', back: '#fff4e8', backInk: '#ff5b35', dir: -1, slope: 0.12, phase: 2.2, y: -0.05 }
+  ]
+} = {}) {
+  const reduceMotion = matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+  const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true, powerPreference: 'high-performance' });
+  const pr = Math.min(devicePixelRatio, 2);
+  renderer.setPixelRatio(pr);
+  renderer.setClearColor(0x000000, 0);
+  container.appendChild(renderer.domElement);
+
+  const scene = new THREE.Scene();
+  const camera = new THREE.PerspectiveCamera(30, 1, 10, 10000);
+  const geometry = new THREE.PlaneGeometry(1, 1, 600, 1);    // shared; shaped entirely in the vertex shader
+  const maxAniso = renderer.capabilities.getMaxAnisotropy();
+
+  const vertexShader = /* glsl */`
+    uniform float uTime, uLen, uWidth, uHeight, uSlope, uPhase, uY;
+    varying vec2 vUv;
+    varying float vShade;
+    void main() {
+      vUv = uv;
+      float s = uv.x - 0.5;                       // -0.5 … 0.5 along the ribbon
+      float x = s * uLen;
+      float wave = sin(s * 5.2 + uTime * 0.55 + uPhase) * 0.5 + sin(s * 2.3 - uTime * 0.3 + uPhase * 1.7) * 0.5;
+      float cy = uY * uHeight + x * uSlope + wave * uHeight * 0.14;
+      float cz = sin(s * 3.1 + uTime * 0.4 + uPhase) * uHeight * 0.25;
+      float twist = s * 7.0 + sin(s * 4.0 - uTime * 0.45 + uPhase) * 1.4 + uPhase;
+      float w = (uv.y - 0.5) * uWidth;
+      vec3 p = vec3(x, cy + cos(twist) * w, cz + sin(twist) * w);
+      vShade = 0.62 + 0.38 * abs(cos(twist));
+      gl_Position = projectionMatrix * modelViewMatrix * vec4(p, 1.0);
+    }
+  `;
+  const fragmentShader = /* glsl */`
+    uniform sampler2D uMap;
+    uniform float uLen, uTile, uOffset;
+    uniform vec3 uFront, uFrontInk, uBack, uBackInk;
+    varying vec2 vUv;
+    varying float vShade;
+    void main() {
+      vec2 uv = vec2((vUv.x * uLen + uOffset) / uTile, vUv.y);
+      if (!gl_FrontFacing) uv.y = 1.0 - uv.y;    // back face: un-mirror so it still reads left to right
+      uv.y = 0.5 + (uv.y - 0.5) * 1.06;
+      float ink = texture2D(uMap, uv).a;
+      vec3 col = gl_FrontFacing ? mix(uFront, uFrontInk, ink) : mix(uBack, uBackInk, ink);
+      col *= vShade;
+      gl_FragColor = vec4(col, 1.0);
+      #include <colorspace_fragment>
+    }
+  `;
+
+  const strips = ribbons.map(r => {
+    const canvas = document.createElement('canvas');
+    const texture = new THREE.CanvasTexture(canvas);
+    texture.wrapS = THREE.RepeatWrapping;
+    texture.anisotropy = maxAniso;
+    texture.colorSpace = THREE.NoColorSpace;
+    const uniforms = {
+      uTime: { value: 0 }, uLen: { value: 1 }, uWidth: { value: 1 }, uHeight: { value: 1 },
+      uSlope: { value: r.slope }, uPhase: { value: r.phase }, uY: { value: r.y },
+      uMap: { value: texture }, uTile: { value: 1 }, uOffset: { value: 0 },
+      uFront: { value: new THREE.Color(r.front) }, uFrontInk: { value: new THREE.Color(r.frontInk) },
+      uBack: { value: new THREE.Color(r.back) }, uBackInk: { value: new THREE.Color(r.backInk) }
+    };
+    const material = new THREE.ShaderMaterial({ uniforms, vertexShader, fragmentShader, side: THREE.DoubleSide });
+    const mesh = new THREE.Mesh(geometry, material);
+    mesh.frustumCulled = false;
+    scene.add(mesh);
+    return { r, canvas, texture, uniforms, material, mesh, texH: 0, aspect: 1 };
+  });
+
+  const render = () => renderer.render(scene, camera);
+
+  let W = 1, H = 1;
+  const resize = () => {
+    W = Math.max(1, container.clientWidth); H = Math.max(1, container.clientHeight);
+    renderer.setSize(W, H, false);
+    camera.aspect = W / H;
+    camera.position.z = H / (2 * Math.tan(THREE.MathUtils.degToRad(camera.fov / 2)));
+    camera.updateProjectionMatrix();
+    const ribbonW = Math.max(54, Math.min(H * 0.27, 112));
+    const texH = Math.min(512, Math.max(96, Math.ceil(ribbonW * pr * 1.25 / 32) * 32));
+    for (const s of strips) {
+      if (s.texH !== texH) {                 // redraw only when the needed resolution changes
+        s.aspect = makeStrip(s.r.words, texH, s.canvas).aspect;
+        s.texture.dispose();                  // the canvas changed size: reallocate the GPU texture
+        s.texture.needsUpdate = true;
+        s.texH = texH;
+      }
+      s.uniforms.uLen.value = W * 1.5;
+      s.uniforms.uWidth.value = ribbonW;
+      s.uniforms.uHeight.value = H;
+      s.uniforms.uTile.value = ribbonW * s.aspect;
+      s.uniforms.uSlope.value = s.r.slope * Math.min(1, H / W * 2.2);
+    }
+    render();
+  };
+  const ro = new ResizeObserver(resize);
+  ro.observe(container);
+
+  // Pointer and scroll velocity fling the ribbons, then ease back to cruise speed
+  let boost = 0, lastX = null, lastY = window.scrollY;
+  const onMove = e => {
+    if (lastX !== null) boost += Math.max(-60, Math.min(60, e.clientX - lastX)) * 4;
+    lastX = e.clientX;
+  };
+  const onScroll = () => { boost += (window.scrollY - lastY) * 6; lastY = window.scrollY; };
+  window.addEventListener('pointermove', onMove, { passive: true });
+  window.addEventListener('scroll', onScroll, { passive: true });
+
+  let last = performance.now(), visible = true, t = 3.0, offset = 1200;
+  const apply = () => {
+    for (const s of strips) {
+      s.uniforms.uTime.value = t;
+      s.uniforms.uOffset.value = offset * s.r.dir;
+    }
+  };
+  const frame = now => {
+    const dt = Math.min((now - last) / 1000, 0.1); last = now;
+    boost *= Math.exp(-dt * 2.2);
+    boost = Math.max(-1600, Math.min(1600, boost));
+    t += dt * speed;
+    offset += dt * (90 * speed + boost);
+    apply();
+    render();
+  };
+  const updateLoop = () => {
+    const run = visible && !document.hidden && !reduceMotion;
+    if (run) last = performance.now();
+    renderer.setAnimationLoop(run ? frame : null);
+  };
+  const io = new IntersectionObserver(([entry]) => { visible = entry.isIntersecting; updateLoop(); });
+  io.observe(container);
+  document.addEventListener('visibilitychange', updateLoop);
+
+  apply();
+  resize();
+  updateLoop();
+
+  return {
+    destroy() {
+      renderer.setAnimationLoop(null);
+      io.disconnect();
+      ro.disconnect();
+      document.removeEventListener('visibilitychange', updateLoop);
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('scroll', onScroll);
+      for (const s of strips) { s.texture.dispose(); s.material.dispose(); }
+      geometry.dispose();
+      renderer.dispose();
+      renderer.domElement.remove();
+    }
+  };
+}
+
+mount(document.querySelector('[data-fx]'));
+</script>
+</body>
+</html>

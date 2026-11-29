@@ -1,0 +1,346 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>051 · Ribbon Trail</title>
+<!--
+@title Ribbon Trail
+@category Cursor Interactions
+@use Creative studio portfolio hero, glowing ribbons that trail the visitor's pointer behind the intro and the selected work list
+@prompt Build a creative studio portfolio hero where three glowing ribbons trail the pointer, in Three.js. Use a pixel-unit OrthographicCamera and, per ribbon, a 96-point BufferGeometry triangle strip rewritten every frame: the head chases the pointer with a damped spring, each point eases toward the one ahead, and the strip tapers toward the tail. A ShaderMaterial draws a hot white core in a colored halo with additive blending on a transparent canvas; click or tap cross-fades to another color set, and a ghost pointer draws loops when idle. Headline, buttons and work list stay real HTML. Make it website-ready: mount it into a container element with a ResizeObserver, cap the pixel ratio, pause rendering when it is off-screen or the tab is hidden, show a still frame for prefers-reduced-motion, and return a destroy() function that cleans everything up. One HTML file, Three.js from a CDN import map, no external assets.
+@tech BufferGeometry triangle strips rewritten per frame, spring and chain follow physics, ShaderMaterial core and halo falloff, custom additive blending
+@stat 3 ribbons × 96 points (576 vertices), 3 draw calls
+@controls Move the pointer to lead the ribbons · Click or tap to switch the color set · Draws loops on its own when idle
+-->
+<style>
+  :root { --bg: #0d0b0a; --ink: #f4efe8; --muted: #a59d93; --line: rgba(244,239,232,.14); --accent: #ff8a4c; }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; background: var(--bg); color: var(--ink); font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+  a { color: inherit; text-decoration: none; }
+
+  .hero { position: relative; min-height: 100vh; min-height: 100svh; display: grid; grid-template-rows: auto 1fr auto; overflow: hidden; isolation: isolate;
+    background: radial-gradient(60% 50% at 75% 45%, rgba(255,120,60,.07), transparent 70%), var(--bg); }
+  .hero::before { content: ""; position: absolute; inset: 0; z-index: -2; opacity: .5;
+    background-image: radial-gradient(rgba(255,255,255,.07) 1px, transparent 1.2px); background-size: 28px 28px;
+    mask-image: radial-gradient(80% 70% at 60% 50%, #000, transparent); -webkit-mask-image: radial-gradient(80% 70% at 60% 50%, #000, transparent); }
+  .fx { position: absolute; inset: 0; z-index: -1; pointer-events: none; }
+  .fx canvas { display: block; width: 100%; height: 100%; }
+
+  .nav { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 22px clamp(16px, 5vw, 64px); }
+  .logo { font-weight: 700; letter-spacing: -0.01em; font-size: 17px; display: flex; align-items: center; gap: 10px; }
+  .logo svg { display: block; }
+  .links { display: flex; gap: 28px; font-size: 14px; color: var(--muted); }
+  .links a:hover { color: var(--ink); }
+  .pill { display: inline-flex; align-items: center; gap: 8px; font-size: 13px; padding: 8px 14px; border: 1px solid var(--line); border-radius: 999px; background: rgba(13,11,10,.5); backdrop-filter: blur(8px); }
+  .pill i { width: 7px; height: 7px; border-radius: 50%; background: #5ef08a; box-shadow: 0 0 10px #5ef08a; }
+
+  .main { display: grid; grid-template-columns: minmax(0, 1.35fr) minmax(0, .9fr); gap: clamp(32px, 6vw, 96px); align-items: end; padding: 24px clamp(16px, 5vw, 64px) 40px; }
+  .eyebrow { font-size: 13px; letter-spacing: .14em; text-transform: uppercase; color: var(--accent); margin: 0 0 22px; font-weight: 600; }
+  h1 { font-family: ui-serif, Georgia, "Times New Roman", serif; font-weight: 400; font-size: clamp(2.6rem, 6.6vw, 5.6rem); line-height: .98; letter-spacing: -0.03em; margin: 0 0 24px; text-wrap: balance; text-shadow: 0 2px 24px rgba(13,11,10,.6); }
+  h1 em { font-style: italic; color: #ffd2b0; }
+  .sub { font-size: clamp(1rem, 1.4vw, 1.15rem); line-height: 1.6; color: var(--muted); max-width: 46ch; margin: 0 0 30px; }
+  .cta { display: flex; flex-wrap: wrap; gap: 12px; }
+  .btn { display: inline-flex; align-items: center; gap: 10px; padding: 14px 22px; border-radius: 999px; font-weight: 600; font-size: 15px; }
+  .btn.primary { background: var(--ink); color: var(--bg); }
+  .btn.ghost { border: 1px solid var(--line); background: rgba(13,11,10,.45); backdrop-filter: blur(8px); }
+  .btn:focus-visible, .work a:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+
+  .work { list-style: none; margin: 0; padding: 0; border-top: 1px solid var(--line); background: linear-gradient(rgba(13,11,10,.35), rgba(13,11,10,.55)); backdrop-filter: blur(3px); }
+  .work-title { font-size: 12px; letter-spacing: .14em; text-transform: uppercase; color: var(--muted); margin: 0 0 12px; }
+  .work li { border-bottom: 1px solid var(--line); }
+  .work a { display: grid; grid-template-columns: 34px 1fr auto; gap: 14px; align-items: baseline; padding: 16px 4px; transition: padding .25s ease, color .25s ease; }
+  .work a:hover { padding-left: 12px; color: #ffd2b0; }
+  .work .n { font: 12px ui-monospace, Menlo, Consolas, monospace; color: var(--muted); }
+  .work b { font-weight: 600; font-size: 17px; display: block; }
+  .work span.k { font-size: 13px; color: var(--muted); }
+  .work .y { font: 12px ui-monospace, Menlo, Consolas, monospace; color: var(--muted); }
+
+  .foot { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 10px 24px; padding: 18px clamp(16px, 5vw, 64px) 24px; font-size: 13px; color: var(--muted); border-top: 1px solid var(--line); }
+  .hint { display: inline-flex; gap: 8px; align-items: center; }
+  .hint kbd { font: 11px ui-monospace, Menlo, Consolas, monospace; border: 1px solid var(--line); border-radius: 6px; padding: 2px 6px; color: var(--ink); }
+
+  @media (max-width: 860px) {
+    .links { display: none; }
+    .main { grid-template-columns: 1fr; align-items: start; gap: 36px; padding-top: 12px; }
+    .work a { padding: 13px 2px; }
+  }
+  @media (max-width: 420px) { .pill span { display: none; } }
+</style>
+</head>
+<body>
+<section class="hero">
+  <div class="fx" data-fx aria-hidden="true"></div>
+
+  <nav class="nav" aria-label="Main">
+    <a class="logo" href="#"><svg width="26" height="26" viewBox="0 0 26 26" aria-hidden="true"><path d="M3 19c5-12 9 4 14-8 2-4 4-5 6-5" fill="none" stroke="#ff8a4c" stroke-width="3" stroke-linecap="round"/></svg>Kestrel Lane</a>
+    <div class="links"><a href="#">Work</a><a href="#">Studio</a><a href="#">Journal</a><a href="#">Contact</a></div>
+    <span class="pill"><i></i><span>Booking</span>&nbsp;Q1 2027</span>
+  </nav>
+
+  <div class="main">
+    <div>
+      <p class="eyebrow">Motion &amp; interaction studio</p>
+      <h1>Interfaces that move like they <em>mean</em> it.</h1>
+      <p class="sub">Kestrel Lane designs the motion, micro-interactions and launch films for product teams who care how every transition feels. Eleven people, two time zones, no templates.</p>
+      <div class="cta">
+        <a class="btn primary" href="#">See selected work</a>
+        <a class="btn ghost" href="#">Start a project →</a>
+      </div>
+    </div>
+    <div>
+      <p class="work-title">Selected work</p>
+      <ul class="work">
+        <li><a href="#"><span class="n">01</span><span><b>Tidewater</b><span class="k">Banking app onboarding</span></span><span class="y">2026</span></a></li>
+        <li><a href="#"><span class="n">02</span><span><b>Lumen Field</b><span class="k">Museum wayfinding system</span></span><span class="y">2026</span></a></li>
+        <li><a href="#"><span class="n">03</span><span><b>Quietroom</b><span class="k">Meditation app, motion language</span></span><span class="y">2025</span></a></li>
+        <li><a href="#"><span class="n">04</span><span><b>Parcel Kit</b><span class="k">Logistics dashboard launch film</span></span><span class="y">2025</span></a></li>
+      </ul>
+    </div>
+  </div>
+
+  <div class="foot">
+    <span>Lisbon &amp; remote · Est. 2019</span>
+    <span class="hint"><kbd>click</kbd> changes the light</span>
+  </div>
+</section>
+
+<script type="importmap">
+{
+  "imports": {
+    "three": "https://cdn.jsdelivr.net/npm/three@0.186.1/build/three.module.js",
+    "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.186.1/examples/jsm/"
+  }
+}
+</script>
+
+<script type="module">
+import * as THREE from 'three';
+
+const PALETTES = [
+  [['#ff5a36', '#ffb03a'], ['#ff3d7f', '#7a3cff'], ['#ffd27a', '#ff6a3d']],   // ember
+  [['#3ee6c4', '#2d7bff'], ['#9cf3ff', '#4b5bff'], ['#46ffa0', '#1fb5ff']],   // lagoon
+  [['#d7ff3a', '#2bd96b'], ['#ff4fd8', '#7b5cff'], ['#fff36b', '#ff8a3d']]    // acid
+];
+
+const vertexShader = /* glsl */`
+  attribute float aT;
+  attribute float aSide;
+  varying float vT;
+  varying float vSide;
+  void main() {
+    vT = aT; vSide = aSide;
+    gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+  }
+`;
+const fragmentShader = /* glsl */`
+  uniform vec3 uHead, uTail;
+  uniform float uGain;
+  varying float vT;
+  varying float vSide;
+  void main() {
+    float s = abs(vSide);
+    float core = smoothstep(0.3, 0.0, s);
+    float halo = pow(1.0 - s, 2.2) * 0.7;
+    float fade = pow(1.0 - vT, 1.5);
+    vec3 col = mix(uHead, uTail, smoothstep(0.0, 0.85, vT));
+    vec3 c = col * (halo + core * 0.8) + vec3(1.0) * core * core * 0.6 * (1.0 - vT);
+    gl_FragColor = vec4(c * fade * uGain, 1.0);
+    #include <colorspace_fragment>
+    gl_FragColor.a = max(max(gl_FragColor.r, gl_FragColor.g), gl_FragColor.b);
+  }
+`;
+
+/**
+ * Glowing ribbons that trail the pointer.
+ * Usage: const fx = mount(element, { palettes, points, width }); later fx.destroy();
+ */
+function mount(container, { palettes = PALETTES, points = 96, width = 1 } = {}) {
+  const reduceMotion = matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+  const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
+  renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+  renderer.setClearColor(0x000000, 0);
+  container.appendChild(renderer.domElement);
+
+  const scene = new THREE.Scene();
+  const camera = new THREE.OrthographicCamera(0, 1, 1, 0, -1, 1);   // pixel units, y up
+  let W = 1, H = 1;
+
+  // shared strip topology
+  const N = points;
+  const index = [];
+  for (let i = 0; i < N - 1; i++) { const a = i * 2; index.push(a, a + 1, a + 2, a + 1, a + 3, a + 2); }
+  const tArr = new Float32Array(N * 2), sArr = new Float32Array(N * 2);
+  for (let i = 0; i < N; i++) { tArr[i * 2] = tArr[i * 2 + 1] = i / (N - 1); sArr[i * 2] = -1; sArr[i * 2 + 1] = 1; }
+
+  const targets = palettes.map(p => p.map(([a, b]) => [new THREE.Color(a), new THREE.Color(b)]));
+  let paletteIndex = 0;
+
+  const SETTINGS = [
+    { stiff: 150, damp: 15, follow: 0.3, w: 1.0, orbit: 14, rate: 1.7, phase: 0 },
+    { stiff: 95, damp: 11, follow: 0.26, w: 0.74, orbit: 26, rate: -1.25, phase: 2.1 },
+    { stiff: 62, damp: 8.5, follow: 0.22, w: 0.56, orbit: 36, rate: 0.9, phase: 4.2 }
+  ];
+  const ribbons = SETTINGS.map((s, k) => {
+    const geometry = new THREE.BufferGeometry();
+    const pos = new Float32Array(N * 2 * 3);
+    geometry.setAttribute('position', new THREE.BufferAttribute(pos, 3).setUsage(THREE.DynamicDrawUsage));
+    geometry.setAttribute('aT', new THREE.BufferAttribute(tArr, 1));
+    geometry.setAttribute('aSide', new THREE.BufferAttribute(sArr, 1));
+    geometry.setIndex(index);
+    const material = new THREE.ShaderMaterial({
+      uniforms: { uHead: { value: targets[0][k][0].clone() }, uTail: { value: targets[0][k][1].clone() }, uGain: { value: 1 } },
+      vertexShader, fragmentShader,
+      transparent: true, depthTest: false, depthWrite: false,
+      blending: THREE.CustomBlending, blendSrc: THREE.OneFactor, blendDst: THREE.OneFactor,
+      blendSrcAlpha: THREE.OneFactor, blendDstAlpha: THREE.OneFactor
+    });
+    const mesh = new THREE.Mesh(geometry, material);
+    mesh.frustumCulled = false;
+    mesh.renderOrder = 3 - k;
+    scene.add(mesh);
+    return { s, k, geometry, material, pos, px: new Float32Array(N), py: new Float32Array(N), hx: 0, hy: 0, vx: 0, vy: 0, nx: 0, ny: 1 };
+  });
+
+  // ---- pointer (relative to the container) + ghost pointer when idle ----
+  const pointer = { x: 0, y: 0, last: -1e9 };
+  const toLocal = e => {
+    const r = container.getBoundingClientRect();
+    const x = e.clientX - r.left, y = e.clientY - r.top;
+    if (x < 0 || y < 0 || x > r.width || y > r.height) return false;
+    pointer.x = x; pointer.y = r.height - y; pointer.last = performance.now();
+    return true;
+  };
+  const onMove = e => { toLocal(e); };
+  let pulse = 0;
+  const onDown = e => {
+    if (!toLocal(e)) return;
+    paletteIndex = (paletteIndex + 1) % targets.length;
+    pulse = 1;
+    if (reduceMotion) { ribbons.forEach(r => { r.material.uniforms.uHead.value.copy(targets[paletteIndex][r.k][0]); r.material.uniforms.uTail.value.copy(targets[paletteIndex][r.k][1]); }); render(); }
+  };
+  window.addEventListener('pointermove', onMove, { passive: true });
+  window.addEventListener('pointerdown', onDown, { passive: true });
+
+  const ghost = { x: 0, y: 0 };
+  const ghostAt = t => {
+    const narrow = W < 760;
+    const cx = narrow ? 0.5 : 0.6, ax = narrow ? 0.36 : 0.28;
+    ghost.x = W * (cx + ax * Math.sin(t * 0.53) + 0.06 * Math.sin(t * 1.7));
+    ghost.y = H * (0.52 + 0.3 * Math.sin(t * 0.79 + 1.3) + 0.05 * Math.cos(t * 2.1));
+  };
+
+  let time = 0, ghostMix = 1;
+  const STEP = 1 / 60;
+  const step = (dt, now) => {
+    time += dt;
+    ghostAt(time);
+    const idle = now - pointer.last > 2200;
+    ghostMix += ((idle ? 1 : 0) - ghostMix) * Math.min(1, dt * 3);
+    const bx = pointer.x + (ghost.x - pointer.x) * ghostMix;
+    const by = pointer.y + (ghost.y - pointer.y) * ghostMix;
+    const scale = Math.min(W, H) / 800;
+    for (const r of ribbons) {
+      const s = r.s;
+      const tx = bx + Math.cos(time * s.rate + s.phase) * s.orbit * scale;
+      const ty = by + Math.sin(time * s.rate * 1.3 + s.phase) * s.orbit * scale;
+      r.vx += ((tx - r.hx) * s.stiff - r.vx * s.damp) * dt;
+      r.vy += ((ty - r.hy) * s.stiff - r.vy * s.damp) * dt;
+      r.hx += r.vx * dt; r.hy += r.vy * dt;
+      const px = r.px, py = r.py;
+      px[0] = r.hx; py[0] = r.hy;
+      const f = 1 - Math.pow(1 - s.follow, dt * 60);
+      for (let i = 1; i < N; i++) { px[i] += (px[i - 1] - px[i]) * f; py[i] += (py[i - 1] - py[i]) * f; }
+    }
+  };
+  const simulate = (dt, now) => {
+    let left = dt;
+    while (left > 1e-6) { const h = Math.min(STEP, left); step(h, now); left -= h; }
+  };
+
+  const build = () => {
+    const base = Math.min(Math.max(Math.min(W, H) * 0.045, 22), 54) * width;
+    for (const r of ribbons) {
+      const { px, py, pos } = r;
+      let nx = r.nx, ny = r.ny;
+      const hw0 = base * r.s.w;
+      for (let i = 0; i < N; i++) {
+        const a = i > 0 ? i - 1 : 0, b = i < N - 1 ? i + 1 : N - 1;
+        const tx = px[a] - px[b], ty = py[a] - py[b];
+        const len = Math.hypot(tx, ty);
+        if (len > 0.01) { nx = -ty / len; ny = tx / len; }
+        if (i === 0) { r.nx = nx; r.ny = ny; }
+        const t = i / (N - 1);
+        const hw = hw0 * Math.pow(1 - t, 1.1) * Math.min(1, 0.25 + t * 12);
+        const o = i * 6;
+        pos[o] = px[i] - nx * hw; pos[o + 1] = py[i] - ny * hw; pos[o + 2] = 0;
+        pos[o + 3] = px[i] + nx * hw; pos[o + 4] = py[i] + ny * hw; pos[o + 5] = 0;
+      }
+      r.geometry.attributes.position.needsUpdate = true;
+    }
+  };
+
+  const render = () => { build(); renderer.render(scene, camera); };
+
+  const reset = () => {
+    time = 0; ghostAt(0);
+    for (const r of ribbons) { r.px.fill(ghost.x); r.py.fill(ghost.y); r.hx = ghost.x; r.hy = ghost.y; r.vx = r.vy = 0; }
+    simulate(2.6, performance.now());          // pre-roll so the first frame already shows full trails
+  };
+
+  let started = false;
+  const resize = () => {
+    W = Math.max(1, container.clientWidth); H = Math.max(1, container.clientHeight);
+    renderer.setSize(W, H, false);
+    camera.right = W; camera.top = H; camera.updateProjectionMatrix();
+    if (!started || reduceMotion) { reset(); started = true; }
+    render();
+  };
+  const ro = new ResizeObserver(resize);
+  ro.observe(container);
+
+  let last = performance.now(), visible = true;
+  const frame = now => {
+    const dt = Math.max(0, Math.min((now - last) / 1000, 0.1)); last = now;
+    simulate(dt, now);
+    pulse *= Math.exp(-dt * 3);
+    const f = Math.min(1, dt * 4);
+    for (const r of ribbons) {
+      r.material.uniforms.uHead.value.lerp(targets[paletteIndex][r.k][0], f);
+      r.material.uniforms.uTail.value.lerp(targets[paletteIndex][r.k][1], f);
+      r.material.uniforms.uGain.value = 1 + pulse * 0.6;
+    }
+    render();
+  };
+  const updateLoop = () => {
+    const run = visible && !document.hidden && !reduceMotion;
+    if (run) last = performance.now();
+    renderer.setAnimationLoop(run ? frame : null);
+  };
+  const io = new IntersectionObserver(([entry]) => { visible = entry.isIntersecting; updateLoop(); });
+  io.observe(container);
+  document.addEventListener('visibilitychange', updateLoop);
+
+  resize();
+  updateLoop();
+
+  return {
+    destroy() {
+      renderer.setAnimationLoop(null);
+      io.disconnect();
+      ro.disconnect();
+      document.removeEventListener('visibilitychange', updateLoop);
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerdown', onDown);
+      for (const r of ribbons) { r.geometry.dispose(); r.material.dispose(); }
+      renderer.dispose();
+      renderer.domElement.remove();
+    }
+  };
+}
+
+mount(document.querySelector('[data-fx]'));
+</script>
+</body>
+</html>

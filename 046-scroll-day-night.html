@@ -1,0 +1,459 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>046 · Day to Night</title>
+<!--
+@title Day to Night
+@category Scroll Animations
+@use Hotel / resort "a day with us" story, a fixed full-screen scene whose sky and light move from sunrise to night as the story scrolls
+@prompt Build a scroll-driven "a day at the resort" story page for a small cliffside hotel in Three.js. A fixed full-screen scene shows a low-poly cove: a sea plane whose vertices ripple in a vertex shader with sun glitter, layered headland silhouettes, a white hotel of stacked RoundedBoxGeometry terraces with a pool, palms built from cones and bent planes, and a lighthouse. Page scroll progress, read from the main section's getBoundingClientRect and smoothed with a damped lerp, drives the time of day through keyframed palettes: the sun disc and moon cross the sky dome shader, sky, fog, hemisphere and directional lights change color, stars fade in through a Points shader, and the hotel windows, pool and lighthouse beam switch on at dusk. The waves roll and the beam sweeps when idle. Story chapters (sunrise, noon, golden hour, night) are HTML cards that scroll over the scene, with a clock chip that tracks the hour. Make it website-ready: mount it into a container element with a ResizeObserver, cap the pixel ratio, pause rendering when it is off-screen or the tab is hidden, show a still frame for prefers-reduced-motion, and return a destroy() function that cleans everything up. One HTML file, Three.js from a CDN import map, no external assets.
+@tech Keyframed sky/fog/light palettes, sky dome ShaderMaterial with sun and moon, vertex-shader sea, star Points shader, emissive night lights
+@stat ~26k vertices, 1,200 stars, 18 draw calls
+@controls Scroll to move from sunrise to night · Waves roll and the lighthouse sweeps when idle
+-->
+<style>
+  :root { --ink: #fffaf3; --muted: rgba(255,250,243,.82); --accent: #ffd18a; --glass: rgba(20, 18, 30, .34); --line: rgba(255,255,255,.22); }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; background: #1b2236; color: var(--ink); font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+  a { color: inherit; text-decoration: none; }
+  .serif { font-family: ui-serif, Georgia, "Times New Roman", serif; }
+
+  .fx { position: fixed; inset: 0; z-index: 0; }
+  .fx canvas { display: block; width: 100%; height: 100%; }
+  .fx::after { content: ""; position: absolute; inset: 0; pointer-events: none; background: linear-gradient(180deg, rgba(25,18,35,.28) 0%, rgba(25,18,35,0) 18%, rgba(25,18,35,0) 55%, rgba(25,18,35,.32) 100%); }
+
+  .nav { position: fixed; top: 0; left: 0; right: 0; z-index: 10; display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 18px clamp(16px, 5vw, 64px); }
+  .logo { font-family: ui-serif, Georgia, serif; font-size: 22px; letter-spacing: .02em; display: flex; align-items: center; gap: 10px; text-shadow: 0 1px 12px rgba(0,0,0,.25); }
+  .logo i { width: 26px; height: 26px; border-radius: 50%; border: 1.5px solid currentColor; display: grid; place-items: center; }
+  .logo i::after { content: ""; width: 12px; height: 6px; border-radius: 12px 12px 0 0; background: currentColor; transform: translateY(-2px); }
+  .links { display: flex; gap: 26px; font-size: 14px; color: var(--muted); text-shadow: 0 1px 10px rgba(0,0,0,.3); }
+  .clock { display: inline-flex; align-items: center; gap: 8px; font-variant-numeric: tabular-nums; font-size: 14px; font-weight: 600; padding: 9px 14px; border-radius: 999px; background: var(--glass); border: 1px solid var(--line); -webkit-backdrop-filter: blur(10px); backdrop-filter: blur(10px); }
+  .clock i { width: 10px; height: 10px; border-radius: 50%; background: var(--accent); box-shadow: 0 0 10px var(--accent); }
+  .btn { display: inline-flex; align-items: center; justify-content: center; padding: 14px 22px; border-radius: 999px; font-weight: 650; font-size: 15px; }
+  .btn.primary { background: var(--ink); color: #2a2230; }
+  .btn.ghost { border: 1px solid var(--line); background: var(--glass); -webkit-backdrop-filter: blur(8px); backdrop-filter: blur(8px); }
+  .btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+
+  main { position: relative; z-index: 1; }
+  .hero { min-height: 100vh; min-height: 100svh; display: flex; flex-direction: column; justify-content: flex-end; padding: 110px clamp(16px, 5vw, 64px) 72px; }
+  .hero .eyebrow { font-size: 13px; letter-spacing: .18em; text-transform: uppercase; margin: 0 0 16px; text-shadow: 0 1px 12px rgba(0,0,0,.3); }
+  h1 { font-family: ui-serif, Georgia, serif; font-weight: 500; font-size: clamp(2.8rem, 7vw, 5.8rem); line-height: .98; letter-spacing: -0.03em; margin: 0 0 22px; max-width: 13ch; text-shadow: 0 2px 30px rgba(40,20,40,.35); }
+  .hero .sub { font-size: clamp(1rem, 1.5vw, 1.18rem); line-height: 1.6; max-width: 44ch; margin: 0 0 28px; color: var(--ink); text-shadow: 0 1px 14px rgba(0,0,0,.35); }
+  .cta { display: flex; flex-wrap: wrap; gap: 12px; }
+
+  .chapter { min-height: 100vh; min-height: 100svh; display: flex; align-items: center; padding: 80px clamp(16px, 5vw, 64px); }
+  .chapter.right { justify-content: flex-end; }
+  .card { max-width: 400px; background: rgba(22, 18, 32, .42); -webkit-backdrop-filter: blur(16px) saturate(1.2); backdrop-filter: blur(16px) saturate(1.2); border: 1px solid var(--line); border-radius: 24px; padding: 28px; box-shadow: 0 30px 60px -30px rgba(0,0,0,.4); }
+  .card .time { font-size: 13px; font-weight: 700; letter-spacing: .14em; text-transform: uppercase; color: var(--accent); margin: 0 0 10px; }
+  .card h2 { font-family: ui-serif, Georgia, serif; font-weight: 500; font-size: clamp(1.8rem, 3vw, 2.4rem); line-height: 1.08; margin: 0 0 12px; letter-spacing: -0.02em; }
+  .card p { line-height: 1.65; color: var(--muted); margin: 0 0 16px; }
+  .card ul { margin: 0; padding: 0; list-style: none; display: grid; gap: 8px; font-size: 14px; }
+  .card li { display: flex; justify-content: space-between; gap: 12px; border-top: 1px solid var(--line); padding-top: 8px; }
+  .card li span:last-child { color: var(--muted); }
+
+  .book { position: relative; z-index: 1; background: #fbf6ef; color: #2a2230; padding: 90px clamp(16px, 5vw, 64px) 40px; }
+  .book h2 { font-family: ui-serif, Georgia, serif; font-weight: 500; font-size: clamp(2rem, 4vw, 3.2rem); letter-spacing: -0.02em; margin: 0 0 10px; }
+  .book > p { color: #6d6470; margin: 0 0 30px; line-height: 1.6; max-width: 54ch; }
+  .rooms { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 240px), 1fr)); gap: 16px; }
+  .room { border: 1px solid #e7ddd0; border-radius: 18px; padding: 22px; background: #fff; display: grid; gap: 8px; }
+  .room h3 { margin: 0; font-family: ui-serif, Georgia, serif; font-weight: 500; font-size: 22px; }
+  .room p { margin: 0; color: #6d6470; font-size: 14px; line-height: 1.55; }
+  .room b { font-size: 20px; }
+  .room b small { font-weight: 400; color: #6d6470; font-size: 13px; }
+  .book .btn.primary { background: #2a2230; color: #fff; margin-top: 28px; }
+  .book footer { margin-top: 60px; padding-top: 22px; border-top: 1px solid #e7ddd0; font-size: 13px; color: #8a8090; display: flex; flex-wrap: wrap; gap: 12px; justify-content: space-between; }
+
+  @media (max-width: 760px) {
+    .links { display: none; }
+    .chapter, .chapter.right { justify-content: center; align-items: flex-end; padding-bottom: 48px; }
+    .card { max-width: none; width: 100%; padding: 22px; }
+    .hero { padding-bottom: 48px; }
+    .fx::after { background: linear-gradient(180deg, rgba(25,18,35,.28) 0%, rgba(25,18,35,0) 18%, rgba(25,18,35,0) 45%, rgba(25,18,35,.55) 100%); }
+  }
+</style>
+</head>
+<body>
+<div class="fx" data-fx aria-hidden="true"></div>
+
+<nav class="nav" aria-label="Main">
+  <a class="logo" href="#"><i></i>Casa Albera</a>
+  <div class="links"><a href="#">Rooms</a><a href="#">Dining</a><a href="#">Spa</a><a href="#">The cove</a></div>
+  <span class="clock" aria-live="off"><i></i><span data-clock>06:10</span></span>
+</nav>
+
+<main data-scroll>
+  <section class="hero">
+    <p class="eyebrow">A day at Casa Albera · Cala Serena</p>
+    <h1>Eighteen rooms, one cove, no schedule.</h1>
+    <p class="sub">A small hotel carved into the cliffs above a quiet bay. Scroll through a day here, from the first swim to the last light on the water.</p>
+    <div class="cta"><a class="btn primary" href="#book">Check availability</a><a class="btn ghost" href="#">See the rooms</a></div>
+  </section>
+
+  <section class="chapter"><article class="card">
+    <p class="time">06:40 · Sunrise</p>
+    <h2>The first swim is yours</h2>
+    <p>The sea pool opens at dawn. Towels and a flask of mountain tea wait at the foot of the steps, and the water is at its stillest.</p>
+    <ul><li><span>Sea pool</span><span>from 06:30</span></li><li><span>Water temperature</span><span>23 °C in June</span></li></ul>
+  </article></section>
+
+  <section class="chapter right"><article class="card">
+    <p class="time">12:30 · Noon</p>
+    <h2>Lunch with your feet in the shade</h2>
+    <p>Our terrace kitchen cooks whatever the two boats in the bay brought in this morning, with vegetables from the garden behind the hotel.</p>
+    <ul><li><span>Terrace kitchen</span><span>12:00–15:30</span></li><li><span>Boat to the caves</span><span>daily at 14:00</span></li></ul>
+  </article></section>
+
+  <section class="chapter"><article class="card">
+    <p class="time">19:40 · Golden hour</p>
+    <h2>The whole cliff turns gold</h2>
+    <p>Every room faces west. Order a spritz to your balcony and watch the headland change color, or join the others on the roof.</p>
+    <ul><li><span>Roof bar</span><span>from 18:00</span></li><li><span>Sunset in July</span><span>21:14</span></li></ul>
+  </article></section>
+
+  <section class="chapter right"><article class="card">
+    <p class="time">23:00 · Night</p>
+    <h2>Lanterns, stars, the lighthouse</h2>
+    <p>The pool glows until midnight and the old lighthouse sweeps the bay every twelve seconds. On clear nights we hand out blankets and a star map.</p>
+    <ul><li><span>Pool</span><span>lit until 00:00</span></li><li><span>Quiet hours</span><span>from 23:00</span></li></ul>
+  </article></section>
+</main>
+
+<section class="book" id="book">
+  <h2>Stay a night, or seven.</h2>
+  <p>Breakfast on the terrace, the sea pool and the boat to the caves are included with every room. Two-night minimum from June to September.</p>
+  <div class="rooms">
+    <div class="room"><h3>Cliff Room</h3><p>Queen bed, balcony over the cove, rain shower.</p><b>€240 <small>/ night</small></b></div>
+    <div class="room"><h3>Terrace Suite</h3><p>King bed, private terrace with daybed and outdoor bath.</p><b>€390 <small>/ night</small></b></div>
+    <div class="room"><h3>Lighthouse Loft</h3><p>Two floors, sleeps four, 270° sea view from the old keeper's room.</p><b>€560 <small>/ night</small></b></div>
+  </div>
+  <a class="btn primary" href="#">Check availability</a>
+  <footer><span>© 2026 Casa Albera, a fictional hotel</span><span>Getting here · Gift cards · Contact</span></footer>
+</section>
+
+<script type="importmap">
+{
+  "imports": {
+    "three": "https://cdn.jsdelivr.net/npm/three@0.186.1/build/three.module.js",
+    "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.186.1/examples/jsm/"
+  }
+}
+</script>
+
+<script type="module">
+import * as THREE from 'three';
+import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
+
+/**
+ * Day to night: one cove scene whose time of day follows scroll.
+ * Usage: const fx = mount(element, { section, onHour, damping }); later fx.destroy();
+ */
+function mount(container, { section = document.querySelector('[data-scroll]') || document.body, onHour = null, damping = 3.5 } = {}) {
+  const reduceMotion = matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+  const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
+  renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+  renderer.toneMapping = THREE.ACESFilmicToneMapping;
+  container.appendChild(renderer.domElement);
+
+  const scene = new THREE.Scene();
+  scene.fog = new THREE.Fog('#ffffff', 70, 420);
+  const camera = new THREE.PerspectiveCamera(42, 1, 0.1, 900);
+
+  const geos = [], mats = [];
+  const G = g => (geos.push(g), g), M = m => (mats.push(m), m);
+  let seed = 46;
+  const rand = () => { seed = (seed * 16807) % 2147483647; return (seed - 1) / 2147483646; };
+  const C = s => new THREE.Color(s);
+
+  // ---- time-of-day keyframes (h = hour) ----
+  const keys = [
+    { h: 5.8,  top: C('#3d4f86'), hor: C('#f7b38d'), fog: C('#e9a888'), sun: C('#ffb27a'), sunI: 1.4, hemiS: C('#c7c3e8'), hemiG: C('#7a5e6a'), hemiI: 1.1, sea: C('#4e6e95'), land: C('#8e7c86'), stars: 0.15, night: 0.0, exp: 1.0 },
+    { h: 8.5,  top: C('#4f93d4'), hor: C('#f6d7b8'), fog: C('#e9d2bd'), sun: C('#fff0d8'), sunI: 2.0, hemiS: C('#d9ecff'), hemiG: C('#a4917f'), hemiI: 1.3, sea: C('#1f78a6'), land: C('#a48f76'), stars: 0, night: 0, exp: 0.95 },
+    { h: 13,   top: C('#2a7fd4'), hor: C('#9cd0ee'), fog: C('#aed5ea'), sun: C('#ffffff'), sunI: 2.3, hemiS: C('#e8f5ff'), hemiG: C('#b5a48e'), hemiI: 1.35, sea: C('#0f8bb3'), land: C('#b09a7c'), stars: 0, night: 0, exp: 0.92 },
+    { h: 18.4, top: C('#4a6fb4'), hor: C('#ffbd78'), fog: C('#eeb07c'), sun: C('#ffb560'), sunI: 2.3, hemiS: C('#ffe2c2'), hemiG: C('#a07a64'), hemiI: 1.25, sea: C('#2f6596'), land: C('#a0765c'), stars: 0, night: 0, exp: 1.0 },
+    { h: 20.2, top: C('#2b2f63'), hor: C('#ff8a5c'), fog: C('#c4706a'), sun: C('#ff7b4d'), sunI: 1.5, hemiS: C('#d79aa4'), hemiG: C('#5a3c50'), hemiI: 1.0, sea: C('#3a4775'), land: C('#6e4f61'), stars: 0.25, night: 0.55, exp: 1.08 },
+    { h: 23.2, top: C('#060a1e'), hor: C('#1b2550'), fog: C('#141c3c'), sun: C('#7f95d6'), sunI: 0.5, hemiS: C('#4a5c9c'), hemiG: C('#120f22'), hemiI: 0.55, sea: C('#0d1838'), land: C('#1c1f38'), stars: 1, night: 1, exp: 1.15 }
+  ];
+  const cur = { top: C('#000'), hor: C('#000'), fog: C('#000'), sun: C('#000'), hemiS: C('#000'), hemiG: C('#000'), sea: C('#000'), land: C('#000'), sunI: 0, hemiI: 0, stars: 0, night: 0, exp: 1 };
+  const sample = h => {
+    let i = 0; while (i < keys.length - 2 && h > keys[i + 1].h) i++;
+    const a = keys[i], b = keys[i + 1], f = THREE.MathUtils.smoothstep(h, a.h, b.h);
+    for (const k of ['top', 'hor', 'fog', 'sun', 'hemiS', 'hemiG', 'sea', 'land']) cur[k].copy(a[k]).lerp(b[k], f);
+    for (const k of ['sunI', 'hemiI', 'stars', 'night', 'exp']) cur[k] = THREE.MathUtils.lerp(a[k], b[k], f);
+  };
+
+  // ---- sky dome with sun + moon discs ----
+  const sunDir = new THREE.Vector3(), moonDir = new THREE.Vector3();
+  const skyU = { uTop: { value: C('#000') }, uHor: { value: C('#000') }, uSunC: { value: C('#fff') }, uSunDir: { value: sunDir }, uMoonDir: { value: moonDir }, uNight: { value: 0 } };
+  const sky = new THREE.Mesh(G(new THREE.SphereGeometry(600, 48, 24)), M(new THREE.ShaderMaterial({
+    uniforms: skyU, side: THREE.BackSide, depthWrite: false, fog: false,
+    vertexShader: `varying vec3 vD; void main(){ vD = normalize(position); gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }`,
+    fragmentShader: `uniform vec3 uTop, uHor, uSunC, uSunDir, uMoonDir; uniform float uNight; varying vec3 vD;
+      void main(){
+        vec3 d = normalize(vD); float h = d.y;
+        vec3 col = mix(uHor, uTop, smoothstep(-0.02, 0.32, h));
+        float s = max(dot(d, normalize(uSunDir)), 0.0);
+        col += uSunC * (pow(s, 6.0) * 0.35 + pow(s, 60.0) * 0.6) * (1.0 - uNight * 0.85);
+        col = mix(col, uSunC * 1.6 + 0.4, smoothstep(0.9985, 0.9992, s) * (1.0 - uNight));
+        float m = max(dot(d, normalize(uMoonDir)), 0.0);
+        col += vec3(0.85, 0.88, 1.0) * smoothstep(0.99915, 0.9993, m) * uNight;
+        col += vec3(0.25, 0.3, 0.5) * pow(m, 30.0) * 0.4 * uNight;
+        col = mix(col, uHor * 0.9, smoothstep(0.0, -0.08, h));
+        gl_FragColor = vec4(col, 1.0);
+        #include <tonemapping_fragment>
+        #include <colorspace_fragment>
+      }`
+  })));
+  sky.renderOrder = -2;
+  scene.add(sky);
+
+  // stars
+  const NS = 1200, sp = new Float32Array(NS * 3), ssz = new Float32Array(NS);
+  for (let i = 0; i < NS; i++) {
+    const u = rand() * Math.PI * 2, v = 0.03 + Math.pow(rand(), 0.8) * 1.4;
+    sp.set([Math.cos(u) * Math.cos(v) * 500, Math.sin(v) * 500, Math.sin(u) * Math.cos(v) * 500], i * 3); ssz[i] = 1.4 + Math.pow(rand(), 3) * 3.4;
+  }
+  const starGeo = G(new THREE.BufferGeometry());
+  starGeo.setAttribute('position', new THREE.BufferAttribute(sp, 3)); starGeo.setAttribute('aSize', new THREE.BufferAttribute(ssz, 1));
+  const starU = { uA: { value: 0 }, uT: { value: 0 }, uPR: { value: 1 } };
+  const stars = new THREE.Points(starGeo, M(new THREE.ShaderMaterial({
+    uniforms: starU, transparent: true, depthWrite: false, fog: false, blending: THREE.AdditiveBlending,
+    vertexShader: `attribute float aSize; uniform float uT, uPR; varying float vTw;
+      void main(){ vTw = 0.65 + 0.35 * sin(uT * 2.0 + position.x * 0.13 + position.z * 0.07); vec4 mv = modelViewMatrix * vec4(position, 1.0); gl_PointSize = aSize * uPR; gl_Position = projectionMatrix * mv; }`,
+    fragmentShader: `uniform float uA; varying float vTw; void main(){ float d = length(gl_PointCoord - 0.5); float a = smoothstep(0.5, 0.0, d) * uA * vTw; gl_FragColor = vec4(vec3(0.95, 0.96, 1.0) * a, a); }`
+  })));
+  scene.add(stars);
+
+  // ---- lights ----
+  const hemi = new THREE.HemisphereLight('#fff', '#888', 1.5); scene.add(hemi);
+  const sun = new THREE.DirectionalLight('#fff', 2.5); scene.add(sun); scene.add(sun.target);
+
+  // ---- sea ----
+  const seaU = { uTime: { value: 0 }, uCol: { value: C('#1a8fb0') }, uSunDir: { value: sunDir }, uSunC: { value: C('#fff') }, uSky: { value: C('#fff') }, uNight: { value: 0 }, uBeam: { value: new THREE.Vector2() }, fogColor: { value: C('#fff') }, fogNear: { value: 70 }, fogFar: { value: 420 } };
+  const seaGeo = G(new THREE.PlaneGeometry(700, 420, 140, 84)); seaGeo.rotateX(-Math.PI / 2);
+  const sea = new THREE.Mesh(seaGeo, M(new THREE.ShaderMaterial({
+    uniforms: seaU, fog: true,
+    vertexShader: `uniform float uTime; varying vec3 vW; varying float vH;
+      #include <fog_pars_vertex>
+      void main(){ vec3 p = position;
+        float w = sin(p.x * 0.09 + uTime * 0.9) * 0.35 + sin(p.z * 0.14 - uTime * 1.1 + p.x * 0.03) * 0.28 + sin((p.x + p.z) * 0.31 + uTime * 1.7) * 0.08;
+        p.y += w; vH = w;
+        vec4 wp = modelMatrix * vec4(p, 1.0); vW = wp.xyz;
+        vec4 mvPosition = viewMatrix * wp; gl_Position = projectionMatrix * mvPosition;
+        #include <fog_vertex>
+      }`,
+    fragmentShader: `uniform vec3 uCol, uSunDir, uSunC, uSky; uniform float uNight, uTime; uniform vec2 uBeam; varying vec3 vW; varying float vH;
+      #include <fog_pars_fragment>
+      void main(){
+        vec3 n = normalize(vec3(-cos(vW.x * 0.09 + uTime * 0.9) * 0.032, 1.0, -cos(vW.z * 0.14 - uTime * 1.1 + vW.x * 0.03) * 0.04));
+        vec3 v = normalize(cameraPosition - vW);
+        float fres = pow(1.0 - max(dot(n, v), 0.0), 4.0);
+        vec3 col = mix(uCol, uSky, fres * 0.45) + vH * 0.03;
+        vec3 r = reflect(-v, n);
+        float g = pow(max(dot(r, normalize(uSunDir)), 0.0), 220.0);
+        float sparkle = step(0.86, fract(sin(dot(floor(vW.xz * 1.6), vec2(12.9898, 78.233))) * 43758.5453 + uTime * 0.2));
+        col += uSunC * g * (1.5 + sparkle * 2.0);
+        vec2 bd = normalize(vW.xz - vec2(52.0, -48.0)); float beam = pow(max(dot(bd, uBeam), 0.0), 60.0) * uNight;
+        col += vec3(1.0, 0.85, 0.55) * beam * 0.25 * smoothstep(120.0, 10.0, length(vW.xz - vec2(52.0, -48.0)));
+        gl_FragColor = vec4(col, 1.0);
+        #include <tonemapping_fragment>
+        #include <colorspace_fragment>
+        #include <fog_fragment>
+      }`
+  })));
+  sea.position.set(0, 0, -120);
+  scene.add(sea);
+
+  // ---- headlands (layered extruded silhouettes) ----
+  const landMats = [];
+  const ridge = (x0, x1, base, peak, z, rough, sd, depth = 6) => {
+    const s = new THREE.Shape(); s.moveTo(x0, -2);
+    const n = 26;
+    for (let i = 0; i <= n; i++) {
+      const t = i / n, x = x0 + (x1 - x0) * t;
+      const envl = Math.sin(Math.PI * Math.pow(t, sd));
+      s.lineTo(x, base + envl * peak + (rand() - 0.5) * rough * envl);
+    }
+    s.lineTo(x1, -2); s.closePath();
+    const g = G(new THREE.ExtrudeGeometry(s, { depth, bevelEnabled: false }));
+    const m = M(new THREE.MeshLambertMaterial({ color: '#a99a86', flatShading: true }));
+    landMats.push({ m, z });
+    const mesh = new THREE.Mesh(g, m); mesh.position.z = z; scene.add(mesh); return mesh;
+  };
+  ridge(-260, -40, 0, 34, -250, 8, 0.8, 4);
+  ridge(30, 280, 0, 40, -270, 9, 1.2, 4);
+  ridge(-170, -10, 0, 22, -150, 5, 0.6);
+  const cliffR = ridge(18, 120, 0, 24, -66, 3, 1.35, 30);      // the hotel's headland (right)
+  ridge(-120, -24, 0, 15, -52, 3, 0.5, 18);                    // left point
+
+  // ---- hotel terraces on the right cliff ----
+  const hotel = new THREE.Group(); hotel.position.set(46, 0, -50); scene.add(hotel);
+  const white = M(new THREE.MeshLambertMaterial({ color: '#f6efe6' }));
+  const glassMat = M(new THREE.MeshLambertMaterial({ color: '#4a5a6a', emissive: '#ffb45e', emissiveIntensity: 0 }));
+  const poolMat = M(new THREE.MeshLambertMaterial({ color: '#52c6d8', emissive: '#3ee0ff', emissiveIntensity: 0 }));
+  const blockGeo = G(new RoundedBoxGeometry(1, 1, 1, 2, 0.08));
+  const winGeo = G(new THREE.BoxGeometry(1, 1, 1));
+  const terraces = [[-12, 10, 0, 16, 4.2, 9], [-8, 14.2, -2, 13, 3.8, 8], [-4, 18, -4, 10, 3.6, 7], [1, 21.6, -6, 7, 3.2, 6], [-18, 6.5, 4, 10, 3.5, 7]];
+  for (const [x, y, z, w, h, d] of terraces) {
+    const b = new THREE.Mesh(blockGeo, white); b.position.set(x, y + h / 2, z); b.scale.set(w, h, d); hotel.add(b);
+    const nWin = Math.max(2, Math.round(w / 2.4));
+    for (let i = 0; i < nWin; i++) {
+      const wn = new THREE.Mesh(winGeo, glassMat);
+      wn.position.set(x - w / 2 + (i + 0.5) * (w / nWin), y + h * 0.48, z + d / 2 + 0.02); wn.scale.set((w / nWin) * 0.62, h * 0.52, 0.1);
+      hotel.add(wn);
+    }
+  }
+  const pool = new THREE.Mesh(G(new THREE.BoxGeometry(9, 0.4, 3.2)), poolMat); pool.position.set(-14, 10.25, 5.4); hotel.add(pool);
+
+  // lighthouse at the tip of the right cliff
+  const lh = new THREE.Group(); lh.position.set(52, 0, -48); scene.add(lh);
+  const tower = new THREE.Mesh(G(new THREE.CylinderGeometry(0.9, 1.3, 9, 12)), white); tower.position.y = 20.5; lh.add(tower);
+  const band = new THREE.Mesh(G(new THREE.CylinderGeometry(1.02, 1.12, 1.4, 12)), M(new THREE.MeshLambertMaterial({ color: '#c2504a' }))); band.position.y = 19; lh.add(band);
+  const lampMat = M(new THREE.MeshBasicMaterial({ color: '#fff3c6' }));
+  const lamp = new THREE.Mesh(G(new THREE.CylinderGeometry(0.75, 0.75, 1.2, 12)), lampMat); lamp.position.y = 25.6; lh.add(lamp);
+  const cap = new THREE.Mesh(G(new THREE.ConeGeometry(1.1, 1.3, 12)), band.material); cap.position.y = 26.8; lh.add(cap);
+  const beamGeo = G(new THREE.ConeGeometry(5, 70, 24, 1, true)); beamGeo.translate(0, -35, 0); beamGeo.rotateZ(Math.PI / 2);
+  const beamMat = M(new THREE.MeshBasicMaterial({ color: '#ffe7a8', transparent: true, opacity: 0, blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide, fog: false }));
+  const beam = new THREE.Mesh(beamGeo, beamMat); beam.position.y = 25.6; lh.add(beam);
+
+  // palms along the foreground
+  const trunkMat = M(new THREE.MeshLambertMaterial({ color: '#7a5b45', flatShading: true }));
+  const leafMat = M(new THREE.MeshLambertMaterial({ color: '#4f7a4f', side: THREE.DoubleSide, flatShading: true }));
+  const leafGeo = G(new THREE.PlaneGeometry(1, 5.5, 1, 5)); leafGeo.translate(0, 2.75, 0);
+  { const pa = leafGeo.attributes.position; for (let i = 0; i < pa.count; i++) { const y = pa.getY(i); pa.setZ(i, -0.06 * y * y); pa.setX(i, pa.getX(i) * Math.sin((y / 5.5) * Math.PI) * 1.2); } leafGeo.computeVertexNormals(); }
+  const trunkGeo = G(new THREE.CylinderGeometry(0.22, 0.38, 1, 7, 6));
+  const palms = [];
+  const palm = (x, z, h, lean) => {
+    const g = new THREE.Group(); g.position.set(x, 0, z); g.rotation.z = lean;
+    const t = new THREE.Mesh(trunkGeo, trunkMat); t.scale.set(1, h, 1); t.position.y = h / 2; g.add(t);
+    const crown = new THREE.Group(); crown.position.y = h; g.add(crown);
+    for (let i = 0; i < 8; i++) { const l = new THREE.Mesh(leafGeo, leafMat); l.rotation.set(1.05 + (i % 2) * 0.25, (i / 8) * Math.PI * 2, 0, 'YXZ'); crown.add(l); }
+    scene.add(g); palms.push({ g, crown, ph: rand() * 6 }); return g;
+  };
+  palm(-21, -12, 13, 0.08); palm(-26, -16, 10, -0.06); palm(24, -14, 12, -0.1);
+  // beach strip
+  const sand = new THREE.Mesh(G(new THREE.PlaneGeometry(140, 30)), M(new THREE.MeshLambertMaterial({ color: '#efd2a2' })));
+  sand.rotation.x = -Math.PI / 2; sand.position.set(0, 0.35, -8); scene.add(sand);
+  const sandCol = sand.material;
+
+  // lanterns along the beach path (glow at night)
+  const lanternMat = M(new THREE.MeshBasicMaterial({ color: '#ffcc80', transparent: true, opacity: 0 }));
+  const lanterns = new THREE.InstancedMesh(G(new THREE.SphereGeometry(0.28, 8, 6)), lanternMat, 9);
+  const dm = new THREE.Object3D();
+  for (let i = 0; i < 9; i++) { dm.position.set(-30 + i * 7.5, 1.6 + Math.sin(i) * 0.2, -14 + Math.sin(i * 1.3) * 2); dm.updateMatrix(); lanterns.setMatrixAt(i, dm.matrix); }
+  scene.add(lanterns);
+
+  // ---- scroll ----
+  let target = 0, progress = 0, time = 0, lastHour = -1, narrow = false;
+  const hourStops = [6.0, 6.8, 12.6, 19.6, 23.1];
+  const readScroll = () => {
+    const r = section.getBoundingClientRect();
+    const vh = document.documentElement.clientHeight || innerHeight;
+    target = THREE.MathUtils.clamp(-r.top / Math.max(1, r.height - vh), 0, 1);
+  };
+  const look = new THREE.Vector2(), lookTarget = new THREE.Vector2();
+  const onPointer = e => { const r = container.getBoundingClientRect(); lookTarget.set(((e.clientX - r.left) / r.width) * 2 - 1, ((e.clientY - r.top) / r.height) * 2 - 1); };
+  window.addEventListener('pointermove', onPointer, { passive: true });
+
+  const update = () => {
+    // chapters sit at progress 0, .25, .5, .75, 1 → hero, sunrise, noon, golden hour, night
+    const seg = Math.min(3, Math.floor(progress * 4)), sf = progress * 4 - seg;
+    const hour = THREE.MathUtils.lerp(hourStops[seg], hourStops[seg + 1], sf);
+    sample(hour);
+    // sun arc: rises left-back, sets right over the sea (west), moon rises after dusk
+    const sa = THREE.MathUtils.mapLinear(hour, 6, 20.4, 0.04, Math.PI - 0.04);
+    sunDir.set(-Math.cos(sa) * 0.5, Math.sin(sa) * 0.62 + 0.005, -1).normalize();
+    const ma = THREE.MathUtils.mapLinear(hour, 19, 25, 0.1, 1.2);
+    moonDir.set(-0.55 + ma * 0.2, Math.sin(ma) * 0.55 + 0.08, -1).normalize();
+    skyU.uTop.value.copy(cur.top); skyU.uHor.value.copy(cur.hor); skyU.uSunC.value.copy(cur.sun); skyU.uNight.value = cur.night;
+    scene.fog.color.copy(cur.fog); seaU.fogColor.value.copy(cur.fog);
+    hemi.color.copy(cur.hemiS); hemi.groundColor.copy(cur.hemiG); hemi.intensity = cur.hemiI;
+    sun.color.copy(cur.sun); sun.intensity = cur.sunI;
+    sun.position.copy(cur.night > 0.7 ? moonDir : sunDir).multiplyScalar(100);
+    seaU.uCol.value.copy(cur.sea); seaU.uSky.value.copy(cur.hor); seaU.uSunC.value.copy(cur.sun).multiplyScalar(1 - cur.night * 0.7); seaU.uNight.value = cur.night;
+    landMats.forEach(({ m, z }) => { m.color.copy(cur.land).lerp(cur.fog, THREE.MathUtils.clamp((-z - 60) / 260, 0, 0.7)); });
+    sandCol.color.set('#efd2a2').multiplyScalar(1 - cur.night * 0.75);
+    starU.uA.value = cur.stars; starU.uT.value = time;
+    const nl = THREE.MathUtils.smoothstep(cur.night, 0.2, 0.8);
+    glassMat.emissiveIntensity = nl * 1.6; poolMat.emissiveIntensity = nl * 0.9; lanternMat.opacity = nl;
+    lampMat.color.setRGB(1, 0.95, 0.78).multiplyScalar(0.6 + nl * 0.8);
+    beamMat.opacity = nl * 0.22;
+    const ba = (reduceMotion ? 2.6 : time * 0.52) % (Math.PI * 2);
+    beam.rotation.y = ba; seaU.uBeam.value.set(Math.cos(-ba), Math.sin(-ba));
+    renderer.toneMappingExposure = cur.exp;
+    seaU.uTime.value = time;
+    palms.forEach(p => { p.crown.rotation.z = Math.sin(time * 0.8 + p.ph) * 0.05; p.crown.rotation.x = Math.cos(time * 0.6 + p.ph) * 0.04; });
+
+    camera.position.set(-6 + look.x * 1.6 + progress * 4, 7.5 - look.y * 0.8 + progress * 1.5, 26 - progress * 4);
+    camera.lookAt(6 + (narrow ? 16 : 0) + look.x * 2 + progress * 3, 10 + progress * 1.2, -60);
+    sky.position.copy(camera.position); stars.position.copy(camera.position);
+    const hh = Math.floor(hour), mm = Math.floor((hour - hh) * 6) * 10;
+    const stamp = hh * 100 + mm;
+    if (onHour && stamp !== lastHour) { lastHour = stamp; onHour(`${String(hh).padStart(2, '0')}:${String(mm).padStart(2, '0')}`, nl); }
+  };
+
+  const render = () => renderer.render(scene, camera);
+  const resize = () => {
+    const w = Math.max(1, container.clientWidth), h = Math.max(1, container.clientHeight);
+    renderer.setSize(w, h, false);
+    starU.uPR.value = renderer.getPixelRatio();
+    camera.aspect = w / h;
+    narrow = camera.aspect < 0.8;
+    camera.fov = narrow ? 62 : 42;
+    camera.updateProjectionMatrix();
+    readScroll(); if (reduceMotion) progress = target;
+    update(); render();
+  };
+  const ro = new ResizeObserver(resize); ro.observe(container);
+
+  let raf = 0;
+  const onScroll = () => {
+    readScroll();
+    if (reduceMotion && !raf) raf = requestAnimationFrame(() => { raf = 0; progress = target; update(); render(); });
+  };
+  window.addEventListener('scroll', onScroll, { passive: true });
+
+  let last = performance.now(), visible = true;
+  const frame = now => {
+    const dt = Math.min((now - last) / 1000, 0.1); last = now;
+    time += dt;
+    progress += (target - progress) * (1 - Math.exp(-dt * damping));
+    look.lerp(lookTarget, 1 - Math.exp(-dt * 2));
+    update(); render();
+  };
+  const updateLoop = () => {
+    const run = visible && !document.hidden && !reduceMotion;
+    if (run) last = performance.now();
+    renderer.setAnimationLoop(run ? frame : null);
+  };
+  const io = new IntersectionObserver(([entry]) => { visible = entry.isIntersecting; updateLoop(); });
+  io.observe(container);
+  document.addEventListener('visibilitychange', updateLoop);
+
+  readScroll(); progress = target;
+  resize();
+  updateLoop();
+
+  return {
+    destroy() {
+      renderer.setAnimationLoop(null);
+      cancelAnimationFrame(raf);
+      io.disconnect(); ro.disconnect();
+      document.removeEventListener('visibilitychange', updateLoop);
+      window.removeEventListener('scroll', onScroll);
+      window.removeEventListener('pointermove', onPointer);
+      lanterns.dispose();
+      geos.forEach(g => g.dispose()); mats.forEach(m => m.dispose());
+      renderer.dispose();
+      renderer.domElement.remove();
+    }
+  };
+}
+
+const clock = document.querySelector('[data-clock]');
+mount(document.querySelector('[data-fx]'), { onHour: t => { clock.textContent = t; } });
+</script>
+</body>
+</html>

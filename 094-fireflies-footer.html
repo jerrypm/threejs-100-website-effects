@@ -1,0 +1,426 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>094 · Fireflies</title>
+<!--
+@title Fireflies
+@category Ambient & Brand
+@use Camping or outdoor brand site footer, a summer-night meadow behind the newsletter, link columns and legal line
+@prompt Create a footer background for a camping gear brand in Three.js: a summer night meadow with fireflies, using an OrthographicCamera in CSS pixels. A full-size quad shader paints a dusk sky with stars, a warm horizon glow and a pine treeline. Three rows of grass silhouettes are one InstancedMesh of tapered blades whose ShaderMaterial sways them in layered wind and parts them around the pointer. About 220 fireflies are THREE.Points whose vertex shader moves them on wandering paths and blinks them with additive glow, layered between the grass rows. The cursor draws fireflies close and a tap sends a wave of light through the swarm. Footer text sits in the sky, the legal line on the dark ground. Make it website-ready: mount it into a container element with a ResizeObserver, cap the pixel ratio, pause rendering when it is off-screen or the tab is hidden, show a still frame for prefers-reduced-motion, and return a destroy() function that cleans everything up. One HTML file, Three.js from a CDN import map, no external assets.
+@tech InstancedMesh grass with vertex-shader wind, THREE.Points fireflies with additive glow, OrthographicCamera in pixel units, procedural treeline shader
+@stat up to 2,100 grass blades (25k vertices) + 220 fireflies, 3 draw calls
+@controls Move the cursor to draw the fireflies close and part the grass · Tap to send a wave of light · Animates on its own when idle
+-->
+<style>
+  :root { --paper: #f3efe4; --paper-ink: #1f2a1f; --ink: #eef0e2; --muted: #a8b3a3; --glow: #d8f27a; --line: rgba(238,240,226,.14); }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; background: var(--paper); color: var(--paper-ink); font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+  a { color: inherit; text-decoration: none; }
+
+  /* page content above the footer */
+  .trips { max-width: 1200px; margin: 0 auto; padding: 56px clamp(16px, 5vw, 56px) 60px; }
+  .trips header { display: flex; flex-wrap: wrap; align-items: end; justify-content: space-between; gap: 12px 24px; margin-bottom: 22px; }
+  .trips .eyebrow { margin: 0 0 8px; font-size: 12px; letter-spacing: .16em; text-transform: uppercase; color: #6b7a3c; font-weight: 700; }
+  .trips h2 { margin: 0; font-size: clamp(1.6rem, 3vw, 2.2rem); letter-spacing: -0.02em; line-height: 1.1; }
+  .trips header a { font-weight: 650; font-size: 14px; border-bottom: 2px solid #b9c96a; padding-bottom: 2px; }
+  .kits { display: grid; grid-template-columns: repeat(3, 1fr); gap: 14px; }
+  .kit { background: #fff; border-radius: 16px; border: 1px solid #e2dccb; padding: 18px; display: grid; gap: 6px; }
+  .kit b { font-size: 16px; }
+  .kit span { font-size: 13.5px; color: #5d6657; line-height: 1.5; }
+  .kit em { font-style: normal; font-weight: 700; font-size: 14px; margin-top: 6px; }
+
+  /* footer */
+  .footer { position: relative; isolation: isolate; overflow: hidden; background: #0b1218; color: var(--ink); }
+  .fx { position: absolute; inset: 0; z-index: -1; pointer-events: none; }
+  .fx canvas { display: block; width: 100%; height: 100%; }
+  .wrap { max-width: 1200px; margin: 0 auto; padding: 64px clamp(16px, 5vw, 56px) 0; }
+  .top { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.6fr); gap: 56px; }
+  .brand { display: flex; align-items: center; gap: 10px; font-weight: 800; font-size: 19px; letter-spacing: .01em; }
+  .brand svg { width: 28px; height: 28px; }
+  .pitch { color: var(--muted); font-size: 15px; line-height: 1.6; margin: 12px 0 20px; max-width: 40ch; }
+  .news label { display: block; font-size: 13px; font-weight: 600; margin-bottom: 8px; }
+  .news .row { display: flex; gap: 8px; max-width: 420px; }
+  .news input { flex: 1; min-width: 0; padding: 13px 14px; border-radius: 10px; border: 1px solid var(--line); background: rgba(10,20,24,.65); color: var(--ink); font: inherit; font-size: 14px; }
+  .news input::placeholder { color: #75836f; }
+  .news button { padding: 13px 16px; border-radius: 10px; border: 0; background: var(--glow); color: #18200a; font: inherit; font-weight: 750; font-size: 14px; cursor: pointer; white-space: nowrap; }
+  .news input:focus-visible, .news button:focus-visible, .cols a:focus-visible { outline: 2px solid var(--glow); outline-offset: 2px; }
+
+  .cols { display: grid; grid-template-columns: repeat(4, 1fr); gap: 24px; }
+  .cols h3 { font-size: 12px; letter-spacing: .14em; text-transform: uppercase; color: var(--glow); margin: 4px 0 14px; font-weight: 700; }
+  .cols ul { list-style: none; margin: 0; padding: 0; display: grid; gap: 10px; font-size: 14.5px; color: #cfd6c8; }
+  .cols a:hover { color: #fff; }
+  .badge { display: inline-block; margin-top: 18px; font-size: 12.5px; color: var(--muted); border: 1px solid var(--line); border-radius: 999px; padding: 6px 12px; background: rgba(10,20,24,.5); }
+
+  .meadow { height: clamp(190px, 22vw, 250px); }
+  .legal { display: flex; flex-wrap: wrap; gap: 8px 24px; justify-content: space-between; padding: 16px 0 24px; font-size: 13px; color: #8f9a8b; }
+  .legal nav { display: flex; flex-wrap: wrap; gap: 6px 18px; }
+  .legal a:hover { color: #fff; }
+
+  @media (max-width: 900px) {
+    .top { grid-template-columns: minmax(0, 1fr); gap: 40px; }
+    .kits { grid-template-columns: 1fr; }
+    .kit { grid-template-columns: 1fr auto; }
+    .kit span { grid-column: 1; }
+    .kit em { grid-column: 2; grid-row: 1 / 3; align-self: center; margin: 0; }
+  }
+  @media (max-width: 560px) {
+    .cols { grid-template-columns: repeat(2, 1fr); gap: 28px 20px; }
+    .wrap { padding-top: 48px; }
+    .meadow { height: 170px; }
+  }
+</style>
+</head>
+<body>
+<section class="trips" aria-label="Weekend kits">
+  <header>
+    <div>
+      <p class="eyebrow">Packed and ready</p>
+      <h2>Weekend kits for two nights out.</h2>
+    </div>
+    <a href="#">Compare all kits</a>
+  </header>
+  <div class="kits">
+    <div class="kit"><b>Lakeside Two</b><span>2-person tent, two 30°F bags, stove and a lantern.</span><em>$289 / weekend</em></div>
+    <div class="kit"><b>Ridge Solo</b><span>Ultralight shelter, quilt, filter and trekking poles.</span><em>$149 / weekend</em></div>
+    <div class="kit"><b>Family Basecamp</b><span>6-person cabin tent, camp kitchen, four chairs.</span><em>$419 / weekend</em></div>
+  </div>
+</section>
+
+<footer class="footer">
+  <div class="fx" data-fx aria-hidden="true"></div>
+  <div class="wrap">
+    <div class="top">
+      <div>
+        <a class="brand" href="#"><svg viewBox="0 0 28 28" aria-hidden="true"><path d="M3 23 L14 4 L25 23 Z" fill="none" stroke="#d8f27a" stroke-width="2.2" stroke-linejoin="round"/><path d="M11 23 L14 16 L17 23" fill="#d8f27a"/></svg>Larchmoor Outfitters</a>
+        <p class="pitch">Rent, repair and reuse camping gear. Pick up a kit on Friday, bring it back muddy on Monday.</p>
+        <form class="news" onsubmit="event.preventDefault(); this.querySelector('button').textContent = 'See you out there';">
+          <label for="email">Trail notes: routes, gear swaps, night-sky dates</label>
+          <div class="row"><input id="email" type="email" placeholder="you@example.com" autocomplete="email"><button type="submit">Subscribe</button></div>
+        </form>
+      </div>
+      <div>
+        <nav class="cols" aria-label="Footer">
+          <div><h3>Gear</h3><ul><li><a href="#">Tents</a></li><li><a href="#">Sleep systems</a></li><li><a href="#">Camp kitchen</a></li><li><a href="#">Weekend kits</a></li></ul></div>
+          <div><h3>Explore</h3><ul><li><a href="#">Trail guides</a></li><li><a href="#">Campsite map</a></li><li><a href="#">Dark-sky parks</a></li><li><a href="#">Group trips</a></li></ul></div>
+          <div><h3>Help</h3><ul><li><a href="#">Rental terms</a></li><li><a href="#">Repairs</a></li><li><a href="#">Returns</a></li><li><a href="#">Contact</a></li></ul></div>
+          <div><h3>Company</h3><ul><li><a href="#">Our story</a></li><li><a href="#">Leave no trace</a></li><li><a href="#">Careers</a></li><li><a href="#">Stores</a></li></ul></div>
+        </nav>
+        <span class="badge">1% of every rental funds trail upkeep</span>
+      </div>
+    </div>
+    <div class="meadow"></div>
+    <div class="legal" data-ground>
+      <span>© 2026 Larchmoor Outfitters · Bend · Missoula · Asheville</span>
+      <nav aria-label="Legal"><a href="#">Privacy</a><a href="#">Terms</a><a href="#">Do not sell my info</a><a href="#">Accessibility</a></nav>
+    </div>
+  </div>
+</footer>
+
+<script type="importmap">
+{
+  "imports": {
+    "three": "https://cdn.jsdelivr.net/npm/three@0.186.1/build/three.module.js",
+    "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.186.1/examples/jsm/"
+  }
+}
+</script>
+
+<script type="module">
+import * as THREE from 'three';
+
+/**
+ * Night meadow with grass silhouettes and fireflies.
+ * Usage: const fx = mount(element, { groundEl, fireflies, glow }); later fx.destroy();
+ * groundEl: the grass grows from just above this element (the legal line).
+ */
+function mount(container, { groundEl = null, fireflies = 220, glow = '#d8f27a' } = {}) {
+  const reduceMotion = matchMedia('(prefers-reduced-motion: reduce)').matches;
+  const MAX_BLADES = 2100;
+
+  const renderer = new THREE.WebGLRenderer({ antialias: true });
+  renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+  container.appendChild(renderer.domElement);
+
+  const scene = new THREE.Scene();
+  const camera = new THREE.OrthographicCamera(0, 1, 1, 0, 0.1, 10);   // CSS pixels, origin bottom-left
+  camera.position.z = 2;
+
+  const shared = {
+    uTime: { value: 6 },
+    uPtr: { value: new THREE.Vector2(-999, -999) },
+    uPtrOn: { value: 0 },
+    uGround: { value: 70 },
+    uSize: { value: new THREE.Vector2(1, 1) },
+    uPulse: { value: new THREE.Vector3(0, 0, -100) }
+  };
+
+  // ---- Sky, treeline and ground ----
+  const skyMat = new THREE.ShaderMaterial({
+    uniforms: shared, depthWrite: false,
+    vertexShader: `varying vec2 vP; uniform vec2 uSize; void main() { vP = uv * uSize; gl_Position = vec4(position.xy, 0.0, 1.0); }`,
+    fragmentShader: /* glsl */`
+      uniform float uTime, uGround; uniform vec2 uSize;
+      varying vec2 vP;
+      float hash(float n) { return fract(sin(n) * 43758.5453); }
+      float hash2(vec2 p) { return fract(sin(dot(p, vec2(41.3, 289.1))) * 43758.5453); }
+      void main() {
+        float y = vP.y, H = uSize.y;
+        float hz = uGround + 120.0;                   // horizon height in px
+        float k = clamp((y - hz) / max(H - hz, 1.0), 0.0, 1.0);
+        vec3 top = vec3(0.004, 0.008, 0.017), mid = vec3(0.009, 0.024, 0.032), low = vec3(0.07, 0.06, 0.03);
+        vec3 col = mix(mid, top, smoothstep(0.0, 0.85, k));
+        col = mix(low, col, smoothstep(0.0, 0.35, k));
+        col += vec3(0.16, 0.09, 0.025) * exp(-abs(y - hz) / 55.0) * 0.45;
+        // stars
+        vec2 cell = floor(vP / 3.0);
+        float s = step(0.9965, hash2(cell));
+        float tw = 0.5 + 0.5 * sin(uTime * (1.0 + hash2(cell + 7.0) * 3.0) + hash2(cell) * 50.0);
+        col += s * tw * 0.4 * smoothstep(0.15, 0.6, k);
+        // pine treeline
+        float x = vP.x;
+        float tl = 0.0;
+        for (int i = 0; i < 2; i++) {
+          float sc = i == 0 ? 34.0 : 22.0;
+          float c = floor(x / sc), f = fract(x / sc) - 0.5;
+          float hgt = (i == 0 ? 46.0 : 30.0) + hash(c * 13.1 + float(i) * 7.0) * (i == 0 ? 70.0 : 40.0);
+          float baseY = hz - (i == 0 ? 6.0 : 14.0);
+          float tier = fract((y - baseY) / (hgt * 0.24));
+          float wdt = (1.0 - (y - baseY) / hgt) * sc * 0.55 * (0.75 + 0.25 * tier);
+          float inside = step(abs(f * sc), wdt) * step(baseY - 40.0, y) * step(y, baseY + hgt);
+          tl = max(tl, inside * (i == 0 ? 0.65 : 1.0));
+        }
+        vec3 trees = mix(vec3(0.016, 0.028, 0.032), vec3(0.006, 0.012, 0.014), tl);
+        col = mix(col, trees, step(0.01, tl));
+        // dark ground band under the grass
+        float g = smoothstep(uGround + 46.0, uGround + 10.0, y);
+        col = mix(col, vec3(0.004, 0.008, 0.007), g);
+        gl_FragColor = vec4(col, 1.0);
+        #include <colorspace_fragment>
+      }`
+  });
+  const skyGeo = new THREE.PlaneGeometry(2, 2);
+  const sky = new THREE.Mesh(skyGeo, skyMat);
+  sky.frustumCulled = false;
+  sky.renderOrder = -1;
+  scene.add(sky);
+
+  // ---- Grass: one tapered blade, instanced ----
+  const SEG = 5;
+  const bladeGeo = new THREE.BufferGeometry();
+  const bp = [], bi = [];
+  for (let s = 0; s <= SEG; s++) { const v = s / SEG; bp.push(-0.5, v, 0, 0.5, v, 0); }
+  for (let s = 0; s < SEG; s++) { const a = s * 2; bi.push(a, a + 1, a + 2, a + 1, a + 3, a + 2); }
+  bp.push(0, 1.04, 0);
+  const tip = bp.length / 3 - 1;
+  bi.push(SEG * 2, SEG * 2 + 1, tip);
+  bladeGeo.setAttribute('position', new THREE.Float32BufferAttribute(bp, 3));
+  bladeGeo.setIndex(bi);
+
+  const aBlade = new Float32Array(MAX_BLADES * 4);   // x, rootY, height, width
+  const aMeta = new Float32Array(MAX_BLADES * 4);    // phase, lean, row, stiffness
+  const igeo = new THREE.InstancedBufferGeometry();
+  igeo.index = bladeGeo.index;
+  igeo.setAttribute('position', bladeGeo.getAttribute('position'));
+  const bladeAttr = new THREE.InstancedBufferAttribute(aBlade, 4);
+  const metaAttr = new THREE.InstancedBufferAttribute(aMeta, 4);
+  igeo.setAttribute('aBlade', bladeAttr);
+  igeo.setAttribute('aMeta', metaAttr);
+
+  const grassMat = new THREE.ShaderMaterial({
+    uniforms: shared, side: THREE.DoubleSide,
+    vertexShader: /* glsl */`
+      attribute vec4 aBlade, aMeta;
+      uniform float uTime, uPtrOn; uniform vec2 uPtr;
+      varying float vRow, vV;
+      void main() {
+        float v = position.y;
+        float w = aBlade.w * (1.0 - v * 0.92);
+        float x0 = aBlade.x;
+        float t = uTime;
+        float wind = sin(t * 1.1 + x0 * 0.012) * 0.55 + sin(t * 2.3 + x0 * 0.031 + aMeta.x) * 0.25 + sin(t * 0.37 + x0 * 0.004) * 0.6;
+        float bend = (wind * 0.22 + aMeta.y) / aMeta.w;
+        float dx = x0 - uPtr.x;
+        float near = exp(-dx * dx / 9000.0) * smoothstep(aBlade.y + aBlade.z + 140.0, aBlade.y + aBlade.z * 0.3, uPtr.y) * uPtrOn;
+        bend += sign(dx) * near * 0.9;
+        float b = bend * v * v;
+        vec3 p;
+        p.x = x0 + position.x * w + sin(b) * aBlade.z;
+        p.y = aBlade.y + v * aBlade.z * cos(b * 0.9);
+        p.z = -0.8 + aMeta.z * 0.3;
+        vRow = aMeta.z; vV = v;
+        gl_Position = projectionMatrix * modelViewMatrix * vec4(p, 1.0);
+      }`,
+    fragmentShader: /* glsl */`
+      varying float vRow, vV;
+      void main() {
+        vec3 back = vec3(0.02, 0.04, 0.042), front = vec3(0.002, 0.006, 0.004);
+        vec3 col = mix(back, front, vRow * 0.5);
+        col += vec3(0.02, 0.026, 0.008) * vV * vV * (1.0 - vRow * 0.5);
+        gl_FragColor = vec4(col, 1.0);
+        #include <colorspace_fragment>
+      }`
+  });
+  const grass = new THREE.Mesh(igeo, grassMat);
+  grass.frustumCulled = false;
+  scene.add(grass);
+
+  let rngState = 7;
+  const rnd = () => { rngState = (rngState * 16807) % 2147483647; return rngState / 2147483647; };
+  const layoutGrass = (w, ground) => {
+    rngState = 7;
+    let n = 0;
+    const rows = [{ gap: 4.2, root: 26, h: [50, 110] }, { gap: 3.4, root: 12, h: [60, 150] }, { gap: 3.0, root: 0, h: [40, 190] }];
+    rows.forEach((row, ri) => {
+      for (let x = -20; x < w + 20 && n < MAX_BLADES; x += row.gap * (0.6 + rnd() * 0.8)) {
+        const tall = rnd() < 0.08 ? 1.25 : 1;
+        aBlade.set([x, ground + row.root + rnd() * 10 - 4, (row.h[0] + rnd() * (row.h[1] - row.h[0])) * tall * (w < 600 ? 0.8 : 1), 3 + rnd() * 3.5], n * 4);
+        aMeta.set([rnd() * 6.28, (rnd() - 0.5) * 0.7, ri, 0.8 + rnd() * 0.6], n * 4);
+        n++;
+      }
+    });
+    igeo.instanceCount = n;
+    bladeAttr.needsUpdate = true;
+    metaAttr.needsUpdate = true;
+    return n;
+  };
+
+  // ---- Fireflies ----
+  const fGeo = new THREE.BufferGeometry();
+  const fPos = new Float32Array(fireflies * 3), fSeed = new Float32Array(fireflies * 4);
+  for (let i = 0; i < fireflies; i++) {
+    fPos.set([Math.random(), Math.pow(Math.random(), 1.8), -0.75 + (i % 3) * 0.3 + 0.05], i * 3);
+    fSeed.set([Math.random() * 100, 0.6 + Math.random() * 1.2, Math.random(), Math.random()], i * 4);
+  }
+  fGeo.setAttribute('position', new THREE.BufferAttribute(fPos, 3));
+  fGeo.setAttribute('aSeed', new THREE.BufferAttribute(fSeed, 4));
+  const fMat = new THREE.ShaderMaterial({
+    uniforms: { ...shared, uPR: { value: renderer.getPixelRatio() }, uGlow: { value: new THREE.Color(glow) } },
+    transparent: true, depthWrite: false, blending: THREE.AdditiveBlending,
+    vertexShader: /* glsl */`
+      attribute vec4 aSeed;
+      uniform float uTime, uGround, uPR, uPtrOn; uniform vec2 uSize, uPtr; uniform vec3 uPulse;
+      varying float vGlow;
+      void main() {
+        float t = uTime * aSeed.y * 0.35;
+        float band = min(uSize.y - uGround - 40.0, 330.0);
+        vec2 p = vec2(position.x * (uSize.x + 80.0) - 40.0, uGround + 18.0 + position.y * band);
+        p += vec2(sin(t + aSeed.x) * 60.0 + sin(t * 2.3 + aSeed.x * 3.0) * 22.0,
+                  cos(t * 0.8 + aSeed.x * 1.7) * 26.0 + sin(t * 1.9 + aSeed.x) * 10.0);
+        // drift toward the pointer, keep a little orbit around it
+        vec2 toP = uPtr - p;
+        float d = length(toP);
+        float pull = smoothstep(260.0, 30.0, d) * uPtrOn;
+        p += toP * pull * 0.55;
+        p += vec2(-toP.y, toP.x) / max(d, 1.0) * pull * 18.0 * sin(uTime * 1.3 + aSeed.x);
+        // blinking: mostly dim with slow flashes
+        float ph = uTime * (0.55 + aSeed.z * 0.6) + aSeed.x;
+        float blink = pow(max(0.0, sin(ph)), 6.0);
+        float glow = 0.18 + 0.82 * blink;
+        // tap wave of light
+        float age = uTime - uPulse.z;
+        float wave = exp(-pow((length(p - uPulse.xy) - age * 520.0) / 70.0, 2.0)) * exp(-age * 0.8) * step(0.0, age);
+        glow = min(1.4, glow + wave * 1.5 + pull * 0.4);
+        vGlow = glow;
+        gl_Position = projectionMatrix * modelViewMatrix * vec4(p, position.z, 1.0);
+        gl_PointSize = (10.0 + aSeed.w * 14.0) * (0.6 + 0.6 * glow) * uPR;
+      }`,
+    fragmentShader: /* glsl */`
+      uniform vec3 uGlow;
+      varying float vGlow;
+      void main() {
+        float d = length(gl_PointCoord - 0.5) * 2.0;
+        float core = exp(-d * d * 28.0);
+        float halo = exp(-d * d * 5.0) * 0.35;
+        vec3 col = mix(uGlow, vec3(1.0, 0.98, 0.8), core) * (core + halo) * vGlow;
+        gl_FragColor = vec4(col * smoothstep(1.0, 0.8, d), 1.0);
+        #include <colorspace_fragment>
+      }`
+  });
+  const flies = new THREE.Points(fGeo, fMat);
+  flies.frustumCulled = false;
+  scene.add(flies);
+
+  // ---- Pointer (container-relative, y up) ----
+  const target = new THREE.Vector2(-999, -999);
+  let inside = 0;
+  const toLocal = e => {
+    const r = container.getBoundingClientRect();
+    const x = e.clientX - r.left, y = r.height - (e.clientY - r.top);
+    inside = (x >= 0 && x <= r.width && y >= 0 && y <= r.height) ? 1 : 0;
+    return [x, y];
+  };
+  const onMove = e => {
+    const [x, y] = toLocal(e);
+    target.set(x, y);
+    if (shared.uPtr.value.x < -900) shared.uPtr.value.copy(target);
+  };
+  const onDown = e => {
+    const [x, y] = toLocal(e);
+    if (inside && !reduceMotion) shared.uPulse.value.set(x, y, shared.uTime.value);
+  };
+  window.addEventListener('pointermove', onMove, { passive: true });
+  window.addEventListener('pointerdown', onDown, { passive: true });
+
+  const render = () => renderer.render(scene, camera);
+
+  const resize = () => {
+    const w = Math.max(1, container.clientWidth), h = Math.max(1, container.clientHeight);
+    renderer.setSize(w, h, false);
+    camera.right = w; camera.top = h;
+    camera.updateProjectionMatrix();
+    shared.uSize.value.set(w, h);
+    let ground = 70;
+    if (groundEl) {
+      const cr = container.getBoundingClientRect(), gr = groundEl.getBoundingClientRect();
+      ground = cr.bottom - gr.top;
+    }
+    shared.uGround.value = ground;
+    layoutGrass(w, ground);
+    render();
+  };
+  const ro = new ResizeObserver(resize);
+  ro.observe(container);
+
+  let last = performance.now(), visible = true;
+  const frame = now => {
+    const dt = Math.min((now - last) / 1000, 0.1); last = now;
+    shared.uTime.value += dt;
+    shared.uPtr.value.lerp(target, Math.min(1, dt * 4));
+    shared.uPtrOn.value += (inside - shared.uPtrOn.value) * Math.min(1, dt * 2);
+    render();
+  };
+  const updateLoop = () => {
+    const run = visible && !document.hidden && !reduceMotion;
+    if (run) last = performance.now();
+    renderer.setAnimationLoop(run ? frame : null);
+  };
+  const io = new IntersectionObserver(([entry]) => { visible = entry.isIntersecting; updateLoop(); });
+  io.observe(container);
+  document.addEventListener('visibilitychange', updateLoop);
+
+  resize();
+  updateLoop();
+
+  return {
+    destroy() {
+      renderer.setAnimationLoop(null);
+      io.disconnect();
+      ro.disconnect();
+      document.removeEventListener('visibilitychange', updateLoop);
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerdown', onDown);
+      skyGeo.dispose(); skyMat.dispose();
+      bladeGeo.dispose(); igeo.dispose(); grassMat.dispose();
+      fGeo.dispose(); fMat.dispose();
+      renderer.dispose();
+      renderer.domElement.remove();
+    }
+  };
+}
+
+mount(document.querySelector('[data-fx]'), { groundEl: document.querySelector('[data-ground]') });
+</script>
+</body>
+</html>

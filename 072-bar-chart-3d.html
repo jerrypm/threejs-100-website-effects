@@ -1,0 +1,455 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>072 · 3D Bar Chart</title>
+<!--
+@title 3D Bar Chart
+@category Data & SaaS Visuals
+@use Analytics product landing page, the hero chart card under the headline
+@prompt Build a 3D grouped bar chart card for a light analytics SaaS hero in Three.js. Read a small fictional dataset (months, three channels) from mount() options and draw it to scale: one InstancedMesh of boxes on a rounded tick scale, hairline gridlines on two walls, a ShadowMaterial floor and colorblind-checked per-instance colors. Bars grow in with a staggered ease. Ticks, labels, legend and tooltip are HTML placed with Vector3.project; hovering, tapping or arrow-keying a bar raycasts it, lightens it and shows its value and monthly change. Legend buttons isolate a channel and a hidden table repeats the data. Make it website-ready: mount it into a container element with a ResizeObserver, cap the pixel ratio, pause rendering when it is off-screen or the tab is hidden, show a still frame for prefers-reduced-motion, and return a destroy() function that cleans everything up. One HTML file, Three.js from a CDN import map, no external assets.
+@tech InstancedMesh with per-instance color, Raycaster picking, ShadowMaterial floor with PCFShadowMap, Vector3.project HTML ticks and tooltip
+@stat 24 bars in 1 instanced draw call, 5 tick gridlines on 2 walls, 4 draw calls plus 1 shadow pass
+@controls Hover or tap a bar for its value · Arrow keys step through bars when the chart is focused · Click a legend item to isolate a channel
+-->
+<style>
+  :root { --bg: #f5f6fa; --card: #ffffff; --ink: #12141c; --ink-2: #4a4f62; --muted: #7a8094; --line: #e3e5ec; --accent: #2a78d6; }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; background: var(--bg); color: var(--ink); font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+  a { color: inherit; text-decoration: none; }
+
+  .page { min-height: 100vh; min-height: 100svh; display: flex; flex-direction: column; overflow: hidden;
+          background: radial-gradient(1000px 420px at 50% -60px, #e3edfb, rgba(227,237,251,0) 70%), var(--bg); }
+  .nav { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 20px clamp(16px, 5vw, 64px); }
+  .logo { font-weight: 800; letter-spacing: -0.02em; font-size: 18px; display: flex; align-items: center; gap: 9px; }
+  .logo i { display: grid; grid-template-columns: repeat(3, 4px); align-items: end; gap: 2px; height: 18px; }
+  .logo i b { display: block; width: 4px; border-radius: 2px 2px 0 0; background: var(--ink); }
+  .links { display: flex; gap: 26px; font-size: 14px; color: var(--ink-2); }
+  .btn { display: inline-flex; align-items: center; justify-content: center; padding: 12px 18px; border-radius: 10px; font-weight: 600; font-size: 15px; }
+  .btn.primary { background: var(--ink); color: #fff; }
+  .btn.ghost { border: 1px solid var(--line); background: #fff; }
+  .btn:focus-visible, button:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+
+  header.intro { text-align: center; padding: 28px clamp(16px, 5vw, 64px) 0; max-width: 860px; margin: 0 auto; }
+  .eyebrow { font-size: 13px; font-weight: 650; color: var(--accent); letter-spacing: .04em; text-transform: uppercase; margin: 0 0 14px; }
+  h1 { font-size: clamp(2.1rem, 4.6vw, 3.6rem); line-height: 1.05; letter-spacing: -0.035em; margin: 0 0 16px; font-weight: 760; text-wrap: balance; }
+  .sub { font-size: clamp(1rem, 1.4vw, 1.12rem); line-height: 1.6; color: var(--ink-2); margin: 0 auto 24px; max-width: 58ch; }
+  .cta { display: flex; justify-content: center; flex-wrap: wrap; gap: 10px; }
+
+  .card { position: relative; width: min(1080px, calc(100% - 2 * clamp(16px, 5vw, 64px))); margin: 36px auto 0; background: var(--card); border: 1px solid var(--line);
+          border-radius: 20px; box-shadow: 0 1px 2px rgba(18,20,28,.04), 0 24px 60px -24px rgba(32,56,110,.22); overflow: hidden; }
+  .card-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px 20px; padding: 18px 22px 0; }
+  .card-head h2 { margin: 0; font-size: 15px; font-weight: 650; letter-spacing: -0.01em; }
+  .card-head p { margin: 2px 0 0; font-size: 13px; color: var(--muted); }
+  .legend { display: flex; flex-wrap: wrap; gap: 6px; }
+  .legend button { display: inline-flex; align-items: center; gap: 7px; border: 1px solid var(--line); background: #fff; color: var(--ink-2); font: 500 13px/1 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+                   padding: 7px 11px; border-radius: 999px; cursor: pointer; }
+  .legend button i { width: 10px; height: 10px; border-radius: 3px; display: block; }
+  .legend button[aria-pressed="true"] { border-color: var(--ink); color: var(--ink); }
+  .chart { position: relative; height: clamp(360px, 54vh, 480px); outline: none; }
+  .chart:focus-visible { box-shadow: inset 0 0 0 2px var(--accent); border-radius: 0 0 20px 20px; }
+  .chart canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
+  .fx-ticks { position: absolute; inset: 0; pointer-events: none; font-size: 11px; color: var(--muted); font-variant-numeric: tabular-nums; }
+  .fx-ticks span { position: absolute; left: 0; top: 0; white-space: nowrap; will-change: transform; }
+  .fx-tip { position: absolute; left: 0; top: 0; pointer-events: none; min-width: 150px; padding: 10px 12px; border-radius: 10px; background: #12141c; color: #fff;
+            box-shadow: 0 10px 30px -8px rgba(0,0,0,.35); font-size: 12px; line-height: 1.35; opacity: 0; transition: opacity .15s; will-change: transform; }
+  .fx-tip.show { opacity: 1; }
+  .fx-tip strong { display: block; font-size: 18px; font-weight: 700; letter-spacing: -0.01em; }
+  .fx-tip .row { display: flex; align-items: center; gap: 6px; color: #c9ccd8; margin-top: 2px; }
+  .fx-tip .row i { width: 12px; height: 2px; border-radius: 1px; display: block; }
+  .fx-tip .delta { margin-top: 6px; color: #9fe3b8; }
+  .fx-tip .delta.down { color: #ffb4a8; }
+  .hint { position: absolute; right: 16px; bottom: 12px; font-size: 12px; color: var(--muted); pointer-events: none; }
+
+  .stats { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); width: min(1080px, calc(100% - 2 * clamp(16px, 5vw, 64px))); margin: 0 auto; padding: 24px 0 48px; gap: 16px; }
+  .stats div { padding-left: 14px; border-left: 2px solid var(--line); }
+  .stats b { display: block; font-size: clamp(1.4rem, 2.4vw, 1.9rem); font-weight: 700; letter-spacing: -0.02em; }
+  .stats span { font-size: 13px; color: var(--ink-2); line-height: 1.45; }
+  .sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0; }
+
+  @media (max-width: 640px) {
+    .links { display: none; }
+    .nav .btn { padding: 9px 14px; font-size: 14px; }
+    .stats { grid-template-columns: 1fr; gap: 12px; }
+    .hint { display: none; }
+    .card-head { padding: 16px 16px 0; }
+    .chart { height: 330px; }
+  }
+</style>
+</head>
+<body>
+<div class="page">
+  <nav class="nav" aria-label="Main">
+    <a class="logo" href="#"><i aria-hidden="true"><b style="height:8px"></b><b style="height:13px"></b><b style="height:18px"></b></i>Tallyline</a>
+    <div class="links"><a href="#">Product</a><a href="#">Integrations</a><a href="#">Pricing</a><a href="#">Changelog</a></div>
+    <a class="btn ghost" href="#">Log in</a>
+  </nav>
+
+  <header class="intro">
+    <p class="eyebrow">Acquisition analytics</p>
+    <h1>Know which channel is actually growing.</h1>
+    <p class="sub">Tallyline joins ad spend, product signups and your CRM into one tidy view, so the monthly growth review takes ten minutes instead of an afternoon.</p>
+    <div class="cta"><a class="btn primary" href="#">Start a free workspace</a><a class="btn ghost" href="#">Book a 20-minute demo</a></div>
+  </header>
+
+  <section class="card" aria-labelledby="chart-title">
+    <div class="card-head">
+      <div>
+        <h2 id="chart-title">New trials per month, by channel</h2>
+        <p>Sample workspace · Jan–Aug 2026</p>
+      </div>
+      <div class="legend" data-legend role="group" aria-label="Isolate a channel"></div>
+    </div>
+    <div class="chart" data-fx tabindex="0" role="img" aria-label="3D bar chart of new trials per month by channel. Use arrow keys to read each bar."></div>
+    <p class="hint">Hover or tap a bar</p>
+  </section>
+
+  <div class="stats">
+    <div><b>+84%</b><span>organic trials, January to August</span></div>
+    <div><b>3.6×</b><span>growth in referral trials over the same period</span></div>
+    <div><b>3,150</b><span>trials in August across all three channels</span></div>
+  </div>
+</div>
+
+<script type="importmap">
+{
+  "imports": {
+    "three": "https://cdn.jsdelivr.net/npm/three@0.186.1/build/three.module.js",
+    "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.186.1/examples/jsm/"
+  }
+}
+</script>
+
+<script type="module">
+import * as THREE from 'three';
+
+// Fictional sample data. Swap in your own: same shape, any number of months (≈4–12) and series (≤3 recommended).
+const DATA = {
+  categories: ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug'],
+  period: '2026',
+  unit: 'trials',
+  series: [
+    { name: 'Organic',  color: '#2a78d6', values: [820, 910, 1040, 980, 1160, 1290, 1380, 1510] },
+    { name: 'Paid',     color: '#eb6834', values: [540, 610, 580, 720, 760, 700, 820, 880] },
+    { name: 'Referral', color: '#1baf7a', values: [210, 260, 330, 390, 470, 560, 640, 760] }
+  ]
+};
+
+/**
+ * 3D grouped bar chart with HTML ticks, legend and tooltip.
+ * Usage: const fx = mount(element, { data, legend: element, height: 3.2 }); later fx.destroy();
+ */
+function mount(container, { data = DATA, legend = document.querySelector('[data-legend]'), height = 3.2 } = {}) {
+  const reduceMotion = matchMedia('(prefers-reduced-motion: reduce)').matches;
+  const cats = data.categories, series = data.series;
+  const nX = cats.length, nZ = series.length;
+  const fmt = new Intl.NumberFormat('en-US');
+
+  // "Nice" tick scale so heights are drawn to scale against readable round numbers
+  const maxV = Math.max(...series.flatMap(s => s.values));
+  const rawStep = maxV / 4, mag = Math.pow(10, Math.floor(Math.log10(rawStep)));
+  const step = [1, 2, 2.5, 4, 5, 10].map(m => m * mag).find(s => s >= rawStep);
+  const top = Math.ceil(maxV / step) * step;
+  const ticks = []; for (let v = 0; v <= top + 1e-9; v += step) ticks.push(v);
+
+  const SX = 1.0, SZ = 1.15, BAR = 0.52;
+  const W = nX * SX, D = nZ * SZ;
+  const xAt = i => (i - (nX - 1) / 2) * SX, zAt = j => (j - (nZ - 1) / 2) * SZ;
+  const hOf = v => (v / top) * height;
+
+  const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
+  renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+  renderer.setClearColor(0xffffff, 0);
+  renderer.shadowMap.enabled = true;
+  renderer.shadowMap.type = THREE.PCFShadowMap;
+  renderer.domElement.setAttribute('aria-hidden', 'true');
+  container.appendChild(renderer.domElement);
+
+  const scene = new THREE.Scene();
+  const camera = new THREE.PerspectiveCamera(28, 1, 0.1, 100);
+  const look = new THREE.Vector3(0, height * 0.42, 0);
+
+  scene.add(new THREE.HemisphereLight(0xffffff, 0xdfe4ef, 1.6));
+  const sun = new THREE.DirectionalLight(0xffffff, 2.2);
+  sun.position.set(-4, 9, 6);
+  sun.castShadow = true;
+  sun.shadow.mapSize.set(1024, 1024);
+  Object.assign(sun.shadow.camera, { left: -W, right: W, top: W, bottom: -W, near: 1, far: 30 });
+  sun.shadow.radius = 4;
+  sun.shadow.bias = -0.0005;
+  scene.add(sun);
+
+  // Floor that only shows shadows
+  const floorGeo = new THREE.PlaneGeometry(W + 6, D + 6);
+  const floorMat = new THREE.ShadowMaterial({ color: 0x1b2a55, opacity: 0.12 });
+  const floor = new THREE.Mesh(floorGeo, floorMat);
+  floor.rotation.x = -Math.PI / 2; floor.receiveShadow = true;
+  scene.add(floor);
+
+  // Hairline grid on the floor footprint, back wall and left wall
+  const P = 0.35, x0 = -W / 2 - P * 0.4, x1 = W / 2 + P * 0.4, zb = -D / 2 - P, zf = D / 2 + P * 0.4;
+  const gp = [];
+  for (const v of ticks) { const y = hOf(v); gp.push(x0, y, zb, x1, y, zb, x0, y, zb, x0, y, zf); }
+  gp.push(x0, 0, zf, x1, 0, zf, x1, 0, zf, x1, 0, zb, x0, 0, zb, x0, hOf(top), zb);
+  const gridGeo = new THREE.BufferGeometry();
+  gridGeo.setAttribute('position', new THREE.Float32BufferAttribute(gp, 3));
+  const gridMat = new THREE.LineBasicMaterial({ color: 0xd9dce6 });
+  scene.add(new THREE.LineSegments(gridGeo, gridMat));
+
+  // Bars: one InstancedMesh, unit box with its base at y = 0
+  const barGeo = new THREE.BoxGeometry(BAR, 1, BAR); barGeo.translate(0, 0.5, 0);
+  const barMat = new THREE.MeshStandardMaterial({ roughness: 0.5, metalness: 0.0 });
+  const count = nX * nZ;
+  const bars = new THREE.InstancedMesh(barGeo, barMat, count);
+  bars.castShadow = true; bars.receiveShadow = true;
+  bars.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+  scene.add(bars);
+  const hitMat = new THREE.MeshBasicMaterial({ visible: false });
+  const hits = new THREE.InstancedMesh(barGeo, hitMat, count); // invisible, slightly larger hit targets
+  scene.add(hits);
+
+  const items = [];
+  series.forEach((s, j) => s.values.forEach((v, i) => items.push({ i, j, v, h: hOf(v), delay: i * 0.07 + j * 0.05 })));
+  const base = series.map(s => new THREE.Color(s.color));
+  const tmpC = new THREE.Color(), white = new THREE.Color(1, 1, 1), faint = new THREE.Color('#e9ebf1');
+  const m4 = new THREE.Matrix4(), pos = new THREE.Vector3(), quat = new THREE.Quaternion(), scl = new THREE.Vector3();
+
+  let grow = reduceMotion ? 10 : 0, sel = -1, hover = -1, solo = -1;
+  const ease = t => 1 - Math.pow(1 - Math.min(Math.max(t, 0), 1), 3);
+  const layoutBars = () => {
+    items.forEach((it, k) => {
+      const h = Math.max(0.001, it.h * ease((grow - it.delay) / 0.8));
+      pos.set(xAt(it.i), 0, zAt(it.j)); scl.set(1, h, 1);
+      bars.setMatrixAt(k, m4.compose(pos, quat, scl));
+      scl.set(1.5, Math.max(it.h, 0.45) + 0.08, 1.5);
+      hits.setMatrixAt(k, m4.compose(pos, quat, scl));
+    });
+    bars.instanceMatrix.needsUpdate = true; hits.instanceMatrix.needsUpdate = true;
+    bars.computeBoundingSphere(); hits.computeBoundingSphere();
+  };
+  const paint = () => {
+    const active = hover >= 0 ? hover : sel;
+    items.forEach((it, k) => {
+      tmpC.copy(base[it.j]);
+      if (solo >= 0 && it.j !== solo) tmpC.lerp(faint, 0.82);
+      if (k === active) tmpC.lerp(white, 0.22);
+      bars.setColorAt(k, tmpC);
+    });
+    bars.instanceColor.needsUpdate = true;
+  };
+
+  // HTML overlay: ticks, axis labels, tooltip
+  const overlay = document.createElement('div'); overlay.className = 'fx-ticks';
+  const anchors = [];
+  const addLabel = (text, v3, align) => { const el = document.createElement('span'); el.textContent = text; overlay.appendChild(el); anchors.push({ el, v3, align }); };
+  ticks.forEach(v => addLabel(fmt.format(v), new THREE.Vector3(x0, hOf(v), zf), 'right'));
+  cats.forEach((c, i) => addLabel(c, new THREE.Vector3(xAt(i), 0, zf + 0.32), 'center'));
+  const rowLabels = series.map((s, j) => { addLabel(s.name, new THREE.Vector3(x1 + 0.2, 0, zAt(j)), 'left'); return anchors[anchors.length - 1]; });
+  container.appendChild(overlay);
+
+  const tip = document.createElement('div'); tip.className = 'fx-tip'; tip.setAttribute('role', 'status'); tip.setAttribute('aria-live', 'polite');
+  const tipVal = document.createElement('strong');
+  const tipRow = document.createElement('div'); tipRow.className = 'row';
+  const tipKey = document.createElement('i'); const tipName = document.createElement('span');
+  tipRow.append(tipKey, tipName);
+  const tipDelta = document.createElement('div'); tipDelta.className = 'delta';
+  tip.append(tipVal, tipRow, tipDelta);
+  container.appendChild(tip);
+
+  // Screen-reader table with the same numbers
+  const table = document.createElement('table'); table.className = 'sr-only';
+  const cap = document.createElement('caption'); cap.textContent = `New ${data.unit} per month by channel, ${data.period}`; table.appendChild(cap);
+  const hr = table.insertRow(); const th0 = document.createElement('th'); th0.textContent = 'Month'; hr.appendChild(th0);
+  series.forEach(s => { const th = document.createElement('th'); th.textContent = s.name; hr.appendChild(th); });
+  cats.forEach((c, i) => { const r = table.insertRow(); const th = document.createElement('th'); th.textContent = c; r.appendChild(th); series.forEach(s => { r.insertCell().textContent = fmt.format(s.values[i]); }); });
+  container.after(table);
+
+  // Legend buttons
+  const legendBtns = [];
+  if (legend) {
+    series.forEach((s, j) => {
+      const b = document.createElement('button'); b.type = 'button'; b.setAttribute('aria-pressed', 'false');
+      const sw = document.createElement('i'); sw.style.background = s.color;
+      const t = document.createElement('span'); t.textContent = s.name;
+      b.append(sw, t);
+      b.addEventListener('click', () => { solo = solo === j ? -1 : j; legendBtns.forEach((x, k) => x.setAttribute('aria-pressed', String(k === solo))); paint(); invalidate(); });
+      legend.appendChild(b); legendBtns.push(b);
+    });
+  }
+
+  let Wp = 1, Hp = 1;
+  const v = new THREE.Vector3();
+  const toScreen = (v3, out) => { v.copy(v3).project(camera); out.x = (v.x * 0.5 + 0.5) * Wp; out.y = (-v.y * 0.5 + 0.5) * Hp; return out; };
+  const sp = { x: 0, y: 0 };
+  const placeOverlay = () => {
+    for (const a of anchors) {
+      toScreen(a.v3, sp);
+      const w = a.w || (a.w = a.el.offsetWidth);
+      const dx = a.align === 'right' ? -w - 8 : a.align === 'center' ? -w / 2 : 6;
+      a.el.style.transform = `translate(${(sp.x + dx).toFixed(1)}px, ${(sp.y - 7).toFixed(1)}px)`;
+    }
+    const active = hover >= 0 ? hover : sel;
+    if (active >= 0) {
+      const it = items[active];
+      toScreen(v.set(xAt(it.i), it.h * ease((grow - it.delay) / 0.8), zAt(it.j)), sp);
+      const tw = tip.offsetWidth, th = tip.offsetHeight;
+      let x = sp.x - tw / 2, y = sp.y - th - 14;
+      x = Math.min(Math.max(8, x), Wp - tw - 8);
+      if (y < 8) y = sp.y + 16;
+      tip.style.transform = `translate(${x.toFixed(1)}px, ${y.toFixed(1)}px)`;
+    }
+  };
+  const showTip = () => {
+    const active = hover >= 0 ? hover : sel;
+    if (active < 0) { tip.classList.remove('show'); return; }
+    const it = items[active], s = series[it.j];
+    tipVal.textContent = `${fmt.format(it.v)} ${data.unit}`;
+    tipKey.style.background = s.color;
+    tipName.textContent = `${s.name} · ${cats[it.i]} ${data.period}`;
+    if (it.i > 0) {
+      const prev = s.values[it.i - 1], d = (it.v - prev) / prev * 100;
+      tipDelta.textContent = `${d >= 0 ? '+' : '−'}${Math.abs(d).toFixed(1)}% vs ${cats[it.i - 1]}`;
+      tipDelta.classList.toggle('down', d < 0); tipDelta.hidden = false;
+    } else tipDelta.hidden = true;
+    tip.classList.add('show');
+  };
+
+  // Camera: fixed three-quarter view that fits the chart into any aspect, swaying slightly toward the pointer
+  const dir = new THREE.Vector3();
+  let az = 0.52, el = 0.36, swayX = 0, swayY = 0, sx = 0, sy = 0, dist = 14;
+  const placeCamera = () => {
+    const a = az + sx * 0.08, e = el + sy * 0.05;
+    dir.set(Math.sin(a) * Math.cos(e), Math.sin(e), Math.cos(a) * Math.cos(e));
+    camera.position.copy(look).addScaledVector(dir, dist);
+    camera.lookAt(look);
+  };
+  const corner = new THREE.Vector3();
+  const fit = () => {
+    const narrow = Wp < 600;
+    rowLabels.forEach(a => { a.el.style.display = narrow ? 'none' : ''; });
+    // Fit the projected bounds of the chart (plus room for HTML labels) into the canvas, then centre it with a view offset
+    const bx = [x0 - (narrow ? 0.9 : 0.75), x1 + (narrow ? 0.15 : 1.1)], by = [0, hOf(top) + 0.15], bz = [zb, zf + 0.55];
+    camera.clearViewOffset();
+    sx = sy = 0; dist = 14;
+    let cx = 0, cy = 0;
+    for (let pass = 0; pass < 4; pass++) {
+      placeCamera(); camera.updateMatrixWorld();
+      let minX = 1e9, maxX = -1e9, minY = 1e9, maxY = -1e9;
+      for (const X of bx) for (const Y of by) for (const Z of bz) {
+        corner.set(X, Y, Z).project(camera);
+        minX = Math.min(minX, corner.x); maxX = Math.max(maxX, corner.x); minY = Math.min(minY, corner.y); maxY = Math.max(maxY, corner.y);
+      }
+      const k = Math.max((maxX - minX) / 1.9, (maxY - minY) / 1.72);
+      dist *= k; cx = (minX + maxX) / 2; cy = (minY + maxY) / 2;
+    }
+    camera.setViewOffset(Wp, Hp, cx * Wp / 2, -cy * Hp / 2, Wp, Hp);
+  };
+  const render = () => { placeCamera(); renderer.render(scene, camera); placeOverlay(); };
+  let running = false;
+  const invalidate = () => { if (!running) render(); };
+
+  const resize = () => {
+    Wp = Math.max(1, container.clientWidth); Hp = Math.max(1, container.clientHeight);
+    renderer.setSize(Wp, Hp, false);
+    camera.aspect = Wp / Hp; camera.updateProjectionMatrix();
+    fit();
+    anchors.forEach(a => { a.w = 0; });
+    render();
+  };
+  const ro = new ResizeObserver(resize);
+  ro.observe(container);
+
+  // Picking
+  const ray = new THREE.Raycaster(), ndc = new THREE.Vector2();
+  const pick = e => {
+    const r = container.getBoundingClientRect();
+    ndc.set(((e.clientX - r.left) / r.width) * 2 - 1, -((e.clientY - r.top) / r.height) * 2 + 1);
+    ray.setFromCamera(ndc, camera);
+    const hit = ray.intersectObject(hits, false)[0];
+    return hit ? hit.instanceId : -1;
+  };
+  const setHover = k => { if (k === hover) return; hover = k; paint(); showTip(); invalidate(); };
+  let downAt = null;
+  const onMove = e => {
+    const r = container.getBoundingClientRect();
+    swayX = ((e.clientX - r.left) / r.width) * 2 - 1; swayY = ((e.clientY - r.top) / r.height) * 2 - 1;
+    if (e.pointerType === 'mouse') setHover(pick(e));
+  };
+  const onLeave = e => { if (e.pointerType === 'mouse') setHover(-1); swayX = swayY = 0; };
+  const onDown = e => { downAt = { x: e.clientX, y: e.clientY }; };
+  const onUp = e => {
+    if (!downAt || Math.hypot(e.clientX - downAt.x, e.clientY - downAt.y) > 8) { downAt = null; return; }
+    downAt = null;
+    const k = pick(e);
+    sel = k === sel ? -1 : k;
+    if (e.pointerType !== 'mouse') hover = -1;
+    paint(); showTip(); invalidate();
+  };
+  const onKey = e => {
+    const keys = { ArrowRight: [1, 0], ArrowLeft: [-1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] };
+    if (e.key === 'Escape') { sel = -1; paint(); showTip(); invalidate(); return; }
+    if (!keys[e.key]) return;
+    e.preventDefault();
+    const cur = sel >= 0 ? items[sel] : { i: -1, j: 0 };
+    const i = Math.min(nX - 1, Math.max(0, cur.i + keys[e.key][0])), j = Math.min(nZ - 1, Math.max(0, cur.j + keys[e.key][1]));
+    sel = items.findIndex(it => it.i === i && it.j === j); hover = -1;
+    paint(); showTip(); invalidate();
+  };
+  container.addEventListener('pointermove', onMove);
+  container.addEventListener('pointerleave', onLeave);
+  container.addEventListener('pointerdown', onDown);
+  container.addEventListener('pointerup', onUp);
+  container.addEventListener('keydown', onKey);
+
+  // Loop
+  let last = performance.now(), visible = true, t = 0;
+  const frame = now => {
+    const dt = Math.min((now - last) / 1000, 0.1); last = now;
+    t += dt;
+    if (grow < 3) { grow += dt; layoutBars(); }
+    const idleX = Math.sin(t * 0.35) * 0.35;
+    sx += (swayX + idleX - sx) * Math.min(1, dt * 2.5);
+    sy += (swayY - sy) * Math.min(1, dt * 2.5);
+    render();
+  };
+  const updateLoop = () => {
+    const run = visible && !document.hidden && !reduceMotion;
+    if (run) last = performance.now();
+    running = run;
+    renderer.setAnimationLoop(run ? frame : null);
+  };
+  const io = new IntersectionObserver(([entry]) => { visible = entry.isIntersecting; updateLoop(); });
+  io.observe(container);
+  document.addEventListener('visibilitychange', updateLoop);
+
+  layoutBars();
+  paint();
+  resize();
+  updateLoop();
+
+  return {
+    destroy() {
+      renderer.setAnimationLoop(null);
+      io.disconnect(); ro.disconnect();
+      document.removeEventListener('visibilitychange', updateLoop);
+      container.removeEventListener('pointermove', onMove);
+      container.removeEventListener('pointerleave', onLeave);
+      container.removeEventListener('pointerdown', onDown);
+      container.removeEventListener('pointerup', onUp);
+      container.removeEventListener('keydown', onKey);
+      legendBtns.forEach(b => b.remove());
+      [floorGeo, gridGeo, barGeo].forEach(g => g.dispose());
+      [floorMat, gridMat, barMat, hitMat].forEach(m => m.dispose());
+      bars.dispose(); hits.dispose();
+      renderer.dispose();
+      renderer.domElement.remove();
+      overlay.remove(); tip.remove(); table.remove();
+    }
+  };
+}
+
+mount(document.querySelector('[data-fx]'));
+</script>
+</body>
+</html>

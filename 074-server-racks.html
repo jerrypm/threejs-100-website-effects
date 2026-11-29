@@ -1,0 +1,419 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>074 · Data Center</title>
+<!--
+@title Data Center
+@category Data & SaaS Visuals
+@use Cloud hosting or infrastructure landing page, the hero visual beside the headline
+@prompt Build a 3D data hall for a cloud hosting hero in Three.js, light grey theme with dark racks. Read fictional rack loads (three rows of eight) from mount() options. Racks, servers and LEDs are three InstancedMeshes, and an LED ShaderMaterial blinks each instance. Lit servers per rack match its load, racks at 85% or more glow amber, and a rack in maintenance shows one slow red LED. Add a canvas-textured raised floor, cable trays and fog. Row names and the tooltip are HTML placed with Vector3.project; hovering or tapping a rack shows its load and status. The camera drifts and follows the pointer. Make it website-ready: mount it into a container element with a ResizeObserver, cap the pixel ratio, pause rendering when it is off-screen or the tab is hidden, show a still frame for prefers-reduced-motion, and return a destroy() function that cleans everything up. One HTML file, Three.js from a CDN import map, no external assets.
+@tech InstancedMesh racks and LEDs, per-instance blink ShaderMaterial, CanvasTexture raised floor, Raycaster tooltip, fog
+@stat 24 racks, 240 servers, 480 LEDs in 3 instanced draw calls, 6 draw calls total
+@controls Hover or tap a rack for its load and status · The camera leans toward the pointer · Drifts on its own when idle
+-->
+<style>
+  :root { --bg: #e8ebf1; --ink: #0f1422; --ink-2: #47506a; --muted: #6c748c; --line: rgba(15,20,34,.12); --accent: #2747d6; }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; background: var(--bg); color: var(--ink); font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+  a { color: inherit; text-decoration: none; }
+
+  .hero { position: relative; min-height: 100vh; min-height: 100svh; display: grid; grid-template-rows: auto 1fr; overflow: hidden; isolation: isolate;
+          background: var(--bg); }
+  .nav { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 20px clamp(16px, 5vw, 64px); position: relative; z-index: 2; }
+  .logo { font-weight: 800; letter-spacing: -0.02em; font-size: 18px; display: flex; align-items: center; gap: 10px; }
+  .logo i { width: 20px; height: 22px; display: grid; gap: 3px; }
+  .logo i b { display: block; border-radius: 2px; background: var(--ink); position: relative; }
+  .logo i b::after { content: ""; position: absolute; right: 3px; top: 2px; width: 3px; height: 2px; background: #0ca30c; border-radius: 1px; }
+  .links { display: flex; gap: 26px; font-size: 14px; color: var(--ink-2); }
+  .btn { display: inline-flex; align-items: center; padding: 13px 20px; border-radius: 10px; font-weight: 600; font-size: 15px; }
+  .btn.primary { background: var(--accent); color: #fff; }
+  .btn.ghost { border: 1px solid var(--line); background: rgba(255,255,255,.6); }
+  .btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+
+  .fx { position: absolute; top: 0; right: 0; bottom: 0; width: 64%; z-index: -1; touch-action: pan-y; }
+  .fx canvas { display: block; width: 100%; height: 100%; }
+  .fx::after { content: ""; position: absolute; inset: 0; pointer-events: none; background: linear-gradient(90deg, var(--bg) 0%, rgba(232,235,241,0) 22%); }
+  .fx-labels { position: absolute; inset: 0; pointer-events: none; z-index: 1; }
+  .row-label { position: absolute; left: 0; top: 0; font: 600 11px/1 ui-monospace, Menlo, Consolas, monospace; letter-spacing: .06em; color: var(--ink-2);
+               background: rgba(255,255,255,.75); border: 1px solid var(--line); padding: 4px 7px; border-radius: 6px; white-space: nowrap; will-change: transform; }
+  .tip { position: absolute; left: 0; top: 0; min-width: 190px; padding: 11px 13px; border-radius: 12px; background: #0f1422; color: #fff; font-size: 12px; line-height: 1.4;
+         box-shadow: 0 14px 34px -10px rgba(15,20,34,.45); opacity: 0; transition: opacity .15s; will-change: transform; }
+  .tip.show { opacity: 1; }
+  .tip strong { display: block; font-size: 20px; letter-spacing: -0.01em; }
+  .tip .meter { height: 6px; border-radius: 3px; background: #2a3147; margin: 7px 0 6px; overflow: hidden; }
+  .tip .meter i { display: block; height: 100%; border-radius: 3px; background: #6f8cff; }
+  .tip .st { display: flex; align-items: center; gap: 6px; color: #cfd4e3; }
+  .tip .st b { width: 8px; height: 8px; border-radius: 50%; display: block; }
+
+  .content { align-self: center; padding: 20px clamp(16px, 5vw, 64px) 64px; max-width: 600px; }
+  .eyebrow { display: inline-flex; align-items: center; gap: 8px; font-size: 13px; font-weight: 600; color: var(--ink-2); background: rgba(255,255,255,.7); border: 1px solid var(--line); padding: 6px 12px; border-radius: 999px; margin: 0 0 22px; }
+  .eyebrow b { width: 8px; height: 8px; border-radius: 50%; background: #0ca30c; box-shadow: 0 0 0 3px rgba(12,163,12,.18); }
+  h1 { font-size: clamp(2.3rem, 4.8vw, 3.9rem); line-height: 1.03; letter-spacing: -0.035em; margin: 0 0 18px; font-weight: 760; text-wrap: balance; }
+  .sub { font-size: clamp(1rem, 1.4vw, 1.12rem); line-height: 1.6; color: var(--ink-2); margin: 0 0 28px; max-width: 46ch; }
+  .cta { display: flex; flex-wrap: wrap; gap: 12px; }
+  .status { margin-top: 38px; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 0; max-width: 520px; border: 1px solid var(--line); border-radius: 14px; background: rgba(255,255,255,.7); backdrop-filter: blur(6px); -webkit-backdrop-filter: blur(6px); }
+  .status div { padding: 14px 16px; min-width: 0; }
+  .status div + div { border-left: 1px solid var(--line); }
+  .status b { display: block; font-size: 1.45rem; letter-spacing: -0.02em; }
+  .status span { font-size: 12.5px; color: var(--muted); line-height: 1.35; display: block; }
+  .legend { display: flex; flex-wrap: wrap; gap: 6px 16px; margin-top: 14px; font-size: 12.5px; color: var(--ink-2); }
+  .legend span { display: inline-flex; align-items: center; gap: 6px; }
+  .legend i { width: 9px; height: 9px; border-radius: 50%; display: block; }
+
+  @media (max-width: 900px) {
+    .hero { grid-template-rows: auto auto auto; }
+    .fx { position: relative; width: auto; height: 400px; order: 3; margin: 0 0 24px; }
+    .fx::after { background: linear-gradient(180deg, var(--bg) 0%, rgba(232,235,241,0) 14%, rgba(232,235,241,0) 86%, var(--bg) 100%); }
+    .content { padding-bottom: 8px; }
+  }
+  @media (max-width: 640px) {
+    .links { display: none; } .nav .btn { padding: 10px 14px; font-size: 14px; }
+    .status b { font-size: 1.2rem; } .status div { padding: 12px; }
+  }
+</style>
+</head>
+<body>
+<section class="hero">
+  <nav class="nav" aria-label="Main">
+    <a class="logo" href="#"><i aria-hidden="true"><b></b><b></b><b></b></i>Coldaisle</a>
+    <div class="links"><a href="#">Compute</a><a href="#">Storage</a><a href="#">Regions</a><a href="#">Pricing</a></div>
+    <a class="btn ghost" href="#">Console</a>
+  </nav>
+
+  <div class="content">
+    <p class="eyebrow"><b></b>All systems normal in Hall 3</p>
+    <h1>Bare-metal speed, cloud-simple billing.</h1>
+    <p class="sub">Coldaisle rents dedicated servers by the hour in our own data halls. Pick a size, get root in 90 seconds, and watch every rack's health from the same dashboard we use.</p>
+    <div class="cta">
+      <a class="btn primary" href="#">Launch a server</a>
+      <a class="btn ghost" href="#">Compare instance sizes</a>
+    </div>
+    <div class="status" aria-label="Hall 3 status, sample data">
+      <div><b data-stat="nodes">–</b><span>nodes online</span></div>
+      <div><b data-stat="load">–</b><span>average rack load</span></div>
+      <div><b data-stat="hot">–</b><span>racks running hot</span></div>
+    </div>
+    <div class="legend" aria-hidden="true">
+      <span><i style="background:#0ca30c"></i>Active node</span>
+      <span><i style="background:#fab219"></i>Running hot (85%+)</span>
+      <span><i style="background:#d03b3b"></i>Maintenance</span>
+    </div>
+  </div>
+
+  <div class="fx" data-fx></div>
+</section>
+
+<script type="importmap">
+{
+  "imports": {
+    "three": "https://cdn.jsdelivr.net/npm/three@0.186.1/build/three.module.js",
+    "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.186.1/examples/jsm/"
+  }
+}
+</script>
+
+<script type="module">
+import * as THREE from 'three';
+
+// Fictional hall data: rack load in percent, row by row. null = rack in maintenance.
+const HALL = {
+  name: 'Hall 3',
+  rows: ['A', 'B', 'C'],
+  unitsPerRack: 10,
+  hotAt: 85,
+  loads: [
+    [62, 71, 48, 90, 77, 55, 66, 83],
+    [58, 92, 74, 69, 41, null, 80, 63],
+    [70, 52, 88, 61, 75, 67, 39, 72]
+  ]
+};
+
+/**
+ * Instanced data hall with blinking status LEDs and HTML tooltip.
+ * Usage: const fx = mount(element, { hall, background, speed }); later fx.destroy();
+ */
+function mount(container, { hall = HALL, background = '#e8ebf1', speed = 1 } = {}) {
+  const reduceMotion = matchMedia('(prefers-reduced-motion: reduce)').matches;
+  const rowsN = hall.loads.length, perRow = Math.max(...hall.loads.map(r => r.length)), U = hall.unitsPerRack;
+
+  const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: false });
+  renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+  renderer.setClearColor(background, 1);
+  renderer.domElement.setAttribute('aria-hidden', 'true');
+  container.appendChild(renderer.domElement);
+
+  const scene = new THREE.Scene();
+  scene.fog = new THREE.Fog(background, 12, 30);
+  const camera = new THREE.PerspectiveCamera(30, 1, 0.1, 80);
+  const look = new THREE.Vector3(0.3, 0.9, 0);
+
+  scene.add(new THREE.HemisphereLight(0xffffff, 0xb9c0d0, 2.2));
+  const key = new THREE.DirectionalLight(0xffffff, 1.4); key.position.set(4, 8, 6); scene.add(key);
+
+  // Layout
+  const RW = 0.62, RH = 2.1, RD = 1.0, GAP = 0.06, ROWGAP = 2.6;
+  const rackX = c => (c - (perRow - 1) / 2) * (RW + GAP);
+  const rowZ = r => (r - (rowsN - 1) / 2) * ROWGAP;
+  const racks = [];
+  hall.loads.forEach((row, r) => row.forEach((load, c) => racks.push({ r, c, load, x: rackX(c), z: rowZ(r) })));
+
+  // Raised floor (canvas tiles)
+  const fc = document.createElement('canvas'); fc.width = fc.height = 256;
+  const g = fc.getContext('2d');
+  g.fillStyle = '#dfe3eb'; g.fillRect(0, 0, 256, 256);
+  g.strokeStyle = '#c9cfdb'; g.lineWidth = 4; g.strokeRect(0, 0, 256, 256);
+  g.fillStyle = '#d3d8e2'; for (let y = 24; y < 256; y += 26) for (let x = 24; x < 256; x += 26) { g.beginPath(); g.arc(x, y, 3, 0, Math.PI * 2); g.fill(); }
+  const floorTex = new THREE.CanvasTexture(fc);
+  floorTex.colorSpace = THREE.SRGBColorSpace;
+  floorTex.wrapS = floorTex.wrapT = THREE.RepeatWrapping; floorTex.repeat.set(30, 30);
+  floorTex.anisotropy = 4;
+  const floorGeo = new THREE.PlaneGeometry(40, 40);
+  const floorMat = new THREE.MeshStandardMaterial({ map: floorTex, roughness: 0.9 });
+  const floor = new THREE.Mesh(floorGeo, floorMat); floor.rotation.x = -Math.PI / 2; scene.add(floor);
+
+  // Soft contact shadow under each row
+  const sc = document.createElement('canvas'); sc.width = 64; sc.height = 64;
+  const sg = sc.getContext('2d'); const grd = sg.createRadialGradient(32, 32, 4, 32, 32, 32);
+  grd.addColorStop(0, 'rgba(20,26,44,0.55)'); grd.addColorStop(1, 'rgba(20,26,44,0)'); sg.fillStyle = grd; sg.fillRect(0, 0, 64, 64);
+  const shadowTex = new THREE.CanvasTexture(sc);
+  const shadowGeo = new THREE.PlaneGeometry(1, 1);
+  const shadowMat = new THREE.MeshBasicMaterial({ map: shadowTex, transparent: true, depthWrite: false });
+  const shadows = new THREE.InstancedMesh(shadowGeo, shadowMat, rowsN);
+  const m4 = new THREE.Matrix4(), p3 = new THREE.Vector3(), q = new THREE.Quaternion(), s3 = new THREE.Vector3();
+  const flat = new THREE.Quaternion().setFromEuler(new THREE.Euler(-Math.PI / 2, 0, 0));
+  for (let r = 0; r < rowsN; r++) shadows.setMatrixAt(r, m4.compose(p3.set(0, 0.005, rowZ(r)), flat, s3.set(perRow * (RW + GAP) + 1.2, RD + 1.1, 1)));
+  scene.add(shadows);
+
+  // Rack bodies
+  const rackGeo = new THREE.BoxGeometry(RW, RH, RD); rackGeo.translate(0, RH / 2, 0);
+  const rackMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.55, metalness: 0.25 });
+  const rackMesh = new THREE.InstancedMesh(rackGeo, rackMat, racks.length);
+  const rackBase = new THREE.Color('#1b2030'), rackHi = new THREE.Color('#34406a');
+  racks.forEach((k, i) => { rackMesh.setMatrixAt(i, m4.makeTranslation(k.x, 0, k.z)); rackMesh.setColorAt(i, rackBase); });
+  scene.add(rackMesh);
+
+  // Server faceplates
+  const UH = (RH - 0.3) / U;
+  const srvGeo = new THREE.BoxGeometry(RW - 0.08, UH - 0.035, 0.03);
+  const srvMat = new THREE.MeshStandardMaterial({ color: 0x2a3144, roughness: 0.4, metalness: 0.4 });
+  const srvMesh = new THREE.InstancedMesh(srvGeo, srvMat, racks.length * U);
+  const unitY = u => 0.16 + UH * (u + 0.5);
+  racks.forEach((k, i) => { for (let u = 0; u < U; u++) srvMesh.setMatrixAt(i * U + u, m4.makeTranslation(k.x, unitY(u), k.z + RD / 2 + 0.012)); });
+  scene.add(srvMesh);
+
+  // LEDs: two per server, blink in the shader
+  const GOOD = new THREE.Color('#0ca30c'), WARN = new THREE.Color('#fab219'), CRIT = new THREE.Color('#d03b3b'), ACT = new THREE.Color('#5fd36a');
+  const LEDS = racks.length * U * 2;
+  const ledGeo = new THREE.PlaneGeometry(0.055, 0.055);
+  const aColor = new Float32Array(LEDS * 3), aBlink = new Float32Array(LEDS * 3); // blink: rate, phase, mode (0 off, 1 steady, 2 flicker, 3 slow)
+  const uTime = { value: 3 };
+  const ledMat = new THREE.ShaderMaterial({
+    uniforms: { uTime },
+    vertexShader: /* glsl */`
+      attribute vec3 aColor, aBlink; varying vec3 vC; varying float vB; varying vec2 vUv;
+      uniform float uTime;
+      void main() {
+        vUv = uv; vC = aColor;
+        float m = aBlink.z, ph = fract(uTime * aBlink.x * 0.25 + aBlink.y);
+        vB = m < 0.5 ? 0.0 : m < 1.5 ? 0.85 + 0.15 * sin(uTime * 2.0 + aBlink.y * 6.28)
+           : m < 2.5 ? step(0.45, fract(sin(floor(uTime * aBlink.x + aBlink.y * 9.0) * 78.233) * 437.5)) : step(0.5, fract(uTime * 0.6 + aBlink.y));
+        gl_Position = projectionMatrix * viewMatrix * modelMatrix * instanceMatrix * vec4(position, 1.0);
+      }`,
+    fragmentShader: /* glsl */`
+      varying vec3 vC; varying float vB; varying vec2 vUv;
+      void main() {
+        float d = length(vUv - 0.5) * 2.0;
+        float core = smoothstep(1.0, 0.55, d);
+        vec3 off = vec3(0.09, 0.1, 0.13);
+        gl_FragColor = vec4(mix(off, vC * 1.35 + 0.08 * vB, vB) * core + off * (1.0 - core), core);
+        if (core < 0.02) discard;
+        #include <colorspace_fragment>
+      }`,
+    transparent: true
+  });
+  const ledMesh = new THREE.InstancedMesh(ledGeo, ledMat, LEDS);
+  racks.forEach((k, i) => {
+    const maint = k.load === null, active = maint ? 0 : Math.round(k.load / 100 * U), hot = !maint && k.load >= hall.hotAt;
+    for (let u = 0; u < U; u++) {
+      for (let s = 0; s < 2; s++) {
+        const n = (i * U + u) * 2 + s;
+        ledMesh.setMatrixAt(n, m4.makeTranslation(k.x + RW / 2 - 0.1 - s * 0.08, unitY(u), k.z + RD / 2 + 0.03));
+        let col = GOOD, mode = 0;
+        if (maint) { if (u === U - 1 && s === 0) { col = CRIT; mode = 3; } }
+        else if (u < active) { col = s === 0 ? (hot ? WARN : GOOD) : ACT; mode = s === 0 ? 1 : 2; }
+        aColor.set([col.r, col.g, col.b], n * 3);
+        const h = Math.sin(n * 12.9898) * 43758.5453;
+        aBlink.set([2 + (h - Math.floor(h)) * 5, (n * 0.618) % 1, mode], n * 3);
+      }
+    }
+  });
+  ledGeo.setAttribute('aColor', new THREE.InstancedBufferAttribute(aColor, 3));
+  ledGeo.setAttribute('aBlink', new THREE.InstancedBufferAttribute(aBlink, 3));
+  scene.add(ledMesh);
+
+  // Overhead cable trays
+  const trayGeo = new THREE.BoxGeometry(perRow * (RW + GAP) + 0.8, 0.06, 0.34);
+  const trayMat = new THREE.MeshStandardMaterial({ color: 0xf2c230, roughness: 0.6 });
+  const trays = new THREE.InstancedMesh(trayGeo, trayMat, rowsN);
+  for (let r = 0; r < rowsN; r++) trays.setMatrixAt(r, m4.makeTranslation(0, RH + 0.55, rowZ(r)));
+  scene.add(trays);
+
+  // Stats from the same data (HTML)
+  const live = racks.filter(k => k.load !== null);
+  const nodesOn = live.reduce((s, k) => s + Math.round(k.load / 100 * U), 0);
+  const setStat = (k, v) => { const el = document.querySelector(`[data-stat="${k}"]`); if (el) el.textContent = v; };
+  setStat('nodes', `${nodesOn} / ${racks.length * U}`);
+  setStat('load', `${Math.round(live.reduce((s, k) => s + k.load, 0) / live.length)}%`);
+  setStat('hot', String(live.filter(k => k.load >= hall.hotAt).length));
+
+  // HTML overlay: row labels + tooltip
+  const layer = document.createElement('div'); layer.className = 'fx-labels';
+  const rowLabels = hall.rows.map((name, r) => { const el = document.createElement('span'); el.className = 'row-label'; el.textContent = `ROW ${name}`; layer.appendChild(el); return { el, v3: new THREE.Vector3(rackX(0) - RW / 2 - 0.15, RH + 0.12, rowZ(r) + RD / 2) }; });
+  const tip = document.createElement('div'); tip.className = 'tip'; tip.setAttribute('role', 'status'); tip.setAttribute('aria-live', 'polite');
+  const tipName = document.createElement('div'); const tipVal = document.createElement('strong');
+  const meter = document.createElement('div'); meter.className = 'meter'; const meterFill = document.createElement('i'); meter.appendChild(meterFill);
+  const tipSt = document.createElement('div'); tipSt.className = 'st'; const stDot = document.createElement('b'); const stTxt = document.createElement('span'); tipSt.append(stDot, stTxt);
+  tip.append(tipName, tipVal, meter, tipSt);
+  layer.appendChild(tip);
+  container.appendChild(layer);
+
+  let W = 1, H = 1, active = -1, hover = -1, sel = -1;
+  const v = new THREE.Vector3();
+  const place = () => {
+    for (const l of rowLabels) {
+      v.copy(l.v3).project(camera);
+      l.el.style.transform = `translate(${((v.x * 0.5 + 0.5) * W).toFixed(1)}px, ${((-v.y * 0.5 + 0.5) * H - 22).toFixed(1)}px)`;
+    }
+    if (active >= 0) {
+      const k = racks[active];
+      v.set(k.x, RH + 0.1, k.z + RD / 2).project(camera);
+      const x = (v.x * 0.5 + 0.5) * W, y = (-v.y * 0.5 + 0.5) * H;
+      const tw = tip.offsetWidth, th = tip.offsetHeight;
+      const tx = Math.min(Math.max(8, x - tw / 2), W - tw - 8), ty = y - th - 12 < 8 ? y + 20 : y - th - 12;
+      tip.style.transform = `translate(${tx.toFixed(1)}px, ${ty.toFixed(1)}px)`;
+    }
+  };
+  const showTip = () => {
+    active = hover >= 0 ? hover : sel;
+    racks.forEach((k, i) => rackMesh.setColorAt(i, i === active ? rackHi : rackBase));
+    rackMesh.instanceColor.needsUpdate = true;
+    if (active < 0) { tip.classList.remove('show'); invalidate(); return; }
+    const k = racks[active], name = `Rack ${hall.rows[k.r]}-${String(k.c + 1).padStart(2, '0')}`;
+    tipName.textContent = `${name} · ${hall.name}`;
+    if (k.load === null) {
+      tipVal.textContent = 'Offline'; meterFill.style.width = '0%';
+      stDot.style.background = '#d03b3b'; stTxt.textContent = 'Maintenance · 0 of ' + U + ' nodes';
+    } else {
+      const on = Math.round(k.load / 100 * U), hot = k.load >= hall.hotAt;
+      tipVal.textContent = `${k.load}% load`; meterFill.style.width = k.load + '%';
+      meterFill.style.background = hot ? '#fab219' : '#6f8cff';
+      stDot.style.background = hot ? '#fab219' : '#0ca30c';
+      stTxt.textContent = `${hot ? 'Running hot' : 'Healthy'} · ${on} of ${U} nodes active`;
+    }
+    tip.classList.add('show');
+    invalidate();
+  };
+
+  // Camera
+  let t = 0, px = 0, py = 0, sx = 0, sy = 0, dist = 15;
+  const placeCamera = () => {
+    const a = 0.62 + Math.sin(t * 0.12) * 0.12 + sx * 0.1, e = 0.36 + sy * 0.05;
+    camera.position.set(look.x + Math.sin(a) * Math.cos(e) * dist, look.y + Math.sin(e) * dist, look.z + Math.cos(a) * Math.cos(e) * dist);
+    camera.lookAt(look);
+  };
+  const render = () => { placeCamera(); renderer.render(scene, camera); place(); };
+  let running = false;
+  function invalidate() { if (!running) render(); }
+
+  const resize = () => {
+    W = Math.max(1, container.clientWidth); H = Math.max(1, container.clientHeight);
+    renderer.setSize(W, H, false);
+    camera.aspect = W / H;
+    const span = perRow * (RW + GAP) * 0.5 + 1.4;
+    const vf = THREE.MathUtils.degToRad(camera.fov / 2), hf = Math.atan(Math.tan(vf) * camera.aspect);
+    dist = Math.max(span / Math.tan(hf) * 1.0, (rowsN * ROWGAP * 0.5 + 0.8) / Math.tan(vf));
+    if (W > 700) camera.setViewOffset(W, H, -W * 0.06, 0, W, H); else camera.clearViewOffset(); // nudge the hall away from the copy
+    camera.updateProjectionMatrix();
+    render();
+  };
+  const ro = new ResizeObserver(resize);
+  ro.observe(container);
+
+  // Picking
+  const ray = new THREE.Raycaster(), ndc = new THREE.Vector2();
+  const pick = e => {
+    const r = container.getBoundingClientRect();
+    ndc.set(((e.clientX - r.left) / r.width) * 2 - 1, -((e.clientY - r.top) / r.height) * 2 + 1);
+    ray.setFromCamera(ndc, camera);
+    const h = ray.intersectObject(rackMesh, false)[0];
+    return h ? h.instanceId : -1;
+  };
+  const onMove = e => {
+    const r = container.getBoundingClientRect();
+    const inside = e.clientX >= r.left && e.clientX <= r.right && e.clientY >= r.top && e.clientY <= r.bottom;
+    px = inside ? ((e.clientX - r.left) / r.width) * 2 - 1 : 0; py = inside ? ((e.clientY - r.top) / r.height) * 2 - 1 : 0;
+    if (e.pointerType === 'mouse') {
+      const k = inside ? pick(e) : -1;
+      if (k !== hover) { hover = k; container.style.cursor = k >= 0 ? 'pointer' : ''; showTip(); }
+    }
+  };
+  let down = null;
+  const onDown = e => { down = { x: e.clientX, y: e.clientY }; };
+  const onUp = e => {
+    if (!down || Math.hypot(e.clientX - down.x, e.clientY - down.y) > 8) { down = null; return; }
+    down = null;
+    const k = pick(e);
+    sel = k === sel ? -1 : k;
+    if (e.pointerType !== 'mouse') hover = -1;
+    showTip();
+  };
+  window.addEventListener('pointermove', onMove, { passive: true });
+  container.addEventListener('pointerdown', onDown);
+  container.addEventListener('pointerup', onUp);
+
+  // Loop
+  let last = performance.now(), visible = true;
+  const frame = now => {
+    const dt = Math.min((now - last) / 1000, 0.1); last = now;
+    t += dt * speed; uTime.value += dt * speed;
+    sx += (px - sx) * Math.min(1, dt * 2); sy += (py - sy) * Math.min(1, dt * 2);
+    render();
+  };
+  const updateLoop = () => {
+    const run = visible && !document.hidden && !reduceMotion;
+    if (run) last = performance.now();
+    running = run;
+    renderer.setAnimationLoop(run ? frame : null);
+  };
+  const io = new IntersectionObserver(([entry]) => { visible = entry.isIntersecting; updateLoop(); });
+  io.observe(container);
+  document.addEventListener('visibilitychange', updateLoop);
+
+  resize();
+  updateLoop();
+
+  return {
+    destroy() {
+      renderer.setAnimationLoop(null);
+      io.disconnect(); ro.disconnect();
+      document.removeEventListener('visibilitychange', updateLoop);
+      window.removeEventListener('pointermove', onMove);
+      container.removeEventListener('pointerdown', onDown);
+      container.removeEventListener('pointerup', onUp);
+      [floorGeo, shadowGeo, rackGeo, srvGeo, ledGeo, trayGeo].forEach(x => x.dispose());
+      [floorMat, shadowMat, rackMat, srvMat, ledMat, trayMat].forEach(x => x.dispose());
+      [floorTex, shadowTex].forEach(x => x.dispose());
+      [shadows, rackMesh, srvMesh, ledMesh, trays].forEach(x => x.dispose());
+      renderer.dispose();
+      renderer.domElement.remove();
+      layer.remove();
+    }
+  };
+}
+
+mount(document.querySelector('[data-fx]'));
+</script>
+</body>
+</html>

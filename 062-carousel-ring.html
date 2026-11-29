@@ -1,0 +1,422 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>062 · Carousel Ring</title>
+<!--
+@title Carousel Ring
+@category Cards & Galleries
+@use Portfolio "selected work" section, a 3D ring of project cards with a caption and prev/next controls
+@prompt Create a "selected work" carousel for a studio portfolio in Three.js: ten portrait project cards stand on a ring, each PlaneGeometry bent onto the cylinder, with mirrored reflection copies fading into a dark floor. Paint the covers on 2D canvases (generative posters with invented client names, stand-ins for the real case-study images); a ShaderMaterial rounds the corners, dims cards as they turn away and shows a dark back on back faces. Drag to spin with inertia and snap (touch-action: pan-y), click a card, or use real HTML prev/next buttons and arrow keys; an HTML caption updates for the front card. Make it website-ready: mount it into a container element with a ResizeObserver, cap the pixel ratio, pause rendering when it is off-screen or the tab is hidden, show a still frame for prefers-reduced-motion, and return a destroy() function that cleans everything up. One HTML file, Three.js from a CDN import map, no external assets.
+@tech Cylinder-bent PlaneGeometry, ShaderMaterial with gl_FrontFacing card backs, mirrored reflection geometry, inertia + snap, Raycaster picking
+@stat 10 cards + 10 reflections + floor glow, 544 vertices per card, 21 draw calls
+@controls Drag to spin · Click a card to bring it forward · Prev/next buttons and arrow keys
+-->
+<style>
+  :root { --bg: #111214; --panel: #1a1b1e; --ink: #f2efe9; --muted: #9a978f; --accent: #ff7a45; --line: rgba(255,255,255,.12); }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; background: var(--bg); color: var(--ink); font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+  a { color: inherit; text-decoration: none; }
+  button { font: inherit; color: inherit; }
+
+  .work { height: 100vh; height: 100svh; min-height: 640px; display: flex; flex-direction: column; overflow: hidden; }
+  .nav { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 22px clamp(16px, 5vw, 64px); }
+  .logo { font-weight: 800; font-size: 18px; letter-spacing: -0.03em; display: flex; align-items: center; gap: 10px; }
+  .logo i { width: 20px; height: 20px; border: 3px solid var(--accent); border-radius: 50%; display: block; }
+  .links { display: flex; gap: 26px; font-size: 14px; color: var(--muted); }
+  .links a:hover, .links a[aria-current] { color: var(--ink); }
+  .pill { border: 1px solid var(--line); padding: 10px 16px; border-radius: 999px; font-size: 14px; font-weight: 600; }
+
+  .head { display: flex; justify-content: space-between; align-items: flex-end; gap: 24px; padding: 18px clamp(16px, 5vw, 64px) 0; flex-wrap: wrap; }
+  .eyebrow { font-size: 13px; letter-spacing: .14em; text-transform: uppercase; color: var(--accent); margin: 0 0 12px; font-weight: 600; }
+  h1 { font-size: clamp(2.2rem, 5.4vw, 4.2rem); line-height: 1; letter-spacing: -0.04em; margin: 0; font-weight: 750; }
+  .head p.sub { margin: 0; color: var(--muted); max-width: 40ch; line-height: 1.55; }
+
+  .stage { position: relative; flex: 1 1 auto; min-height: 300px; touch-action: pan-y; cursor: grab; outline: none; }
+  .stage:active { cursor: grabbing; }
+  .stage:focus-visible { box-shadow: inset 0 0 0 2px var(--accent); }
+  .stage canvas { display: block; width: 100%; height: 100%; }
+
+  .bar { display: grid; grid-template-columns: 1fr auto; align-items: center; gap: 20px; padding: 6px clamp(16px, 5vw, 64px) 40px; }
+  .caption { display: flex; align-items: baseline; gap: 18px; min-width: 0; flex-wrap: wrap; }
+  .count { font-variant-numeric: tabular-nums; font-family: ui-monospace, Menlo, Consolas, monospace; color: var(--accent); font-size: 14px; }
+  .caption h2 { margin: 0; font-size: clamp(1.3rem, 2.4vw, 1.8rem); letter-spacing: -0.02em; font-weight: 700; }
+  .caption span.tags { color: var(--muted); font-size: 14px; }
+  .caption a { font-size: 14px; font-weight: 600; border-bottom: 1px solid var(--accent); padding-bottom: 2px; }
+  .ctrls { display: flex; gap: 10px; }
+  .ctrls button { width: 52px; height: 52px; border-radius: 50%; border: 1px solid var(--line); background: var(--panel); cursor: pointer; display: grid; place-items: center; transition: background .2s, border-color .2s; }
+  .ctrls button:hover { background: #26272b; border-color: rgba(255,255,255,.3); }
+  .ctrls button:focus-visible, .caption a:focus-visible, .pill:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+  .ctrls svg { width: 20px; height: 20px; stroke: currentColor; fill: none; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+  .sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+
+  @media (max-width: 720px) {
+    .links { display: none; }
+    .bar { grid-template-columns: 1fr; padding-bottom: 32px; }
+    .ctrls { justify-content: flex-start; }
+  }
+</style>
+</head>
+<body>
+<section class="work" aria-labelledby="work-title">
+  <nav class="nav" aria-label="Main">
+    <a class="logo" href="#"><i></i>Okra Studio</a>
+    <div class="links"><a href="#" aria-current="page">Work</a><a href="#">Approach</a><a href="#">Studio</a><a href="#">Journal</a></div>
+    <a class="pill" href="#">Start a project</a>
+  </nav>
+
+  <div class="head">
+    <div>
+      <p class="eyebrow">Selected work · 2022–2026</p>
+      <h1 id="work-title">Brands we've built</h1>
+    </div>
+    <p class="sub">Identity, packaging and digital products for independent companies that would rather be remembered than noticed.</p>
+  </div>
+
+  <div class="stage" data-fx tabindex="0" role="group" aria-roledescription="carousel" aria-label="Project carousel. Use left and right arrow keys to browse."></div>
+
+  <div class="bar">
+    <div class="caption" aria-live="polite">
+      <span class="count" id="count">01 / 10</span>
+      <h2 id="title">Tidepool Bank</h2>
+      <span class="tags" id="tags">Identity · App · 2026</span>
+      <a href="#" id="case">View case study</a>
+    </div>
+    <div class="ctrls">
+      <button type="button" id="prev" aria-label="Previous project"><svg viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7"/></svg></button>
+      <button type="button" id="next" aria-label="Next project"><svg viewBox="0 0 24 24"><path d="M9 5l7 7-7 7"/></svg></button>
+    </div>
+  </div>
+</section>
+
+<script type="importmap">
+{
+  "imports": {
+    "three": "https://cdn.jsdelivr.net/npm/three@0.186.1/build/three.module.js",
+    "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.186.1/examples/jsm/"
+  }
+}
+</script>
+
+<script type="module">
+import * as THREE from 'three';
+
+/* ---------- Projects and the cover artwork generator (stand-ins for real case-study images) ---------- */
+const PROJECTS = [
+  { name: 'Tidepool Bank',    tags: 'Identity · App · 2026',          style: 'sun',     pal: ['#0f3d4a', '#1d6f7a', '#ffcf6b', '#ff8a5c', '#f6efe3'] },
+  { name: 'Oro Ceramics',     tags: 'Packaging · E-commerce · 2025',  style: 'arches',  pal: ['#efe1cc', '#d98b5f', '#a34d2c', '#3b2a22', '#f7f1e6'] },
+  { name: 'Kestrel Air',      tags: 'Identity · Wayfinding · 2025',   style: 'stripes', pal: ['#14213d', '#fca311', '#e5e5e5', '#2a4a8a', '#ffffff'] },
+  { name: 'Velo Club Nord',   tags: 'Brand · Kit design · 2025',      style: 'circles', pal: ['#e9ff70', '#1b1b1b', '#ff5e5b', '#00a6a6', '#fdfdfd'] },
+  { name: 'Saltbox Hotel',    tags: 'Identity · Website · 2024',      style: 'mount',   pal: ['#c9d6df', '#52616b', '#1e2022', '#f0ece2', '#e36414'] },
+  { name: 'Quiet Hours',      tags: 'Product · iOS app · 2024',       style: 'blob',    pal: ['#24124a', '#6c3fd1', '#ff9ecd', '#ffd6a5', '#ffffff'] },
+  { name: 'Fennel Market',    tags: 'Packaging · Retail · 2024',      style: 'grid',    pal: ['#f4f1de', '#3d405b', '#81b29a', '#e07a5f', '#f2cc8f'] },
+  { name: 'Ardent Type',      tags: 'Type foundry · Website · 2023',  style: 'type',    pal: ['#f2f2f2', '#111111', '#ff3d2e', '#bbbbbb', '#ffffff'] },
+  { name: 'Lumen Atlas',      tags: 'Data product · 2023',            style: 'dots',    pal: ['#081c15', '#1b4332', '#95d5b2', '#d8f3dc', '#ffffff'] },
+  { name: 'Marlow & Finch',   tags: 'Identity · Print · 2022',        style: 'swirl',   pal: ['#5c1a1b', '#a33b3b', '#f2c6a0', '#fff1e0', '#2b0f10'] }
+];
+function rng(seed) { let a = seed >>> 0; return () => { a = (a + 0x6D2B79F5) | 0; let t = Math.imul(a ^ (a >>> 15), 1 | a); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; }; }
+
+function paintProject(i, W = 512, H = 680) {
+  const { name, style, pal } = PROJECTS[i];
+  const r = rng(77 + i * 131);
+  const c = document.createElement('canvas'); c.width = W; c.height = H;
+  const g = c.getContext('2d');
+  g.fillStyle = pal[0]; g.fillRect(0, 0, W, H);
+  const glow = (x, y, rad, col, a) => { const rg = g.createRadialGradient(x, y, 0, x, y, rad); rg.addColorStop(0, col); rg.addColorStop(1, col + '00'); g.globalAlpha = a; g.fillStyle = rg; g.fillRect(0, 0, W, H); g.globalAlpha = 1; };
+  let ink = pal[4];
+
+  if (style === 'sun') {
+    const lg = g.createLinearGradient(0, 0, 0, H); lg.addColorStop(0, pal[0]); lg.addColorStop(1, pal[1]); g.fillStyle = lg; g.fillRect(0, 0, W, H);
+    glow(W / 2, H * .45, 300, pal[2], .5);
+    g.fillStyle = pal[2]; g.beginPath(); g.arc(W / 2, H * .47, 130, 0, 7); g.fill();
+    for (let k = 0; k < 5; k++) { g.fillStyle = k % 2 ? pal[1] : pal[3]; g.globalAlpha = .85; g.beginPath(); g.moveTo(0, H * (.56 + k * .07));
+      for (let x = 0; x <= W; x += 8) g.lineTo(x, H * (.56 + k * .07) + Math.sin(x / 46 + k * 1.7) * 12); g.lineTo(W, H); g.lineTo(0, H); g.fill(); }
+    g.globalAlpha = 1;
+  } else if (style === 'arches') {
+    for (let k = 0; k < 3; k++) { const x = W * (.2 + k * .3), w = 130, top = H * (.3 + (k % 2) * .08);
+      g.fillStyle = pal[1 + k]; g.beginPath(); g.moveTo(x - w / 2, H * .82); g.lineTo(x - w / 2, top + w / 2); g.arc(x, top + w / 2, w / 2, Math.PI, 0); g.lineTo(x + w / 2, H * .82); g.fill(); }
+    g.fillStyle = pal[3]; g.fillRect(0, H * .82, W, 6); ink = pal[3];
+  } else if (style === 'stripes') {
+    g.save(); g.translate(W / 2, H / 2); g.rotate(-0.6);
+    for (let k = -12; k < 12; k++) { g.fillStyle = [pal[1], pal[2], pal[3]][(k + 12) % 3]; g.fillRect(k * 46, -H, 26, H * 2); }
+    g.restore();
+    g.fillStyle = pal[0]; g.fillRect(0, H * .66, W, H * .34);
+  } else if (style === 'circles') {
+    const s = W / 4;
+    for (let y = 0; y < 4; y++) for (let x = 0; x < 4; x++) { g.fillStyle = pal[[1, 2, 3, 1][(x + y * 3) % 4]];
+      const t = (x * 7 + y * 3) % 3; g.beginPath(); if (t === 0) g.arc(x * s + s / 2, y * s + s / 2, s * .42, 0, 7); else if (t === 1) { g.arc(x * s + (y % 2 ? 0 : s), y * s + s, s, Math.PI * (y % 2 ? 1.5 : 1), Math.PI * (y % 2 ? 2 : 1.5)); g.lineTo(x * s + (y % 2 ? 0 : s), y * s + s); } else g.rect(x * s + s * .15, y * s + s * .15, s * .7, s * .7); g.fill(); }
+    ink = pal[1];
+  } else if (style === 'mount') {
+    const lg = g.createLinearGradient(0, 0, 0, H); lg.addColorStop(0, pal[3]); lg.addColorStop(.6, pal[0]); g.fillStyle = lg; g.fillRect(0, 0, W, H);
+    g.fillStyle = pal[4]; g.beginPath(); g.arc(W * .7, H * .28, 40, 0, 7); g.fill();
+    [[.5, pal[0], 80], [.6, pal[1], 110], [.74, pal[2], 90]].forEach(([y0, col, amp], k) => { g.fillStyle = col; g.beginPath(); g.moveTo(0, H);
+      let y = H * y0; for (let x = 0; x <= W; x += 32) { y = H * y0 - Math.abs(Math.sin(x / 90 + k * 2.1)) * amp + (r() - .5) * 26; g.lineTo(x, y); } g.lineTo(W, H); g.fill(); });
+    ink = pal[3];
+  } else if (style === 'blob') {
+    glow(W * .3, H * .3, 340, pal[1], .9); glow(W * .75, H * .55, 300, pal[2], .75); glow(W * .4, H * .8, 260, pal[3], .55);
+    g.strokeStyle = 'rgba(255,255,255,.5)'; g.lineWidth = 1.5;
+    for (let k = 0; k < 6; k++) { g.beginPath(); g.arc(W / 2, H * .45, 60 + k * 26, 0, 7); g.globalAlpha = 1 - k * .14; g.stroke(); } g.globalAlpha = 1;
+  } else if (style === 'grid') {
+    const s = W / 5;
+    for (let y = 0; y < 6; y++) for (let x = 0; x < 5; x++) { const col = pal[1 + Math.floor(r() * 4)]; g.fillStyle = col;
+      const q = Math.floor(r() * 4); g.beginPath();
+      if (q === 0) g.arc(x * s + s / 2, y * s + s / 2, s * .4, 0, 7); else if (q === 1) { g.moveTo(x * s, y * s + s); g.lineTo(x * s + s / 2, y * s); g.lineTo(x * s + s, y * s + s); } else if (q === 2) g.roundRect(x * s + 8, y * s + 8, s - 16, s - 16, 14); else { g.ellipse(x * s + s / 2, y * s + s / 2, s * .45, s * .2, r() * 3, 0, 7); }
+      g.fill(); }
+    g.fillStyle = pal[0]; g.fillRect(0, H * .7, W, H * .3); ink = pal[1];
+  } else if (style === 'type') {
+    g.fillStyle = pal[1]; g.font = '900 360px ui-serif, Georgia, serif'; g.textBaseline = 'alphabetic';
+    g.fillText('Aa', -10, H * .62);
+    g.fillStyle = pal[2]; g.beginPath(); g.arc(W * .82, H * .16, 34, 0, 7); g.fill();
+    g.fillStyle = pal[3]; g.font = '500 18px ui-monospace, Menlo, monospace';
+    'ABCDEFGHIJKLMNOPQRSTUVWXYZ'.match(/.{1,13}/g).forEach((l, k) => g.fillText(l.split('').join(' '), 30, H * .7 + k * 26));
+    ink = pal[1];
+  } else if (style === 'dots') {
+    const lg = g.createLinearGradient(0, 0, 0, H); lg.addColorStop(0, pal[0]); lg.addColorStop(1, pal[1]); g.fillStyle = lg; g.fillRect(0, 0, W, H);
+    for (let y = 18; y < H * .74; y += 18) for (let x = 18; x < W; x += 18) { const v = Math.sin(x * .02 + y * .013) + Math.cos(y * .025 - x * .008); const rad = Math.max(0, v + .6) * 3.2; g.fillStyle = v > .7 ? pal[3] : pal[2]; g.beginPath(); g.arc(x, y, rad, 0, 7); g.fill(); }
+  } else if (style === 'swirl') {
+    glow(W / 2, H * .4, 360, pal[1], .8);
+    g.lineWidth = 14; g.lineCap = 'round';
+    for (let k = 0; k < 9; k++) { g.strokeStyle = k % 2 ? pal[2] : pal[3]; g.beginPath(); for (let a = 0; a < 7; a += .05) { const rad = 14 + a * 22 + k * 3; const x = W / 2 + Math.cos(a + k * .7) * rad, y = H * .4 + Math.sin(a + k * .7) * rad; a ? g.lineTo(x, y) : g.moveTo(x, y); } g.globalAlpha = .55; g.stroke(); }
+    g.globalAlpha = 1;
+  }
+  // caption block
+  g.fillStyle = ink; g.font = '700 46px system-ui, -apple-system, "Segoe UI", Roboto, sans-serif'; g.textBaseline = 'alphabetic';
+  g.fillText(name, 30, H - 66);
+  g.globalAlpha = .7; g.font = '500 20px ui-monospace, Menlo, Consolas, monospace';
+  g.fillText(`CASE ${String(i + 1).padStart(2, '0')} — OKRA STUDIO`, 30, H - 32); g.globalAlpha = 1;
+  // grain
+  const img = g.getImageData(0, 0, W, H), d = img.data;
+  for (let p = 0; p < d.length; p += 4) { const n = (r() - .5) * 14; d[p] += n; d[p + 1] += n; d[p + 2] += n; }
+  g.putImageData(img, 0, 0);
+  return c;
+}
+
+/**
+ * Ring carousel.
+ * Usage: const ring = mount(stageEl, { radius, onChange(index) }); ring.go(+1); later ring.destroy();
+ */
+function mount(container, { radius = 4.4, cardWidth = 2.2, cardHeight = 2.92, background = '#111214', onChange = () => {} } = {}) {
+  const reduceMotion = matchMedia('(prefers-reduced-motion: reduce)').matches;
+  const N = PROJECTS.length, STEP = Math.PI * 2 / N;
+
+  const renderer = new THREE.WebGLRenderer({ antialias: true });
+  renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+  renderer.setClearColor(background, 1);
+  container.appendChild(renderer.domElement);
+
+  const scene = new THREE.Scene();
+  const camera = new THREE.PerspectiveCamera(34, 1, 0.1, 100);
+  const ring = new THREE.Group();
+  scene.add(ring);
+
+  // one card geometry bent onto the ring's cylinder, plus a mirrored copy for the reflection
+  const seg = 31;
+  const geometry = new THREE.PlaneGeometry(cardWidth, cardHeight, seg, 16);
+  const pos = geometry.attributes.position;
+  for (let k = 0; k < pos.count; k++) { const a = pos.getX(k) / radius; pos.setXYZ(k, Math.sin(a) * radius, pos.getY(k), Math.cos(a) * radius - radius); }
+  geometry.computeVertexNormals();
+  const reflGeo = geometry.clone();
+  const floorY = -cardHeight / 2 - 0.06;
+  const rp = reflGeo.attributes.position;
+  for (let k = 0; k < rp.count; k++) rp.setY(k, 2 * floorY - rp.getY(k));
+  const idx = reflGeo.index.array; for (let k = 0; k < idx.length; k += 3) { const t = idx[k + 1]; idx[k + 1] = idx[k + 2]; idx[k + 2] = t; }
+
+  const vertexShader = /* glsl */`
+    varying vec2 vUv; varying float vFacing;
+    void main() {
+      vUv = uv;
+      vec4 wp = modelMatrix * vec4(position, 1.0);
+      vec3 n = normalize(mat3(modelMatrix) * normal);
+      vFacing = dot(n, normalize(cameraPosition - wp.xyz));
+      gl_Position = projectionMatrix * viewMatrix * wp;
+    }`;
+  const fragmentShader = /* glsl */`
+    uniform sampler2D uTex; uniform float uAspect, uReflect, uActive; uniform vec3 uBack, uBg;
+    varying vec2 vUv; varying float vFacing;
+    float rbox(vec2 p, vec2 b, float r) { vec2 q = abs(p) - b + r; return length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - r; }
+    void main() {
+      vec2 p = (vUv - 0.5) * vec2(uAspect, 1.0);
+      float d = rbox(p, vec2(uAspect, 1.0) * 0.5, 0.045);
+      float mask = 1.0 - smoothstep(-0.002, 0.002, d);
+      vec3 col;
+      if (gl_FrontFacing) {
+        col = texture2D(uTex, vUv).rgb;
+        float turn = smoothstep(0.15, 0.95, vFacing);
+        col *= mix(0.32, 1.0, turn);
+        col = mix(col, col * 1.06 + 0.02, uActive);
+        float rim = 1.0 - smoothstep(0.0, 0.012, -d);
+        col = mix(col, vec3(1.0), rim * 0.18);
+      } else {
+        // card back: dark panel with a thin studio ring emblem
+        vec2 q = (vec2(1.0 - vUv.x, vUv.y) - 0.5) * vec2(uAspect, 1.0);
+        float ring = abs(length(q) - 0.12);
+        col = uBack + vec3(0.025) * (1.0 - vUv.y);
+        col = mix(col, vec3(1.0, 0.48, 0.27), (1.0 - smoothstep(0.005, 0.01, ring)) * 0.14);
+      }
+      float a = mask;
+      if (uReflect > 0.5) { a *= pow(1.0 - vUv.y, 3.0) * 0.32; col = mix(col, uBg, 0.25); }
+      if (a < 0.003) discard;
+      gl_FragColor = vec4(col, a);
+      #include <colorspace_fragment>
+    }`;
+
+  const back = new THREE.Color('#17181b'), bg = new THREE.Color(background);
+  const cards = PROJECTS.map((p, i) => {
+    const tex = new THREE.CanvasTexture(paintProject(i));
+    tex.colorSpace = THREE.SRGBColorSpace; tex.anisotropy = 8;
+    const mk = refl => new THREE.ShaderMaterial({
+      uniforms: { uTex: { value: tex }, uAspect: { value: cardWidth / cardHeight }, uReflect: { value: refl }, uActive: { value: 0 }, uBack: { value: back }, uBg: { value: bg } },
+      vertexShader, fragmentShader, side: THREE.DoubleSide, transparent: true, depthWrite: !refl
+    });
+    const holder = new THREE.Group();
+    holder.rotation.y = i * STEP;
+    const mesh = new THREE.Mesh(geometry, mk(0)); mesh.userData.index = i;
+    const refl = new THREE.Mesh(reflGeo, mk(1)); refl.renderOrder = -1;
+    mesh.position.z = refl.position.z = radius;
+    holder.add(mesh, refl);
+    ring.add(holder);
+    return { tex, mesh, refl, holder };
+  });
+
+  // floor glow
+  const floorTex = (() => { const c = document.createElement('canvas'); c.width = c.height = 256; const g = c.getContext('2d');
+    const rg = g.createRadialGradient(128, 128, 0, 128, 128, 128); rg.addColorStop(0, 'rgba(255,122,69,.20)'); rg.addColorStop(.5, 'rgba(255,122,69,.05)'); rg.addColorStop(1, 'rgba(255,122,69,0)');
+    g.fillStyle = rg; g.fillRect(0, 0, 256, 256); const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; return t; })();
+  const floorGeo = new THREE.PlaneGeometry(1, 1);
+  const floorMat = new THREE.MeshBasicMaterial({ map: floorTex, transparent: true, depthWrite: false });
+  const floor = new THREE.Mesh(floorGeo, floorMat);
+  floor.rotation.x = -Math.PI / 2; floor.position.set(0, floorY - 0.001, radius - 0.5); floor.scale.set(9, 5, 1); floor.renderOrder = -2;
+  scene.add(floor);
+
+  // ----- state -----
+  let rot = 0, target = 0, vel = 0, dragging = false, active = -1, t = 0;
+  const setActive = () => {
+    const i = ((Math.round(-rot / STEP) % N) + N) % N;
+    if (i !== active) { active = i; cards.forEach((c, k) => c.mesh.material.uniforms.uActive.value = k === i ? 1 : 0); onChange(i); }
+  };
+  const go = d => { target = Math.round(target / STEP) * STEP - d * STEP; vel = 0; if (reduceMotion) rot = target; kick(); };
+  const goTo = i => { const cur = Math.round(-target / STEP); let diff = ((i - cur) % N + N) % N; if (diff > N / 2) diff -= N; go(diff); };
+
+  // ----- layout -----
+  const resize = () => {
+    const w = Math.max(1, container.clientWidth), h = Math.max(1, container.clientHeight);
+    renderer.setSize(w, h, false);
+    camera.aspect = w / h;
+    const tanH = Math.tan(THREE.MathUtils.degToRad(camera.fov / 2));
+    const fitW = (radius * 2 + cardWidth * 0.6) / (2 * tanH * camera.aspect);   // see the whole ring on wide screens
+    const fitH = (cardHeight * 1.36) / (2 * tanH);                                // keep the front card a sensible size
+    const fitPhone = (cardWidth * 1.75) / (2 * tanH * camera.aspect);
+    const dist = Math.max(fitH, Math.min(fitW, fitPhone));
+    camera.position.set(0, 1.25, radius + dist);
+    camera.lookAt(0, -0.05, radius * 0.3);
+    camera.updateProjectionMatrix();
+    render();
+  };
+  const render = () => {
+    ring.rotation.y = rot;
+    for (let k = 0; k < N; k++) { const bob = reduceMotion ? 0 : Math.sin(t * 1.1 + k * 1.3) * 0.035; cards[k].mesh.position.y = bob; cards[k].refl.position.y = -bob; }
+    setActive();
+    renderer.render(scene, camera);
+  };
+  const ro = new ResizeObserver(resize);
+  ro.observe(container);
+
+  // ----- input: drag (pan-y keeps vertical page scroll), click to pick, arrow keys -----
+  const raycaster = new THREE.Raycaster(), ndc = new THREE.Vector2();
+  let startX = 0, lastX = 0, lastT = 0, moved = 0, pid = null;
+  const down = e => {
+    if (e.button !== undefined && e.button !== 0) return;
+    pid = e.pointerId; dragging = true; startX = lastX = e.clientX; lastT = performance.now(); moved = 0; vel = 0;
+    container.setPointerCapture(pid);
+  };
+  const move = e => {
+    if (!dragging || e.pointerId !== pid) return;
+    const dx = e.clientX - lastX, now = performance.now();
+    const k = 2.4 / Math.max(320, container.clientWidth);
+    rot += dx * k; target = rot;
+    vel = dx * k / Math.max(0.008, (now - lastT) / 1000);
+    lastX = e.clientX; lastT = now; moved += Math.abs(dx);
+    kick();
+  };
+  const up = e => {
+    if (!dragging || e.pointerId !== pid) return;
+    dragging = false;
+    try { container.releasePointerCapture(pid); } catch (_) {}
+    if (moved < 6) {                               // a click: bring the picked card forward
+      const r = container.getBoundingClientRect();
+      ndc.set(((e.clientX - r.left) / r.width) * 2 - 1, -((e.clientY - r.top) / r.height) * 2 + 1);
+      raycaster.setFromCamera(ndc, camera);
+      const hit = raycaster.intersectObjects(cards.map(c => c.mesh))[0];
+      if (hit && hit.face && hit.face.normal) goTo(hit.object.userData.index);
+      return;
+    }
+    const fling = THREE.MathUtils.clamp(vel * 0.35, -STEP * 3, STEP * 3);
+    target = Math.round((rot + fling) / STEP) * STEP;
+    if (reduceMotion) rot = target;
+    kick();
+  };
+  const key = e => { if (e.key === 'ArrowLeft') { e.preventDefault(); go(-1); } else if (e.key === 'ArrowRight') { e.preventDefault(); go(1); } };
+  container.addEventListener('pointerdown', down);
+  container.addEventListener('pointermove', move);
+  container.addEventListener('pointerup', up);
+  container.addEventListener('pointercancel', up);
+  container.addEventListener('keydown', key);
+
+  function kick() { if (!running) requestAnimationFrame(render); }
+
+  // ----- loop -----
+  let last = performance.now(), visible = true, running = false;
+  const frame = now => {
+    const dt = Math.min((now - last) / 1000, 0.1); last = now; t += dt;
+    if (!dragging) rot += (target - rot) * Math.min(1, dt * 6);
+    render();
+  };
+  const updateLoop = () => {
+    const run = visible && !document.hidden && !reduceMotion;
+    if (run && !running) last = performance.now();
+    running = run;
+    renderer.setAnimationLoop(run ? frame : null);
+  };
+  const io = new IntersectionObserver(([entry]) => { visible = entry.isIntersecting; updateLoop(); });
+  io.observe(container);
+  document.addEventListener('visibilitychange', updateLoop);
+
+  t = 1.2;
+  resize();
+  updateLoop();
+
+  return {
+    go, goTo,
+    destroy() {
+      renderer.setAnimationLoop(null);
+      io.disconnect(); ro.disconnect();
+      document.removeEventListener('visibilitychange', updateLoop);
+      container.removeEventListener('pointerdown', down);
+      container.removeEventListener('pointermove', move);
+      container.removeEventListener('pointerup', up);
+      container.removeEventListener('pointercancel', up);
+      container.removeEventListener('keydown', key);
+      cards.forEach(c => { c.tex.dispose(); c.mesh.material.dispose(); c.refl.material.dispose(); });
+      geometry.dispose(); reflGeo.dispose(); floorGeo.dispose(); floorMat.dispose(); floorTex.dispose();
+      renderer.dispose();
+      renderer.domElement.remove();
+    }
+  };
+}
+
+const $ = id => document.getElementById(id);
+const carousel = mount(document.querySelector('[data-fx]'), {
+  onChange(i) {
+    const p = PROJECTS[i];
+    $('count').textContent = `${String(i + 1).padStart(2, '0')} / ${PROJECTS.length}`;
+    $('title').textContent = p.name;
+    $('tags').textContent = p.tags;
+    $('case').setAttribute('aria-label', `View case study: ${p.name}`);
+  }
+});
+$('prev').addEventListener('click', () => carousel.go(-1));
+$('next').addEventListener('click', () => carousel.go(1));
+</script>
+</body>
+</html>

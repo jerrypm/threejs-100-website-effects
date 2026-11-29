@@ -1,0 +1,368 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>057 · Ball Pit</title>
+<!--
+@title Ball Pit
+@category Cursor Interactions
+@use Kids' party venue homepage hero, a glossy ball pit filling the bottom of the section that visitors can stir
+@prompt Build a sunny hero for a kids' party venue with a ball pit filling the bottom of the section, in Three.js. Render about 150 glossy balls as one InstancedMesh with instance colors, a RoomEnvironment PMREM and a shadow-casting DirectionalLight, catching shadows on a transparent ShadowMaterial wall over the CSS background. Step simple sphere physics in JavaScript: gravity, sphere collisions with restitution, walls and floor friction. The pointer is a kinematic collider that pushes balls, click or tap tosses them, they rain in on load, and a ghost hand stirs the pit when idle. Make it website-ready: mount it into a container element with a ResizeObserver, cap the pixel ratio, pause rendering when it is off-screen or the tab is hidden, show a still frame for prefers-reduced-motion, and return a destroy() function that cleans everything up. One HTML file, Three.js from a CDN import map, no external assets.
+@tech InstancedMesh with instance colors, sphere-sphere collision physics in fixed substeps, kinematic pointer collider, RoomEnvironment PMREM, ShadowMaterial on a transparent canvas
+@stat Up to 160 balls in 1 instanced draw call (about 70k vertices), 1 shadow-casting light
+@controls Move the pointer through the pit to push the balls · Click or tap to toss them · A ghost hand stirs the pit when idle
+-->
+<style>
+  :root { --bg: #ffd23f; --ink: #1d1a39; --muted: #4b4466; --line: rgba(29,26,57,.16); --pink: #ff4f9a; }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; background: var(--bg); color: var(--ink); font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+  a { color: inherit; text-decoration: none; }
+
+  .hero { position: relative; min-height: 100vh; min-height: 100svh; display: grid; grid-template-rows: auto 1fr; overflow: hidden; isolation: isolate;
+    background: radial-gradient(70% 55% at 50% 30%, #ffe27a 0%, rgba(255,226,122,0) 70%), linear-gradient(180deg, #ffd84f 0%, #ffc531 100%); }
+  .hero::before { content: ""; position: absolute; inset: 0; z-index: -2; opacity: .35;
+    background-image: radial-gradient(rgba(255,255,255,.7) 2px, transparent 2.5px); background-size: 34px 34px;
+    mask-image: linear-gradient(#000 0%, transparent 70%); -webkit-mask-image: linear-gradient(#000 0%, transparent 70%); }
+  .fx { position: absolute; inset: 0; z-index: -1; pointer-events: none; }
+  .fx canvas { display: block; width: 100%; height: 100%; }
+
+  .nav { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 20px clamp(16px, 5vw, 64px); }
+  .logo { font-weight: 900; font-size: 22px; letter-spacing: -0.03em; display: flex; align-items: center; gap: 8px; }
+  .logo span { display: inline-flex; gap: 3px; }
+  .logo span i { width: 12px; height: 12px; border-radius: 50%; display: block; }
+  .links { display: flex; gap: 26px; font-size: 15px; font-weight: 650; }
+  .links a:hover { color: var(--pink); }
+  .call { font-weight: 800; font-size: 14px; padding: 10px 16px; border-radius: 999px; background: var(--ink); color: #fff; }
+
+  .content { justify-self: center; text-align: center; padding: clamp(8px, 3vh, 36px) clamp(16px, 5vw, 64px) 0; max-width: 820px; }
+  .badge { display: inline-flex; align-items: center; gap: 8px; font-weight: 750; font-size: 13px; background: #fff; padding: 7px 14px; border-radius: 999px; box-shadow: 0 6px 18px -8px rgba(29,26,57,.35); margin: 0 0 20px; }
+  .badge b { color: var(--pink); }
+  h1 { font-size: clamp(2.5rem, 5.6vw, 4.7rem); line-height: .96; letter-spacing: -0.045em; margin: 0 0 20px; font-weight: 900; text-wrap: balance; }
+  .sub { font-size: clamp(1.02rem, 1.5vw, 1.2rem); line-height: 1.55; color: var(--muted); max-width: 52ch; margin: 0 auto 28px; font-weight: 500; }
+  .cta { display: flex; flex-wrap: wrap; gap: 12px; justify-content: center; }
+  .btn { display: inline-flex; align-items: center; gap: 8px; padding: 15px 26px; border-radius: 999px; font-weight: 800; font-size: 16px; transition: transform .15s ease; }
+  .btn:hover { transform: translateY(-2px); }
+  .btn.primary { background: var(--pink); color: #fff; box-shadow: 0 10px 24px -10px rgba(255,79,154,.9); }
+  .btn.ghost { background: #fff; }
+  .btn:focus-visible, .call:focus-visible { outline: 3px solid var(--ink); outline-offset: 3px; }
+
+  @media (max-width: 760px) { .links { display: none; } }
+</style>
+</head>
+<body>
+<section class="hero">
+  <div class="fx" data-fx aria-hidden="true"></div>
+
+  <nav class="nav" aria-label="Main">
+    <a class="logo" href="#"><span><i style="background:#ff4b4b"></i><i style="background:#2f7bff"></i><i style="background:#22c97a"></i></span>Bounce Bay</a>
+    <div class="links"><a href="#">Parties</a><a href="#">Open play</a><a href="#">Café</a><a href="#">Visit</a></div>
+    <a class="call" href="#">Book now</a>
+  </nav>
+
+  <div class="content">
+    <p class="badge"><b>★ 4.9</b> from 1,200 parents</p>
+    <h1>The biggest ball pit in town is ready for your party.</h1>
+    <p class="sub">Forty thousand soft balls, a two-storey climbing maze and a party host who handles all the cleanup. Packages for 8 to 30 kids, Tuesday to Sunday.</p>
+    <div class="cta">
+      <a class="btn primary" href="#">Book a party</a>
+      <a class="btn ghost" href="#">See packages</a>
+    </div>
+  </div>
+</section>
+
+<script type="importmap">
+{
+  "imports": {
+    "three": "https://cdn.jsdelivr.net/npm/three@0.186.1/build/three.module.js",
+    "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.186.1/examples/jsm/"
+  }
+}
+</script>
+
+<script type="module">
+import * as THREE from 'three';
+import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
+
+const MAX = 160;
+
+/**
+ * Ball pit with simple sphere physics.
+ * Usage: const fx = mount(element, { colors, bounce, fitBelow }); later fx.destroy();
+ */
+function mount(container, {
+  colors = ['#ff4b4b', '#2f7bff', '#22c97a', '#ff7a1a', '#ff5fb3', '#ffffff', '#8b5cff'],
+  bounce = 0.45, fitBelow = document.querySelector('.cta')
+} = {}) {
+  const reduceMotion = matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+  const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
+  renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+  renderer.setClearColor(0x000000, 0);
+  renderer.shadowMap.enabled = true;
+  renderer.shadowMap.type = THREE.PCFShadowMap;
+  renderer.toneMapping = THREE.ACESFilmicToneMapping;
+  container.appendChild(renderer.domElement);
+
+  const scene = new THREE.Scene();
+  const pmrem = new THREE.PMREMGenerator(renderer);
+  const roomEnv = new RoomEnvironment();
+  const envTex = pmrem.fromScene(roomEnv, 0.04).texture;
+  roomEnv.dispose(); pmrem.dispose();
+  scene.environment = envTex;
+  scene.environmentIntensity = 0.75;
+
+  const camera = new THREE.PerspectiveCamera(35, 1, 0.5, 80);
+  camera.position.set(0, 1.2, 22);
+
+  const sun = new THREE.DirectionalLight(0xffffff, 1.6);
+  sun.position.set(-6, 14, 12);
+  sun.castShadow = true;
+  sun.shadow.mapSize.set(1024, 1024);
+  sun.shadow.bias = -0.0008;
+  sun.shadow.normalBias = 0.02;
+  scene.add(sun, sun.target);
+
+  const wallGeo = new THREE.PlaneGeometry(1, 1);
+  const wallMat = new THREE.ShadowMaterial({ color: 0x7a3d00, opacity: 0.2 });
+  const wall = new THREE.Mesh(wallGeo, wallMat);
+  wall.receiveShadow = true;
+  scene.add(wall);
+
+  const ballGeo = new THREE.SphereGeometry(1, 24, 16);
+  const ballMat = new THREE.MeshStandardMaterial({ roughness: 0.22, metalness: 0 });
+  const balls = new THREE.InstancedMesh(ballGeo, ballMat, MAX);
+  balls.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+  balls.castShadow = true;
+  balls.frustumCulled = false;
+  const tmpColor = new THREE.Color();
+  for (let i = 0; i < MAX; i++) balls.setColorAt(i, tmpColor.set(colors[i % colors.length]));
+  scene.add(balls);
+
+  // physics state
+  const P = new Float32Array(MAX * 3), V = new Float32Array(MAX * 3), Rr = new Float32Array(MAX), delay = new Float32Array(MAX);
+  let N = 0, halfW = 1, halfH = 1, floorY = -1, depth = 2.6, rScale = 1, time = 0, fillH = 3;
+  const box = { x0: 0, x1: 0, z0: 0, z1: 0 };
+
+  const layout = () => {
+    halfH = Math.tan(camera.fov * Math.PI / 360) * camera.position.z;
+    halfW = halfH * camera.aspect;
+    floorY = camera.position.y - halfH * 0.98;
+    rScale = Math.max(0.42, Math.min(1, halfW / 9));
+    depth = 2.6 * Math.max(0.7, rScale);
+    box.x0 = -halfW * 0.98; box.x1 = halfW * 0.98; box.z0 = -depth / 2; box.z1 = depth / 2;
+    // the pile fills the space under the buttons
+    const cr = container.getBoundingClientRect(), H = Math.max(1, cr.height);
+    const below = fitBelow ? fitBelow.getBoundingClientRect().bottom - cr.top : H * 0.6;
+    fillH = Math.max(halfH * 0.25, (H - below - 12) / (H / (2 * halfH)) * 0.72);
+    const vol = (box.x1 - box.x0) * fillH * depth;
+    const rAvg = 0.62 * rScale;
+    const newN = Math.min(MAX, Math.max(30, Math.round(vol / (Math.pow(2 * rAvg, 3) * 0.9))));
+    for (let i = N; i < newN; i++) spawn(i, true);
+    N = newN;
+    rebuildOrder();
+    balls.count = N;
+    wall.position.set(0, camera.position.y, box.z0 - 0.02);
+    wall.scale.set(halfW * 2.4, halfH * 2.4, 1);
+    const sc = sun.shadow.camera;
+    sc.left = -halfW - 3; sc.right = halfW + 3; sc.top = halfH + 3; sc.bottom = -halfH - 3; sc.near = 1; sc.far = 50;
+    sc.updateProjectionMatrix();
+    sun.target.position.set(0, floorY, 0);
+  };
+  const rebuildOrder = () => { balls.count = N; };
+  let seed = 3;
+  const rnd = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
+  const spawn = (i, rain) => {
+    Rr[i] = (0.55 + rnd() * 0.17) * rScale;
+    P[i * 3] = box.x0 + Rr[i] + rnd() * (box.x1 - box.x0 - 2 * Rr[i]);
+    P[i * 3 + 1] = camera.position.y + halfH + 1 + rnd() * halfH * 1.4;
+    P[i * 3 + 2] = box.z0 + Rr[i] + rnd() * (depth - 2 * Rr[i]);
+    V[i * 3] = (rnd() - 0.5) * 2; V[i * 3 + 1] = -rnd() * 4; V[i * 3 + 2] = 0;
+    delay[i] = rain ? rnd() * 1.1 : 0;
+  };
+
+  // ---------- pointer collider ----------
+  const ndc = new THREE.Vector2(), ray = new THREE.Raycaster(), plane = new THREE.Plane(new THREE.Vector3(0, 0, 1), 0), hit = new THREE.Vector3();
+  const user = { x: 0, y: -100, last: -1e9 };
+  const inside = e => { const r = container.getBoundingClientRect(); return e.clientX >= r.left && e.clientX <= r.right && e.clientY >= r.top && e.clientY <= r.bottom; };
+  const toWorld = e => {
+    const r = container.getBoundingClientRect();
+    ndc.set((e.clientX - r.left) / r.width * 2 - 1, 1 - (e.clientY - r.top) / r.height * 2);
+    ray.setFromCamera(ndc, camera);
+    return ray.ray.intersectPlane(plane, hit);
+  };
+  const onMove = e => {
+    if (!inside(e) || !toWorld(e)) return;
+    user.x = hit.x; user.y = hit.y; user.last = performance.now();
+    if (reduceMotion) { simulate(0.25); render(); }
+  };
+  const toss = (x, y, power) => {
+    for (let i = 0; i < N; i++) {
+      const dx = P[i * 3] - x, dy = P[i * 3 + 1] - y, d = Math.hypot(dx, dy) + 0.2;
+      const reach = 4.5 * rScale + 1;
+      if (d < reach) {
+        const f = (1 - d / reach) * power;
+        V[i * 3] += dx / d * f * 0.6 + (rnd() - 0.5) * 2; V[i * 3 + 1] += f * (1.2 + rnd() * 0.5); V[i * 3 + 2] += (rnd() - 0.5) * 2;
+      }
+    }
+  };
+  const onDown = e => {
+    if (!inside(e) || !toWorld(e)) return;
+    user.x = hit.x; user.y = hit.y; user.last = performance.now();
+    toss(hit.x, hit.y, 16 * Math.sqrt(rScale));
+    if (reduceMotion) { simulate(0.35); render(); }
+  };
+  window.addEventListener('pointermove', onMove, { passive: true });
+  window.addEventListener('pointerdown', onDown, { passive: true });
+
+  const pusher = { x: 0, y: -100, vx: 0, vy: 0, r: 1.3 };
+  let ghostKick = reduceMotion ? 1e9 : 5.5;
+  const ghostAt = t => {
+    const pitTop = floorY + fillH;
+    return {
+      x: Math.sin(t * 0.45) * halfW * 0.82 + Math.sin(t * 1.3) * halfW * 0.08,
+      y: floorY + (pitTop - floorY) * (0.55 + 0.35 * Math.sin(t * 0.9 + 1.2))
+    };
+  };
+
+  const G = -32, SUB = 4;
+  const step = (dt, now) => {
+    time += dt;
+    const idle = now - user.last > 2000;
+    let tx, ty;
+    if (idle) {
+      const g = ghostAt(time); tx = g.x; ty = g.y;
+      ghostKick -= dt;
+      if (ghostKick <= 0) { ghostKick = 4 + rnd() * 3; toss(tx, ty, 7.5 * Math.sqrt(rScale)); }
+    } else { tx = user.x; ty = user.y; }
+    const nvx = (tx - pusher.x) / dt, nvy = (ty - pusher.y) / dt;
+    pusher.vx = Math.max(-40, Math.min(40, nvx)); pusher.vy = Math.max(-40, Math.min(40, nvy));
+    pusher.x = tx; pusher.y = ty; pusher.r = 1.35 * Math.max(0.6, rScale);
+
+    const h = dt / SUB;
+    for (let s = 0; s < SUB; s++) {
+      for (let i = 0; i < N; i++) {
+        if (delay[i] > 0) { delay[i] -= h; continue; }
+        const i3 = i * 3;
+        V[i3 + 1] += G * h;
+        const air = Math.exp(-0.3 * h);
+        V[i3] *= air; V[i3 + 1] *= air; V[i3 + 2] *= air;
+        P[i3] += V[i3] * h; P[i3 + 1] += V[i3 + 1] * h; P[i3 + 2] += V[i3 + 2] * h;
+        const r = Rr[i];
+        if (P[i3 + 1] < floorY + r) { P[i3 + 1] = floorY + r; if (V[i3 + 1] < 0) V[i3 + 1] *= -bounce; const fr = Math.exp(-4 * h); V[i3] *= fr; V[i3 + 2] *= fr; }
+        if (P[i3] < box.x0 + r) { P[i3] = box.x0 + r; if (V[i3] < 0) V[i3] *= -bounce; }
+        if (P[i3] > box.x1 - r) { P[i3] = box.x1 - r; if (V[i3] > 0) V[i3] *= -bounce; }
+        if (P[i3 + 2] < box.z0 + r) { P[i3 + 2] = box.z0 + r; if (V[i3 + 2] < 0) V[i3 + 2] *= -bounce; }
+        if (P[i3 + 2] > box.z1 - r) { P[i3 + 2] = box.z1 - r; if (V[i3 + 2] > 0) V[i3 + 2] *= -bounce; }
+        // pointer collider (a cylinder through the pit, so depth does not matter)
+        const dx = P[i3] - pusher.x, dy = P[i3 + 1] - pusher.y, d2 = dx * dx + dy * dy, rs = r + pusher.r;
+        if (d2 < rs * rs) {
+          const d = Math.sqrt(d2) + 1e-6, nx = dx / d, ny = dy / d;
+          P[i3] = pusher.x + nx * rs; P[i3 + 1] = pusher.y + ny * rs;
+          const rel = (pusher.vx - V[i3]) * nx + (pusher.vy - V[i3 + 1]) * ny;
+          if (rel > 0) { V[i3] += nx * rel * 1.1; V[i3 + 1] += ny * rel * 1.1; }
+          V[i3] += nx * 1.5; V[i3 + 1] += ny * 1.5;
+        }
+      }
+      // sphere-sphere
+      for (let i = 0; i < N; i++) {
+        if (delay[i] > 0) continue;
+        const i3 = i * 3, ri = Rr[i];
+        for (let j = i + 1; j < N; j++) {
+          if (delay[j] > 0) continue;
+          const j3 = j * 3;
+          const dx = P[j3] - P[i3], dy = P[j3 + 1] - P[i3 + 1], dz = P[j3 + 2] - P[i3 + 2];
+          const rs = ri + Rr[j], d2 = dx * dx + dy * dy + dz * dz;
+          if (d2 >= rs * rs || d2 < 1e-10) continue;
+          const d = Math.sqrt(d2), nx = dx / d, ny = dy / d, nz = dz / d, push = (rs - d) * 0.5;
+          P[i3] -= nx * push; P[i3 + 1] -= ny * push; P[i3 + 2] -= nz * push;
+          P[j3] += nx * push; P[j3 + 1] += ny * push; P[j3 + 2] += nz * push;
+          const rel = (V[j3] - V[i3]) * nx + (V[j3 + 1] - V[i3 + 1]) * ny + (V[j3 + 2] - V[i3 + 2]) * nz;
+          if (rel < 0) {
+            const jimp = -(1 + bounce) * rel * 0.5;
+            V[i3] -= nx * jimp; V[i3 + 1] -= ny * jimp; V[i3 + 2] -= nz * jimp;
+            V[j3] += nx * jimp; V[j3 + 1] += ny * jimp; V[j3 + 2] += nz * jimp;
+          }
+        }
+      }
+    }
+  };
+  const simulate = (dt, now = performance.now()) => {
+    let left = dt;
+    while (left > 1e-6) { const h = Math.min(1 / 60, left); step(h, now); left -= h; }
+  };
+
+  const m = new THREE.Matrix4();
+  const render = () => {
+    for (let i = 0; i < N; i++) {
+      const r = Rr[i];
+      m.makeScale(r, r, r).setPosition(P[i * 3], P[i * 3 + 1], P[i * 3 + 2]);
+      balls.setMatrixAt(i, m);
+    }
+    balls.instanceMatrix.needsUpdate = true;
+    renderer.render(scene, camera);
+  };
+
+  let first = true;
+  const resize = () => {
+    const w = Math.max(1, container.clientWidth), h = Math.max(1, container.clientHeight);
+    renderer.setSize(w, h, false);
+    camera.aspect = w / h;
+    camera.lookAt(0, camera.position.y - 0.6, 0);
+    camera.updateProjectionMatrix();
+    const prevX = box.x1;
+    layout();
+    if (first) {
+      first = false;
+      // pre-roll: on the first frame most balls have landed and the last few are still raining in
+      simulate(reduceMotion ? 5 : 2.9);
+    } else if (prevX !== box.x1) {
+      for (let i = 0; i < N; i++) P[i * 3] = Math.max(box.x0 + Rr[i], Math.min(box.x1 - Rr[i], P[i * 3]));
+      if (reduceMotion) simulate(1.5);
+    }
+    render();
+  };
+  const ro = new ResizeObserver(resize);
+  ro.observe(container);
+
+  let last = performance.now(), visible = true;
+  const frame = now => {
+    const dt = Math.max(0, Math.min((now - last) / 1000, 0.1)); last = now;
+    if (dt > 0) simulate(dt, now);
+    render();
+  };
+  const updateLoop = () => {
+    const run = visible && !document.hidden && !reduceMotion;
+    if (run) last = performance.now();
+    renderer.setAnimationLoop(run ? frame : null);
+  };
+  const io = new IntersectionObserver(([entry]) => { visible = entry.isIntersecting; updateLoop(); });
+  io.observe(container);
+  document.addEventListener('visibilitychange', updateLoop);
+
+  resize();
+  updateLoop();
+
+  return {
+    destroy() {
+      renderer.setAnimationLoop(null);
+      io.disconnect();
+      ro.disconnect();
+      document.removeEventListener('visibilitychange', updateLoop);
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerdown', onDown);
+      balls.dispose();
+      ballGeo.dispose(); ballMat.dispose();
+      wallGeo.dispose(); wallMat.dispose();
+      envTex.dispose();
+      sun.dispose();
+      renderer.dispose();
+      renderer.domElement.remove();
+    }
+  };
+}
+
+mount(document.querySelector('[data-fx]'));
+</script>
+</body>
+</html>

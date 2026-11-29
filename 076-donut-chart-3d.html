@@ -1,0 +1,346 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>076 · Donut Chart</title>
+<!--
+@title Donut Chart
+@category Data & SaaS Visuals
+@use Personal finance or budgeting app landing page, an app-preview card that shows monthly spending
+@prompt Build a 3D donut chart card for a personal finance app landing page in Three.js, light theme. Read a fictional spending breakdown (six categories) from mount() options and build each segment as an ExtrudeGeometry annulus sector whose angle is proportional to its amount, with thin gaps, a colorblind-checked palette and a canvas contact shadow. Segments rise in on load. An HTML legend lists amounts and shares; hovering, focusing or tapping a row or a segment (Raycaster) pops it outward and updates an HTML center label placed with Vector3.project. Large segments carry percentage labels, and the donut tilts toward the pointer. Make it website-ready: mount it into a container element with a ResizeObserver, cap the pixel ratio, pause rendering when it is off-screen or the tab is hidden, show a still frame for prefers-reduced-motion, and return a destroy() function that cleans everything up. One HTML file, Three.js from a CDN import map, no external assets.
+@tech ExtrudeGeometry annulus sectors, Raycaster picking, eased pop-out transforms, CanvasTexture contact shadow, Vector3.project HTML labels
+@stat 6 extruded segments, about 17,500 vertices, 7 draw calls
+@controls Hover, focus or tap a segment or legend row to pop it out · Tap again to reset · The donut tilts toward the pointer
+-->
+<style>
+  :root { --bg: #f7f6f1; --card: #ffffff; --ink: #14231c; --ink-2: #4b5a52; --muted: #7d8a83; --line: #e7e6df; --accent: #1b5e3f; }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; background: var(--bg); color: var(--ink); font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+  a { color: inherit; text-decoration: none; }
+  .page { min-height: 100vh; min-height: 100svh; display: flex; flex-direction: column; overflow: hidden;
+          background: radial-gradient(700px 500px at 82% 30%, #e6f0e6, rgba(230,240,230,0) 70%), var(--bg); }
+  .nav { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 20px clamp(16px, 5vw, 64px); }
+  .logo { font-weight: 800; letter-spacing: -0.02em; font-size: 18px; display: flex; align-items: center; gap: 9px; }
+  .logo i { width: 22px; height: 22px; border-radius: 50%; display: block; background: conic-gradient(var(--accent) 0 62%, #8fc3a5 0 100%); -webkit-mask: radial-gradient(circle, transparent 5px, #000 5.5px); mask: radial-gradient(circle, transparent 5px, #000 5.5px); }
+  .links { display: flex; gap: 26px; font-size: 14px; color: var(--ink-2); }
+  .btn { display: inline-flex; align-items: center; padding: 13px 20px; border-radius: 12px; font-weight: 600; font-size: 15px; }
+  .btn.primary { background: var(--accent); color: #fff; }
+  .btn.ghost { border: 1px solid #d9d8cf; background: #fff; }
+  .btn:focus-visible, button:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+
+  .wrap { flex: 1; display: grid; grid-template-columns: minmax(0, 0.9fr) minmax(0, 1.1fr); gap: clamp(24px, 4vw, 64px); align-items: center; padding: 8px clamp(16px, 5vw, 64px) 48px; }
+  .eyebrow { display: inline-flex; gap: 8px; align-items: center; font-size: 13px; font-weight: 600; color: var(--accent); margin: 0 0 16px; }
+  h1 { font-size: clamp(2.2rem, 4.6vw, 3.8rem); line-height: 1.04; letter-spacing: -0.035em; margin: 0 0 18px; font-weight: 760; text-wrap: balance; }
+  .sub { font-size: clamp(1rem, 1.35vw, 1.12rem); line-height: 1.6; color: var(--ink-2); margin: 0 0 28px; max-width: 48ch; }
+  .cta { display: flex; flex-wrap: wrap; gap: 10px; }
+  .proof { display: flex; flex-wrap: wrap; gap: 22px; margin-top: 34px; }
+  .proof div b { display: block; font-size: 1.5rem; letter-spacing: -0.02em; }
+  .proof div span { font-size: 13px; color: var(--muted); }
+
+  .app { background: var(--card); border: 1px solid var(--line); border-radius: 24px; box-shadow: 0 30px 70px -40px rgba(20,35,28,.4); display: grid; grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr); overflow: hidden; }
+  .app-head { grid-column: 1 / -1; display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 18px 20px 0; }
+  .app-head h2 { margin: 0; font-size: 15px; font-weight: 650; }
+  .app-head p { margin: 2px 0 0; font-size: 12.5px; color: var(--muted); }
+  .pill { font-size: 12px; font-weight: 600; color: var(--accent); background: #e8f2ec; padding: 6px 10px; border-radius: 999px; white-space: nowrap; }
+  .chart { position: relative; height: clamp(320px, 50vh, 430px); touch-action: pan-y; }
+  .chart canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
+  .fx-labels { position: absolute; inset: 0; pointer-events: none; }
+  .center { position: absolute; left: 0; top: 0; text-align: center; width: 150px; will-change: transform; }
+  .center strong { display: block; font-size: 26px; font-weight: 750; letter-spacing: -0.02em; }
+  .center span { display: block; font-size: 12px; color: var(--ink-2); margin-top: 2px; }
+  .pct { position: absolute; left: 0; top: 0; font-size: 12px; font-weight: 700; color: var(--ink); background: rgba(255,255,255,.9); border-radius: 6px; padding: 2px 6px; will-change: transform, opacity; font-variant-numeric: tabular-nums; }
+  .legend { list-style: none; margin: 0; padding: 14px 18px 18px 0; display: flex; flex-direction: column; justify-content: center; gap: 2px; }
+  .legend button { width: 100%; display: grid; grid-template-columns: 12px 1fr auto; align-items: center; gap: 10px; padding: 9px 10px; border: 0; border-radius: 10px; background: transparent; cursor: pointer; text-align: left; font: inherit; color: var(--ink); }
+  .legend button:hover, .legend button.on { background: #f3f3ee; }
+  .legend i { width: 12px; height: 12px; border-radius: 3px; display: block; }
+  .legend .nm { font-size: 14px; font-weight: 550; }
+  .legend .vl { font-size: 14px; font-weight: 650; font-variant-numeric: tabular-nums; text-align: right; }
+  .legend .vl small { display: block; font-size: 11.5px; font-weight: 500; color: var(--muted); }
+
+  @media (max-width: 980px) {
+    .wrap { grid-template-columns: 1fr; gap: 0; }
+    .copy { display: contents; }
+    .eyebrow { order: 1; } h1 { order: 2; } .app { order: 3; margin: 4px 0 26px; } .sub { order: 4; } .cta { order: 5; } .proof { order: 6; }
+  }
+  @media (max-width: 640px) {
+    .links { display: none; } .nav .btn { padding: 10px 14px; font-size: 14px; }
+    .app { grid-template-columns: 1fr; }
+    .chart { height: 290px; }
+    .legend { padding: 0 10px 12px; }
+    .legend button { padding: 8px 10px; }
+  }
+</style>
+</head>
+<body>
+<div class="page">
+  <nav class="nav" aria-label="Main">
+    <a class="logo" href="#"><i></i>Fernleaf</a>
+    <div class="links"><a href="#">Budgets</a><a href="#">Goals</a><a href="#">Security</a><a href="#">Pricing</a></div>
+    <a class="btn ghost" href="#">Get the app</a>
+  </nav>
+
+  <div class="wrap">
+    <div class="copy">
+      <p class="eyebrow">Budgeting for real life</p>
+      <h1>Every dollar, sorted before your coffee cools.</h1>
+      <p class="sub">Fernleaf reads your card and bank activity, sorts every purchase into a category and shows where the month is heading, so you can adjust on the 10th instead of wondering on the 30th.</p>
+      <div class="cta"><a class="btn primary" href="#">Try Fernleaf free for 30 days</a><a class="btn ghost" href="#">How we keep data safe</a></div>
+      <div class="proof">
+        <div><b>94%</b><span>of purchases sorted automatically</span></div>
+        <div><b>$212</b><span>average monthly savings found</span></div>
+      </div>
+    </div>
+
+    <section class="app" aria-labelledby="donut-title">
+      <div class="app-head">
+        <div><h2 id="donut-title">Spending by category</h2><p>Sample household · October 2026</p></div>
+        <span class="pill">On track</span>
+      </div>
+      <div class="chart" data-fx></div>
+      <ul class="legend" data-legend aria-label="Spending categories"></ul>
+    </section>
+  </div>
+</div>
+
+<script type="importmap">
+{
+  "imports": {
+    "three": "https://cdn.jsdelivr.net/npm/three@0.186.1/build/three.module.js",
+    "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.186.1/examples/jsm/"
+  }
+}
+</script>
+
+<script type="module">
+import * as THREE from 'three';
+
+// Fictional sample month. Colors follow a fixed, colorblind-checked categorical order.
+const SPENDING = {
+  period: 'October',
+  currency: 'USD',
+  items: [
+    { name: 'Housing', value: 1450, color: '#2a78d6' },
+    { name: 'Groceries', value: 612, color: '#eb6834' },
+    { name: 'Dining out', value: 356, color: '#1baf7a' },
+    { name: 'Transport', value: 284, color: '#eda100' },
+    { name: 'Subscriptions', value: 98, color: '#e87ba4' },
+    { name: 'Everything else', value: 682, color: '#008300' }
+  ]
+};
+
+/**
+ * Extruded 3D donut chart with an HTML legend and center label.
+ * Usage: const fx = mount(element, { data, legend, thickness }); later fx.destroy();
+ */
+function mount(container, { data = SPENDING, legend = document.querySelector('[data-legend]'), thickness = 0.42 } = {}) {
+  const reduceMotion = matchMedia('(prefers-reduced-motion: reduce)').matches;
+  const money = new Intl.NumberFormat('en-US', { style: 'currency', currency: data.currency, maximumFractionDigits: 0 });
+  const items = data.items, total = items.reduce((s, d) => s + d.value, 0);
+  const R1 = 2.0, R0 = 1.3, GAP = 0.025;
+
+  const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
+  renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+  renderer.setClearColor(0x000000, 0);
+  renderer.domElement.setAttribute('aria-hidden', 'true');
+  container.appendChild(renderer.domElement);
+
+  const scene = new THREE.Scene();
+  const camera = new THREE.PerspectiveCamera(30, 1, 0.1, 50);
+  scene.add(new THREE.HemisphereLight(0xffffff, 0xd9ddd5, 1.9));
+  const key = new THREE.DirectionalLight(0xffffff, 1.6); key.position.set(-3, 6, 4); scene.add(key);
+  const donut = new THREE.Group();
+  scene.add(donut);
+
+  // Contact shadow
+  const sc = document.createElement('canvas'); sc.width = sc.height = 128;
+  const sg = sc.getContext('2d'); const gr = sg.createRadialGradient(64, 64, 20, 64, 64, 64);
+  gr.addColorStop(0, 'rgba(20,35,28,0.28)'); gr.addColorStop(0.6, 'rgba(20,35,28,0.12)'); gr.addColorStop(1, 'rgba(20,35,28,0)');
+  sg.fillStyle = gr; sg.fillRect(0, 0, 128, 128);
+  const shadowTex = new THREE.CanvasTexture(sc);
+  const shadowGeo = new THREE.PlaneGeometry(5.6, 5.6); shadowGeo.rotateX(-Math.PI / 2);
+  const shadowMat = new THREE.MeshBasicMaterial({ map: shadowTex, transparent: true, depthWrite: false });
+  const shadow = new THREE.Mesh(shadowGeo, shadowMat); shadow.position.y = -0.02;
+  scene.add(shadow);
+
+  // Segments: angle ∝ value, starting at 12 o'clock and running clockwise
+  let a = Math.PI / 2;
+  const segs = items.map((d, i) => {
+    const span = d.value / total * Math.PI * 2;
+    const a0 = a - GAP / 2, a1 = a - span + GAP / 2; a -= span;
+    const shape = new THREE.Shape();
+    shape.moveTo(Math.cos(a0) * R1, Math.sin(a0) * R1);
+    shape.absarc(0, 0, R1, a0, a1, true);
+    shape.lineTo(Math.cos(a1) * R0, Math.sin(a1) * R0);
+    shape.absarc(0, 0, R0, a1, a0, false);
+    shape.closePath();
+    const geo = new THREE.ExtrudeGeometry(shape, { depth: thickness, bevelEnabled: true, bevelThickness: 0.035, bevelSize: 0.03, bevelSegments: 2, curveSegments: Math.max(6, Math.ceil(span * 18)) });
+    geo.rotateX(-Math.PI / 2); // lie flat, extrude upward
+    const mat = new THREE.MeshStandardMaterial({ color: d.color, roughness: 0.42, metalness: 0.02 });
+    const mesh = new THREE.Mesh(geo, mat);
+    mesh.userData.index = i;
+    donut.add(mesh);
+    const mid = (a0 + a1) / 2;
+    return { d, mesh, geo, mat, mid, dir: new THREE.Vector3(Math.cos(mid), 0, -Math.sin(mid)), share: d.value / total, pop: 0, grow: reduceMotion ? 1 : 0, delay: i * 0.12 };
+  });
+
+  // HTML: center label, percentage labels, legend
+  const layer = document.createElement('div'); layer.className = 'fx-labels';
+  const center = document.createElement('div'); center.className = 'center'; center.setAttribute('aria-live', 'polite');
+  const cVal = document.createElement('strong'); const cTxt = document.createElement('span');
+  center.append(cVal, cTxt); layer.appendChild(center);
+  const pcts = segs.map(s => { const el = document.createElement('span'); el.className = 'pct'; el.textContent = Math.round(s.share * 100) + '%'; if (s.share < 0.12) el.style.display = 'none'; layer.appendChild(el); return el; });
+  container.appendChild(layer);
+
+  let hover = -1, sel = -1;
+  const rows = items.map((d, i) => {
+    const li = document.createElement('li');
+    const b = document.createElement('button'); b.type = 'button';
+    const sw = document.createElement('i'); sw.style.background = d.color;
+    const nm = document.createElement('span'); nm.className = 'nm'; nm.textContent = d.name;
+    const vl = document.createElement('span'); vl.className = 'vl'; vl.textContent = money.format(d.value);
+    const sm = document.createElement('small'); sm.textContent = (d.value / total * 100).toFixed(1) + '%'; vl.appendChild(sm);
+    b.append(sw, nm, vl);
+    b.setAttribute('aria-label', `${d.name}: ${money.format(d.value)}, ${(d.value / total * 100).toFixed(1)} percent`);
+    const enter = () => setHover(i), leave = () => setHover(-1), click = () => { sel = sel === i ? -1 : i; update(); };
+    b.addEventListener('pointerenter', e => { if (e.pointerType === 'mouse') enter(); });
+    b.addEventListener('pointerleave', e => { if (e.pointerType === 'mouse') leave(); });
+    b.addEventListener('focus', enter); b.addEventListener('blur', leave); b.addEventListener('click', click);
+    li.appendChild(b); legend && legend.appendChild(li);
+    return { li, b };
+  });
+
+  const active = () => hover >= 0 ? hover : sel;
+  const update = () => {
+    const k = active();
+    rows.forEach((r, i) => r.b.classList.toggle('on', i === k));
+    if (k < 0) { cVal.textContent = money.format(total); cTxt.textContent = `spent in ${data.period}`; }
+    else { cVal.textContent = money.format(items[k].value); cTxt.textContent = `${items[k].name} · ${(segs[k].share * 100).toFixed(1)}%`; }
+    if (reduceMotion) segs.forEach((s, i) => { s.pop = i === k ? 1 : 0; });
+    invalidate();
+  };
+  function setHover(i) { if (hover === i) return; hover = i; update(); }
+
+  let W = 1, H = 1;
+  const v = new THREE.Vector3();
+  const place = () => {
+    donut.updateMatrixWorld();
+    v.set(0, thickness * 0.5, 0).applyMatrix4(donut.matrixWorld).project(camera);
+    center.style.transform = `translate(${((v.x * 0.5 + 0.5) * W - 75).toFixed(1)}px, ${((-v.y * 0.5 + 0.5) * H - 22).toFixed(1)}px)`;
+    segs.forEach((s, i) => {
+      if (s.share < 0.12) return;
+      v.copy(s.dir).multiplyScalar(R1 + 0.42 + s.pop * 0.25).setY(thickness * s.grow + s.pop * 0.14).applyMatrix4(donut.matrixWorld).project(camera);
+      const el = pcts[i];
+      el.style.transform = `translate(${((v.x * 0.5 + 0.5) * W - 16).toFixed(1)}px, ${((-v.y * 0.5 + 0.5) * H - 10).toFixed(1)}px)`;
+      el.style.opacity = Math.min(1, s.grow * 1.5).toFixed(2);
+    });
+  };
+  const applySegs = () => {
+    segs.forEach(s => {
+      s.mesh.position.copy(s.dir).multiplyScalar(s.pop * 0.24);
+      s.mesh.position.y = s.pop * 0.14;
+      s.mesh.scale.set(1, Math.max(0.02, s.grow), 1);
+    });
+  };
+
+  let t = 0, px = 0, py = 0, sx = 0, sy = 0;
+  const placeCamera = () => {
+    const el = 0.92 + sy * 0.08, az = sx * 0.12;
+    camera.position.set(Math.sin(az) * Math.cos(el) * camDist, Math.sin(el) * camDist, Math.cos(az) * Math.cos(el) * camDist);
+    camera.lookAt(0, 0.1, 0);
+  };
+  let camDist = 10;
+  const render = () => { applySegs(); placeCamera(); renderer.render(scene, camera); place(); };
+  let running = false;
+  function invalidate() { if (!running) render(); }
+
+  const resize = () => {
+    W = Math.max(1, container.clientWidth); H = Math.max(1, container.clientHeight);
+    renderer.setSize(W, H, false);
+    camera.aspect = W / H;
+    const r = R1 + 0.55, vf = THREE.MathUtils.degToRad(camera.fov / 2), hf = Math.atan(Math.tan(vf) * camera.aspect);
+    camDist = Math.max(r / Math.tan(hf), r * 0.74 / Math.tan(vf));
+    camera.updateProjectionMatrix();
+    render();
+  };
+  const ro = new ResizeObserver(resize);
+  ro.observe(container);
+
+  // Picking on the canvas
+  const ray = new THREE.Raycaster(), ndc = new THREE.Vector2();
+  const meshes = segs.map(s => s.mesh);
+  const pick = e => {
+    const r = container.getBoundingClientRect();
+    ndc.set(((e.clientX - r.left) / r.width) * 2 - 1, -((e.clientY - r.top) / r.height) * 2 + 1);
+    ray.setFromCamera(ndc, camera);
+    const h = ray.intersectObjects(meshes, false)[0];
+    return h ? h.object.userData.index : -1;
+  };
+  const onMove = e => {
+    const r = container.getBoundingClientRect();
+    px = THREE.MathUtils.clamp(((e.clientX - r.left) / r.width) * 2 - 1, -1, 1); py = THREE.MathUtils.clamp(((e.clientY - r.top) / r.height) * 2 - 1, -1, 1);
+    if (e.pointerType === 'mouse' && e.target === renderer.domElement) { const k = pick(e); container.style.cursor = k >= 0 ? 'pointer' : ''; setHover(k); }
+  };
+  const onLeave = e => { if (e.pointerType === 'mouse') setHover(-1); px = py = 0; };
+  let down = null;
+  const onDown = e => { down = { x: e.clientX, y: e.clientY }; };
+  const onUp = e => {
+    if (!down || Math.hypot(e.clientX - down.x, e.clientY - down.y) > 8) { down = null; return; }
+    down = null; const k = pick(e); sel = k === sel ? -1 : k; if (e.pointerType !== 'mouse') hover = -1; update();
+  };
+  container.addEventListener('pointermove', onMove);
+  container.addEventListener('pointerleave', onLeave);
+  container.addEventListener('pointerdown', onDown);
+  container.addEventListener('pointerup', onUp);
+
+  // Loop
+  let last = performance.now(), visible = true;
+  const frame = now => {
+    const dt = Math.min((now - last) / 1000, 0.1); last = now;
+    t += dt;
+    const k = active();
+    segs.forEach((s, i) => {
+      if (s.grow < 1) s.grow = Math.min(1, s.grow + Math.max(0, t - s.delay > 0 ? dt * 1.6 : 0));
+      s.pop += ((i === k ? 1 : 0) - s.pop) * Math.min(1, dt * 9);
+    });
+    donut.rotation.y = Math.sin(t * 0.3) * 0.08;
+    sx += (px - sx) * Math.min(1, dt * 2.5); sy += (py - sy) * Math.min(1, dt * 2.5);
+    render();
+  };
+  const updateLoop = () => {
+    const run = visible && !document.hidden && !reduceMotion;
+    if (run) last = performance.now();
+    running = run;
+    renderer.setAnimationLoop(run ? frame : null);
+  };
+  const io = new IntersectionObserver(([entry]) => { visible = entry.isIntersecting; updateLoop(); });
+  io.observe(container);
+  document.addEventListener('visibilitychange', updateLoop);
+
+  update();
+  resize();
+  updateLoop();
+
+  return {
+    destroy() {
+      renderer.setAnimationLoop(null);
+      io.disconnect(); ro.disconnect();
+      document.removeEventListener('visibilitychange', updateLoop);
+      container.removeEventListener('pointermove', onMove);
+      container.removeEventListener('pointerleave', onLeave);
+      container.removeEventListener('pointerdown', onDown);
+      container.removeEventListener('pointerup', onUp);
+      rows.forEach(r => r.li.remove());
+      segs.forEach(s => { s.geo.dispose(); s.mat.dispose(); });
+      shadowGeo.dispose(); shadowMat.dispose(); shadowTex.dispose();
+      renderer.dispose();
+      renderer.domElement.remove();
+      layer.remove();
+    }
+  };
+}
+
+mount(document.querySelector('[data-fx]'));
+</script>
+</body>
+</html>

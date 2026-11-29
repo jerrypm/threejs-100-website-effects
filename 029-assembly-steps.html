@@ -1,0 +1,461 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>029 · Assembly Guide</title>
+<!--
+@title Assembly Guide
+@category Product Showcase
+@use Furniture brand support page, an interactive step-by-step assembly guide next to the parts list
+@prompt Build an assembly guide for a furniture support page in Three.js: an HTML panel (progress, "Step N of 7", instructions, parts, Previous / Next) beside a work mat with an oak bookcase's flat-pack parts. Each step flies its parts into place along lifted Bezier arcs while their rotation slerps, with a dashed EdgesGeometry ghost where they land and a dashed trajectory; current parts pulse with an emissive accent and an inverted-hull outline, and projected letter tags match the parts list. The camera eases to a new angle per step; Previous plays it backwards. RoundedBoxGeometry, canvas textures, PCF shadows; drag to orbit. Make it website-ready: mount it into a container element with a ResizeObserver, cap the pixel ratio, pause rendering when it is off-screen or the tab is hidden, show a still frame for prefers-reduced-motion, and return a destroy() function that cleans everything up. One HTML file, Three.js from a CDN import map, no external assets.
+@tech Bezier-arc part flights with quaternion slerp, LineDashedMaterial ghosts and trajectories, inverted-hull highlight, per-step camera easing, projected HTML part tags
+@stat 13 parts, about 3.2k triangles, 7 steps, 1 shadow-casting light
+@controls Next / Previous step buttons assemble or disassemble the bookcase · Click a progress segment to jump to a step · Drag to orbit the work mat
+-->
+<style>
+  :root { --bg: #eef1f4; --card: #ffffff; --ink: #14213d; --muted: #5d6879; --line: rgba(20,33,61,.12); --accent: #ff6a2b; --mat: #2e3d4d; }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; background: var(--bg); color: var(--ink); font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+  a { color: inherit; text-decoration: none; }
+  button { font: inherit; color: inherit; }
+
+  .top { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 16px clamp(16px, 4vw, 40px); background: var(--card); border-bottom: 1px solid var(--line); }
+  .logo { font-weight: 800; font-size: 18px; letter-spacing: -0.02em; display: flex; align-items: center; gap: 9px; }
+  .logo i { width: 20px; height: 20px; display: block; background: linear-gradient(var(--ink) 0 0) 0 0/100% 4px no-repeat, linear-gradient(var(--ink) 0 0) 0 8px/100% 4px no-repeat, linear-gradient(var(--accent) 0 0) 0 16px/100% 4px no-repeat; }
+  .crumbs { font-size: 13px; color: var(--muted); }
+  .crumbs b { color: var(--ink); font-weight: 600; }
+  .help { font-size: 14px; font-weight: 600; color: var(--accent); }
+
+  .guide { display: grid; grid-template-columns: minmax(320px, 400px) 1fr; gap: clamp(16px, 2vw, 28px); padding: clamp(16px, 2vw, 28px) clamp(16px, 4vw, 40px) 40px; min-height: calc(100svh - 57px); }
+  .panel { background: var(--card); border-radius: 22px; padding: 22px 24px; display: flex; flex-direction: column; box-shadow: 0 1px 0 var(--line); }
+  .eyebrow { font-size: 12px; letter-spacing: .14em; text-transform: uppercase; color: var(--accent); font-weight: 700; margin: 0 0 8px; }
+  h1 { font-size: 24px; line-height: 1.15; letter-spacing: -0.02em; margin: 0 0 8px; }
+  .facts { display: flex; gap: 14px; flex-wrap: wrap; font-size: 13px; color: var(--muted); margin: 0 0 16px; }
+  .bar { display: grid; grid-template-columns: repeat(7, 1fr); gap: 5px; margin: 0 0 18px; }
+  .bar button { height: 8px; border: 0; padding: 0; border-radius: 99px; background: #dfe4ea; cursor: pointer; position: relative; }
+  .bar button::after { content: ""; position: absolute; inset: -8px 0; }
+  .bar button.done { background: var(--ink); }
+  .bar button.now { background: var(--accent); }
+  .count { font-size: 13px; font-weight: 700; color: var(--muted); margin: 0 0 6px; letter-spacing: .02em; }
+  h2 { font-size: 22px; letter-spacing: -0.02em; margin: 0 0 10px; }
+  .text { font-size: 15px; line-height: 1.55; color: var(--muted); margin: 0 0 14px; min-height: 4.65em; }
+  .need { font-size: 12px; font-weight: 700; letter-spacing: .1em; text-transform: uppercase; color: var(--muted); margin: 0 0 8px; }
+  .parts { list-style: none; padding: 0; margin: 0 0 12px; display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
+  .parts li { display: flex; align-items: center; gap: 8px; font-size: 13.5px; background: #f5f7f9; border-radius: 10px; padding: 6px 9px; min-width: 0; }
+  .parts li .n { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .parts li .c { width: 24px; height: 24px; border-radius: 50%; background: var(--accent); color: #fff; font-size: 12px; font-weight: 800; display: grid; place-items: center; flex: none; }
+  .parts li .c.small { background: var(--ink); }
+  .parts li .q { margin-left: auto; font-weight: 700; color: var(--ink); }
+  .tools { font-size: 13px; color: var(--muted); margin: 0 0 16px; display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+  .tools span { border: 1px solid var(--line); border-radius: 99px; padding: 4px 10px; }
+  .nav { margin-top: auto; display: flex; gap: 10px; }
+  .nav button { flex: 1; padding: 14px; border-radius: 14px; font-weight: 650; font-size: 15px; cursor: pointer; border: 1px solid var(--line); background: var(--card); }
+  .nav button.next { background: var(--ink); color: #fff; border-color: var(--ink); flex: 1.4; }
+  .nav button:disabled { opacity: .4; cursor: default; }
+  .bar button:focus-visible, .nav button:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+  .links { display: flex; gap: 16px; font-size: 13px; color: var(--muted); margin: 12px 0 0; flex-wrap: wrap; }
+  .links a { text-decoration: underline; text-underline-offset: 3px; }
+
+  .stage { position: relative; border-radius: 22px; overflow: hidden; background: #e2e7ec; min-height: 520px; }
+  .fx { position: absolute; inset: 0; }
+  .fx canvas { display: block; width: 100%; height: 100%; touch-action: pan-y; cursor: grab; }
+  .fx canvas:active { cursor: grabbing; }
+  .tags { position: absolute; inset: 0; pointer-events: none; }
+  .tag { position: absolute; left: 0; top: 0; width: 26px; height: 26px; margin: -13px 0 0 -13px; border-radius: 50%; background: var(--accent); color: #fff; font-size: 12px; font-weight: 800; display: grid; place-items: center; box-shadow: 0 0 0 3px rgba(255,255,255,.85), 0 4px 10px rgba(0,0,0,.25); transition: opacity .25s; will-change: transform; }
+  .tag.small { background: var(--ink); }
+  .pill { position: absolute; top: 16px; right: 16px; font-size: 12px; font-weight: 600; background: rgba(255,255,255,.85); padding: 7px 12px; border-radius: 99px; pointer-events: none; }
+  .stepchip { position: absolute; left: 16px; bottom: 16px; font-size: 13px; font-weight: 700; background: var(--ink); color: #fff; padding: 8px 14px; border-radius: 99px; pointer-events: none; }
+
+  @media (max-width: 900px) {
+    .crumbs { display: none; }
+    .guide { grid-template-columns: 1fr; min-height: 0; }
+    .stage { order: -1; min-height: 0; height: 56svh; }
+    .text { min-height: 0; }
+  }
+</style>
+</head>
+<body>
+<header class="top">
+  <a class="logo" href="#"><i></i>Plankworks</a>
+  <span class="crumbs">Support › Assembly guides › <b>Ferro bookcase</b></span>
+  <a class="help" href="#">Chat with us</a>
+</header>
+
+<main class="guide">
+  <section class="panel" aria-labelledby="ptitle">
+    <p class="eyebrow">Assembly guide</p>
+    <h1 id="ptitle">Ferro bookcase, oak, 80 × 180 cm</h1>
+    <p class="facts"><span>Art. 402.118.07</span><span>2 people</span><span>≈ 45 min</span></p>
+    <div class="bar" id="bar" role="group" aria-label="Steps"></div>
+    <div aria-live="polite">
+      <p class="count" id="count">Step 1 of 7</p>
+      <h2 id="title">Check the parts</h2>
+      <p class="text" id="text"></p>
+    </div>
+    <p class="need">You need</p>
+    <ul class="parts" id="parts"></ul>
+    <p class="tools" id="tools"></p>
+    <div class="nav">
+      <button id="prev">Previous</button>
+      <button id="next" class="next">Next step</button>
+    </div>
+    <p class="links"><a href="#">Download PDF</a><a href="#">Order a missing part</a><a href="#">Video guide</a></p>
+  </section>
+
+  <div class="stage">
+    <div class="fx" data-fx role="img" aria-label="3D view of the bookcase parts for the current assembly step"></div>
+    <span class="pill">Drag to orbit</span>
+    <span class="stepchip" id="chip">Step 1 / 7</span>
+  </div>
+</main>
+
+<script type="importmap">
+{
+  "imports": {
+    "three": "https://cdn.jsdelivr.net/npm/three@0.186.1/build/three.module.js",
+    "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.186.1/examples/jsm/"
+  }
+}
+</script>
+
+<script type="module">
+import * as THREE from 'three';
+import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
+import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
+
+const NAMES = { A: 'Side panel', B: 'Top panel', C: 'Bottom panel', D: 'Fixed shelf', E: 'Plinth', F: 'Back panel', G: 'Loose shelf', H: 'Wood dowel', I: 'Shelf pin', J: 'Cam lock', K: 'Nail' };
+const STEPS = [
+  { title: 'Check the parts', text: 'Lay everything out on a soft surface and count it against this list. Keep the small-parts bag closed until step 2.', need: [['A', 2], ['B', 1], ['C', 1], ['D', 1], ['E', 1], ['F', 1], ['G', 2]], tools: ['Rubber mallet', 'Screwdriver', 'Hammer'], view: { t: [0.05, 0, 0.45], az: 0.12, el: 0.95, w: 5.3, h: 3.3 } },
+  { title: 'Bottom and plinth', text: 'Tap four dowels into the left side (A), then push the bottom panel (C) and the plinth (E) onto them until the joints close.', need: [['A', 1], ['C', 1], ['E', 1], ['H', 4]], tools: ['Rubber mallet'], view: { t: [0, 0.55, 0.15], az: 0.62, el: 0.42, w: 3.1, h: 2.5 } },
+  { title: 'Fixed shelf', text: 'Fit the fixed shelf (D) at the row of holes marked with a triangle. It braces the frame, so check it sits flush at the front.', need: [['D', 1], ['H', 2]], tools: ['Rubber mallet'], view: { t: [0, 0.75, 0.1], az: 0.45, el: 0.4, w: 3.0, h: 2.6 } },
+  { title: 'Close with the right side', text: 'Lower the second side panel (A) onto all the dowels at once, pressing evenly along the edge so nothing binds.', need: [['A', 1], ['H', 2]], tools: ['Rubber mallet'], view: { t: [0, 0.8, 0.1], az: -0.42, el: 0.38, w: 3.0, h: 2.7 } },
+  { title: 'Fit the top', text: 'Place the top panel (B) on the dowels and turn the four cam locks a quarter turn clockwise until they bite.', need: [['B', 1], ['J', 4]], tools: ['Screwdriver'], view: { t: [0, 1.0, 0.05], az: 0.38, el: 0.5, w: 2.8, h: 2.9 } },
+  { title: 'Nail on the back', text: 'Square the frame by checking that both diagonals match, then nail the back panel (F) along every edge, about every 10 cm.', need: [['F', 1], ['K', 24]], tools: ['Hammer', 'Tape measure'], view: { t: [-0.1, 0.95, 0], az: -2.45, el: 0.36, w: 3.0, h: 2.8 } },
+  { title: 'Shelves and wall anchor', text: 'Push the shelf pins into any holes, rest both loose shelves (G) on them and fix the wall anchor before you load it. Done!', need: [['G', 2], ['I', 8]], tools: ['Screwdriver', 'Wall plugs (not included)'], view: { t: [0, 0.92, 0], az: 0.32, el: 0.26, w: 2.4, h: 2.35 } }
+];
+
+/**
+ * Step-by-step flat-pack assembly.
+ * Usage: const fx = mount(el, { onStep }); fx.go(stepIndex); fx.destroy();
+ */
+function mount(container, { accent = '#ff6a2b', onStep = () => {}, speed = 1 } = {}) {
+  const reduceMotion = matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+  const renderer = new THREE.WebGLRenderer({ antialias: true });
+  renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+  renderer.toneMapping = THREE.NeutralToneMapping;
+  renderer.shadowMap.enabled = true;
+  renderer.shadowMap.type = THREE.PCFShadowMap;
+  container.appendChild(renderer.domElement);
+  const canvas = renderer.domElement;
+
+  const scene = new THREE.Scene();
+  const BG = new THREE.Color('#e2e7ec');
+  scene.background = BG;
+  scene.fog = new THREE.Fog(BG, 9, 18);
+  const pmrem = new THREE.PMREMGenerator(renderer);
+  const room = new RoomEnvironment();
+  const envTex = pmrem.fromScene(room, 0.04).texture;
+  scene.environment = envTex;
+  scene.environmentIntensity = 0.6;
+  room.dispose(); pmrem.dispose();
+
+  const sun = new THREE.DirectionalLight(0xffffff, 2.2);
+  sun.position.set(-2.5, 5, 3);
+  sun.castShadow = true;
+  sun.shadow.mapSize.set(2048, 2048);
+  Object.assign(sun.shadow.camera, { left: -3, right: 3, top: 3, bottom: -3, near: 1, far: 14 });
+  sun.shadow.radius = 4; sun.shadow.bias = -0.0005; sun.shadow.normalBias = 0.01;
+  scene.add(sun);
+  scene.add(new THREE.HemisphereLight(0xffffff, 0x9aa6b4, 0.35));
+
+  const camera = new THREE.PerspectiveCamera(32, 1, 0.05, 40);
+
+  // ---------- textures ----------
+  const textures = [];
+  const tex = (w, h, draw) => {
+    const c = document.createElement('canvas'); c.width = w; c.height = h;
+    draw(c.getContext('2d'), w, h);
+    const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; t.anisotropy = 8;
+    t.wrapS = t.wrapT = THREE.RepeatWrapping; textures.push(t); return t;
+  };
+  const oakTex = tex(512, 512, (g, w, h) => {
+    g.fillStyle = '#d9b98f'; g.fillRect(0, 0, w, h);
+    for (let i = 0; i < 120; i++) {
+      const x0 = Math.random() * w, a = 2 + Math.random() * 7, f = 0.004 + Math.random() * 0.01;
+      g.strokeStyle = `rgba(${Math.random() < .6 ? '120,80,40' : '245,225,195'},${0.06 + Math.random() * 0.14})`; g.lineWidth = 0.6 + Math.random() * 2.4;
+      g.beginPath(); for (let y = 0; y <= h; y += 8) { const x = x0 + Math.sin(y * f + i) * a; y ? g.lineTo(x, y) : g.moveTo(x, y); } g.stroke();
+    }
+  });
+  const matTex = tex(1024, 640, (g, w, h) => {
+    g.fillStyle = '#2e3d4d'; g.fillRect(0, 0, w, h);
+    const s = w / 43;                      // 10 cm grid on a 4.3 m wide mat
+    for (let x = 0, i = 0; x <= w; x += s, i++) { g.fillStyle = i % 5 ? 'rgba(255,255,255,.08)' : 'rgba(255,255,255,.2)'; g.fillRect(x, 0, i % 5 ? 1 : 2, h); }
+    for (let y = 0, i = 0; y <= h; y += s, i++) { g.fillStyle = i % 5 ? 'rgba(255,255,255,.08)' : 'rgba(255,255,255,.2)'; g.fillRect(0, y, w, i % 5 ? 1 : 2); }
+    g.fillStyle = 'rgba(255,255,255,.55)'; g.font = '600 13px system-ui, sans-serif';
+    for (let i = 0; i <= 43; i += 5) g.fillText(String(i * 10), i * s + 4, 16);
+    g.strokeStyle = 'rgba(255,106,43,.7)'; g.lineWidth = 2;
+    g.beginPath(); g.moveTo(0, h - 30); g.lineTo(w, h - 30); g.stroke();
+  });
+  matTex.wrapS = matTex.wrapT = THREE.ClampToEdgeWrapping;
+
+  // ---------- floor + mat ----------
+  const geos = [];
+  const G = g => (geos.push(g), g);
+  const floorMat = new THREE.MeshStandardMaterial({ color: '#d5dbe2', roughness: 1 });
+  const floor = new THREE.Mesh(G(new THREE.PlaneGeometry(30, 30)), floorMat);
+  floor.rotation.x = -Math.PI / 2; floor.position.y = -0.012; floor.receiveShadow = true;
+  scene.add(floor);
+  const mat = new THREE.Mesh(G(new RoundedBoxGeometry(4.3, 0.01, 2.6, 2, 0.004)), new THREE.MeshStandardMaterial({ map: matTex, roughness: 0.85 }));
+  mat.position.set(0.05, -0.005, 0.45); mat.receiveShadow = true;
+  scene.add(mat);
+
+  // ---------- parts ----------
+  const T = 0.025, W = 0.8, H = 1.8, D = 0.3, PL = 0.06;
+  const PI2 = Math.PI / 2;
+  const DEF = [
+    { code: 'A', size: [T, H, D], fin: [-W / 2 + T / 2, H / 2, 0], flo: [-0.05, T / 2, 1.38], rot: [0, 0, PI2], step: 1 },
+    { code: 'C', size: [W - 2 * T, T, D], fin: [0, PL + T / 2, 0], flo: [1.45, T / 2, 0.15], rot: [0, PI2, 0], step: 1 },
+    { code: 'E', size: [W - 2 * T, PL, T], fin: [0, PL / 2, D / 2 - T / 2 - 0.012], flo: [-0.5, T / 2, 0.52], rot: [PI2, 0, 0], step: 1 },
+    { code: 'D', size: [W - 2 * T, T, D - 0.01], fin: [0, 0.92, -0.005], flo: [1.1, T / 2, 1.06], rot: [0, PI2, 0], step: 2 },
+    { code: 'A', size: [T, H, D], fin: [W / 2 - T / 2, H / 2, 0], flo: [-0.05, T / 2, 0.98], rot: [0, 0, PI2], step: 3 },
+    { code: 'B', size: [W, T, D], fin: [0, H + T / 2, 0], flo: [1.1, T / 2, 0.15], rot: [0, PI2, 0], step: 4 },
+    { code: 'F', size: [W - 0.01, H + T - 0.01, 0.005], fin: [0, (H + T) / 2, -D / 2 - 0.003], flo: [-1.45, 0.003, 0.4], rot: [-PI2, 0, 0], step: 5, back: true },
+    { code: 'G', size: [W - 2 * T - 0.004, T, D - 0.03], fin: [0, 0.47, 0.012], flo: [1.45, T / 2, 1.06], rot: [0, PI2, 0], step: 6 },
+    { code: 'G', size: [W - 2 * T - 0.004, T, D - 0.03], fin: [0, 1.38, 0.012], flo: [1.8, T / 2, 0.15], rot: [0, PI2, 0], step: 6 }
+  ];
+  // four dowels for step 2: they fly into the left side at the height of the bottom panel
+  [-0.1, -0.035, 0.035, 0.1].forEach((z, i) => DEF.push({ code: 'H', dowel: true, fin: [-W / 2 + T + 0.008, PL + T / 2, z], flo: [0.38 + i * 0.07, 0.01, 0.5], rot: [PI2, 0, 0.3 * i], finRot: [0, 0, PI2], step: 1 }));
+
+  const oakMatBase = { map: oakTex, roughness: 0.55, clearcoat: 0.2, clearcoatRoughness: 0.5 };
+  const hardboard = { color: '#f2efe9', roughness: 0.8 };
+  const dowelGeo = G(new THREE.CylinderGeometry(0.009, 0.009, 0.05, 12));
+  const ACC = new THREE.Color(accent);
+  const hullMat = new THREE.ShaderMaterial({
+    uniforms: { uColor: { value: ACC }, uThick: { value: 0.009 }, uAlpha: { value: 1 } },
+    side: THREE.BackSide, transparent: true, depthWrite: false,
+    vertexShader: `uniform float uThick; void main() { gl_Position = projectionMatrix * modelViewMatrix * vec4(position + normal * uThick, 1.0); }`,
+    fragmentShader: `uniform vec3 uColor; uniform float uAlpha; void main() { gl_FragColor = vec4(uColor, uAlpha);
+      #include <colorspace_fragment>
+    }`
+  });
+  const ghostMat = new THREE.LineDashedMaterial({ color: accent, dashSize: 0.03, gapSize: 0.022, transparent: true, depthWrite: false });
+  const trailMats = [];
+  const materials = [hullMat, ghostMat];
+
+  const parts = DEF.map(d => {
+    const geo = d.dowel ? dowelGeo : G(new RoundedBoxGeometry(...d.size, 2, Math.min(0.004, Math.min(...d.size) / 2.5)));
+    if (!d.dowel) {
+      // stretch the veneer along the long axis of each panel
+      const long = d.size.indexOf(Math.max(...d.size));
+      const uv = geo.attributes.uv, n = geo.attributes.normal;
+      for (let i = 0; i < uv.count; i++) { const ax = Math.abs(n.getY(i)) > 0.5 ? 0.6 : 1; uv.setXY(i, uv.getX(i) * (long === 1 ? 0.6 : 1.8) * ax, uv.getY(i) * (long === 1 ? 2.2 : 0.6)); }
+    }
+    const m = new THREE.MeshPhysicalMaterial(d.dowel ? { color: '#e3c79a', roughness: 0.6 } : d.back ? hardboard : oakMatBase);
+    materials.push(m);
+    const mesh = new THREE.Mesh(geo, m); mesh.castShadow = true; mesh.receiveShadow = true;
+    const hull = new THREE.Mesh(geo, hullMat); hull.visible = false; mesh.add(hull);
+    scene.add(mesh);
+    const floQ = new THREE.Quaternion().setFromEuler(new THREE.Euler(...d.rot));
+    const finQ = new THREE.Quaternion().setFromEuler(new THREE.Euler(...(d.finRot || [0, 0, 0])));
+    const flo = new THREE.Vector3(...d.flo), fin = new THREE.Vector3(...d.fin);
+    if (d.dowel) flo.y = 0.009;
+    const ctrl = flo.clone().add(fin).multiplyScalar(0.5);
+    ctrl.y = Math.max(flo.y, fin.y) + 0.45 + flo.distanceTo(fin) * 0.2;
+    if (d.back) ctrl.z = -0.9;               // swing the back panel round behind the case
+    const curve = new THREE.QuadraticBezierCurve3(flo, ctrl, fin);
+    // landing ghost (dashed edges) + trajectory line
+    let ghost = null, trail = null;
+    if (!d.dowel) {
+      const eg = G(new THREE.EdgesGeometry(geo, 30));
+      ghost = new THREE.LineSegments(eg, ghostMat); ghost.position.copy(fin); ghost.quaternion.copy(finQ); ghost.computeLineDistances(); ghost.visible = false;
+      scene.add(ghost);
+      const tg = G(new THREE.BufferGeometry().setFromPoints(curve.getPoints(40)));
+      const tm = new THREE.LineDashedMaterial({ color: accent, dashSize: 0.05, gapSize: 0.04, transparent: true, opacity: 0, depthWrite: false });
+      trailMats.push(tm); materials.push(tm);
+      trail = new THREE.Line(tg, tm); trail.computeLineDistances(); trail.visible = false;
+      scene.add(trail);
+    }
+    return { ...d, mesh, hull, m, floQ, finQ, curve, ghost, trail, p: 0, goal: 0, delay: 0, wait: 0 };
+  });
+  // stagger within a step
+  STEPS.forEach((s, k) => parts.filter(p => p.step === k).forEach((p, i) => { p.order = i; }));
+
+  // ---------- tags (HTML, projected) ----------
+  const tagLayer = document.createElement('div'); tagLayer.className = 'tags'; tagLayer.setAttribute('aria-hidden', 'true');
+  container.appendChild(tagLayer);
+  parts.forEach(p => {
+    if (p.dowel && p.order > 0) return;
+    p.tag = document.createElement('span'); p.tag.className = 'tag' + (p.dowel ? ' small' : ''); p.tag.textContent = p.code;
+    tagLayer.appendChild(p.tag);
+  });
+
+  // ---------- state ----------
+  let step = 0, time = 0;
+  const ease = x => x < .5 ? 4 * x * x * x : 1 - Math.pow(-2 * x + 2, 3) / 2;
+  const tmpV = new THREE.Vector3();
+  const applyPart = p => {
+    const e = ease(THREE.MathUtils.clamp(p.p, 0, 1));
+    p.curve.getPoint(e, p.mesh.position);
+    p.mesh.quaternion.slerpQuaternions(p.floQ, p.finQ, e);
+    const active = p.step === step;
+    const pulse = active ? 0.22 + 0.14 * Math.sin(time * 4.5) : 0;
+    p.m.emissive.copy(ACC).multiplyScalar(pulse);
+    p.hull.visible = active && step > 0;
+    if (p.ghost) {
+      const show = active && step > 0 && p.p < 0.999;
+      p.ghost.visible = show;
+      p.trail.visible = show && p.p > 0.001;
+      p.trail.material.opacity = show ? Math.min(1, p.p * 6) * (1 - THREE.MathUtils.smoothstep(p.p, 0.75, 1)) : 0;
+    }
+  };
+  const go = k => {
+    k = THREE.MathUtils.clamp(k, 0, STEPS.length - 1);
+    const forward = k > step;
+    step = k;
+    parts.forEach(p => {
+      const goal = p.step <= k && p.step > 0 ? 1 : 0;
+      if (goal !== p.goal) { p.goal = goal; p.wait = forward ? p.order * 0.18 : 0; }
+    });
+    ghostMat.opacity = 1;
+    viewGoal = STEPS[k].view;
+    if (reduceMotion || !running) { parts.forEach(p => { p.p = p.goal; }); snapCamera(); parts.forEach(applyPart); render(); }
+    onStep(k);
+  };
+
+  // ---------- camera ----------
+  let viewGoal = STEPS[0].view;
+  const cam = { t: new THREE.Vector3(...viewGoal.t), az: viewGoal.az, el: viewGoal.el, dist: 5 };
+  let azDrag = 0, dragging = false, lastX = 0;
+  const fitDist = v => { const t = Math.tan(THREE.MathUtils.degToRad(camera.fov) / 2); return Math.max(v.h / 2 / t, v.w / 2 / (t * camera.aspect)); };
+  const snapCamera = () => { cam.t.set(...viewGoal.t); cam.az = viewGoal.az; cam.el = viewGoal.el; cam.dist = fitDist(viewGoal); };
+  const placeCamera = () => {
+    const az = cam.az + azDrag + (reduceMotion ? 0 : Math.sin(time * 0.3) * 0.05);
+    const ce = Math.cos(cam.el);
+    camera.position.set(cam.t.x + Math.sin(az) * ce * cam.dist, cam.t.y + Math.sin(cam.el) * cam.dist, cam.t.z + Math.cos(az) * ce * cam.dist);
+    camera.lookAt(cam.t);
+  };
+  const down = e => { dragging = true; lastX = e.clientX; canvas.setPointerCapture(e.pointerId); };
+  const move = e => {
+    if (!dragging) return;
+    azDrag = THREE.MathUtils.clamp(azDrag - (e.clientX - lastX) * 0.006, -1.2, 1.2); lastX = e.clientX;
+    if (!running) { placeCamera(); render(); }
+  };
+  const up = e => { dragging = false; if (canvas.hasPointerCapture(e.pointerId)) canvas.releasePointerCapture(e.pointerId); };
+  canvas.addEventListener('pointerdown', down);
+  canvas.addEventListener('pointermove', move);
+  canvas.addEventListener('pointerup', up);
+  canvas.addEventListener('pointercancel', up);
+
+  // ---------- render ----------
+  let cw = 1, ch = 1;
+  const placeTags = () => {
+    for (const p of parts) {
+      if (!p.tag) continue;
+      const show = step === 0 ? p.p < 0.01 : p.step === step;
+      p.mesh.getWorldPosition(tmpV);
+      if (p.dowel) tmpV.y += 0.03; else if (p.p < 0.5) tmpV.y += 0.02;
+      tmpV.project(camera);
+      p.tag.style.opacity = show && tmpV.z < 1 ? '1' : '0';
+      p.tag.style.transform = `translate(${((tmpV.x * 0.5 + 0.5) * cw).toFixed(1)}px, ${((-tmpV.y * 0.5 + 0.5) * ch).toFixed(1)}px)`;
+    }
+  };
+  const render = () => { placeCamera(); renderer.render(scene, camera); placeTags(); };
+  let running = false;
+
+  const resize = () => {
+    cw = Math.max(1, container.clientWidth); ch = Math.max(1, container.clientHeight);
+    renderer.setSize(cw, ch, false);
+    camera.aspect = cw / ch;
+    camera.updateProjectionMatrix();
+    if (!running || reduceMotion) cam.dist = fitDist(viewGoal);
+    render();
+  };
+  const ro = new ResizeObserver(resize);
+  ro.observe(container);
+
+  let last = performance.now(), visible = true;
+  const frame = now => {
+    const dt = Math.min((now - last) / 1000, 0.1); last = now;
+    time += dt;
+    for (const p of parts) {
+      if (p.p === p.goal) continue;
+      if (p.wait > 0) { p.wait -= dt; continue; }
+      const d = dt * 0.85 * speed;
+      p.p = p.goal > p.p ? Math.min(p.goal, p.p + d) : Math.max(p.goal, p.p - d * 1.6);
+    }
+    parts.forEach(applyPart);
+    ghostMat.opacity = 0.65 + 0.35 * Math.sin(time * 4.5);
+    const k = Math.min(1, dt * 2.2);
+    cam.t.lerp(tmpV.set(...viewGoal.t), k);
+    cam.az += (viewGoal.az - cam.az) * k; cam.el += (viewGoal.el - cam.el) * k;
+    cam.dist += (fitDist(viewGoal) - cam.dist) * k;
+    render();
+  };
+  const updateLoop = () => {
+    running = visible && !document.hidden && !reduceMotion;
+    if (running) last = performance.now();
+    renderer.setAnimationLoop(running ? frame : null);
+  };
+  const io = new IntersectionObserver(([entry]) => { visible = entry.isIntersecting; updateLoop(); });
+  io.observe(container);
+  document.addEventListener('visibilitychange', updateLoop);
+
+  snapCamera();
+  parts.forEach(applyPart);
+  resize();
+  updateLoop();
+
+  return {
+    go, get step() { return step; },
+    destroy() {
+      renderer.setAnimationLoop(null);
+      io.disconnect(); ro.disconnect();
+      document.removeEventListener('visibilitychange', updateLoop);
+      canvas.removeEventListener('pointerdown', down);
+      canvas.removeEventListener('pointermove', move);
+      canvas.removeEventListener('pointerup', up);
+      canvas.removeEventListener('pointercancel', up);
+      geos.forEach(g => g.dispose());
+      materials.forEach(m => m.dispose()); floorMat.dispose(); mat.material.dispose();
+      textures.forEach(t => t.dispose()); envTex.dispose();
+      renderer.dispose();
+      canvas.remove(); tagLayer.remove();
+    }
+  };
+}
+
+const $ = id => document.getElementById(id);
+const bar = $('bar');
+STEPS.forEach((s, i) => {
+  const b = document.createElement('button');
+  b.setAttribute('aria-label', `Step ${i + 1}: ${s.title}`);
+  b.addEventListener('click', () => fx.go(i));
+  bar.appendChild(b);
+});
+const show = k => {
+  const s = STEPS[k];
+  $('count').textContent = `Step ${k + 1} of ${STEPS.length}`;
+  $('chip').textContent = `Step ${k + 1} / ${STEPS.length}`;
+  $('title').textContent = s.title; $('text').textContent = s.text;
+  $('parts').innerHTML = '';
+  s.need.forEach(([c, q]) => {
+    const li = document.createElement('li');
+    li.innerHTML = `<span class="c${'HIJK'.includes(c) ? ' small' : ''}"></span><span class="n"></span><span class="q"></span>`;
+    li.querySelector('.c').textContent = c; li.querySelector('.n').textContent = NAMES[c]; li.querySelector('.q').textContent = '×' + q;
+    $('parts').appendChild(li);
+  });
+  $('tools').innerHTML = 'Tools: ';
+  s.tools.forEach(t => { const sp = document.createElement('span'); sp.textContent = t; $('tools').appendChild(sp); });
+  [...bar.children].forEach((b, i) => { b.className = i < k ? 'done' : i === k ? 'now' : ''; b.setAttribute('aria-current', i === k ? 'step' : 'false'); });
+  $('prev').disabled = k === 0;
+  $('next').textContent = k === STEPS.length - 1 ? 'Start over' : 'Next step';
+};
+const fx = mount(document.querySelector('[data-fx]'), { onStep: show });
+show(0);
+$('prev').addEventListener('click', () => fx.go(fx.step - 1));
+$('next').addEventListener('click', () => fx.go(fx.step === STEPS.length - 1 ? 0 : fx.step + 1));
+</script>
+</body>
+</html>

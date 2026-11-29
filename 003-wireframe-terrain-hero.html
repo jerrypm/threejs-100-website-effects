@@ -1,0 +1,345 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>003 · Wireframe Terrain</title>
+<!--
+@title Wireframe Terrain
+@category Hero Backgrounds
+@use AI / robotics startup hero, terrain flying toward the viewer below a left-aligned headline
+@prompt Create a low-poly wireframe landscape for an AI and robotics startup hero in Three.js. Displace one PlaneGeometry grid in a ShaderMaterial vertex shader with fractal simplex noise (flat valley, ridges on both sides) and scroll it toward the camera by snapping the mesh one cell at a time while offsetting the noise lookup. Draw it twice: dark flat-shaded facets (dFdx/dFdy normals, polygonOffset) that hide back lines, then an orange wireframe that fades into the horizon with a LiDAR-style scan pulse. A sky quad adds a warm horizon glow; the cursor steers the camera. HTML text and a telemetry card sit on top. Make it website-ready: mount it into a container element with a ResizeObserver, cap the pixel ratio, pause rendering when it is off-screen or the tab is hidden, show a still frame for prefers-reduced-motion, and return a destroy() function that cleans everything up. One HTML file, Three.js from a CDN import map, no external assets.
+@tech ShaderMaterial vertex displacement, fractal simplex noise, cell-snapped scrolling, dFdx facet shading, wireframe overlay
+@stat 11,476 vertices drawn twice + 1 sky quad, 3 draw calls
+@controls Move the cursor or drag to steer the camera · Flies forward on its own
+-->
+<style>
+  :root { --bg: #0c0a09; --ink: #f5f1ec; --muted: #a8a29e; --accent: #ff7a1a; --line: rgba(255,255,255,.12); }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; background: var(--bg); color: var(--ink); font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+  a { color: inherit; text-decoration: none; }
+
+  .hero { position: relative; min-height: 100vh; min-height: 100svh; display: grid; grid-template-rows: auto 1fr auto; overflow: hidden; isolation: isolate; }
+  .fx { position: absolute; inset: 0; z-index: -1; }
+  .fx canvas { display: block; width: 100%; height: 100%; }
+  .fx::after { content: ""; position: absolute; inset: 0; pointer-events: none;
+    background: linear-gradient(100deg, rgba(12,10,9,.82) 0%, rgba(12,10,9,.45) 38%, rgba(12,10,9,0) 62%); }
+
+  .nav { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 22px clamp(16px, 5vw, 64px); }
+  .logo { font-weight: 800; letter-spacing: .14em; font-size: 15px; display: flex; align-items: center; gap: 10px; text-transform: uppercase; }
+  .logo i { width: 20px; height: 20px; display: block; border: 2px solid var(--accent); border-radius: 4px; transform: rotate(45deg) scale(.8); box-shadow: inset 0 0 0 3px var(--bg), inset 0 0 0 8px var(--accent); }
+  .links { display: flex; gap: 28px; font-size: 14px; color: var(--muted); }
+  .links a:hover { color: var(--ink); }
+
+  .content { align-self: start; padding: clamp(24px, 7vh, 88px) clamp(16px, 5vw, 64px) 32px; max-width: 760px; }
+  .eyebrow { font: 600 12px/1 ui-monospace, Menlo, Consolas, monospace; letter-spacing: .12em; text-transform: uppercase; color: var(--accent); margin: 0 0 22px; display: flex; align-items: center; gap: 10px; }
+  .eyebrow::before { content: ""; width: 28px; height: 1px; background: var(--accent); }
+  h1 { font-size: clamp(2.5rem, 6vw, 4.6rem); line-height: 1.02; letter-spacing: -0.035em; margin: 0 0 22px; font-weight: 720; text-wrap: balance; }
+  .sub { font-size: clamp(1rem, 1.5vw, 1.15rem); line-height: 1.6; color: #cfc8c1; max-width: 52ch; margin: 0 0 32px; }
+  .cta { display: flex; flex-wrap: wrap; gap: 12px; }
+  .btn { display: inline-flex; align-items: center; gap: 10px; padding: 14px 22px; border-radius: 4px; font-weight: 650; font-size: 15px; }
+  .btn.primary { background: var(--accent); color: #1a0d03; }
+  .btn.ghost { border: 1px solid rgba(255,255,255,.22); background: rgba(12,10,9,.5); }
+  .btn:focus-visible { outline: 2px solid var(--ink); outline-offset: 3px; }
+
+  .foot { display: flex; justify-content: space-between; align-items: flex-end; gap: 24px; padding: 0 clamp(16px, 5vw, 64px) 32px; }
+  .stats { display: flex; gap: clamp(20px, 4vw, 48px); margin: 0; }
+  .stats div { border-left: 1px solid rgba(255,122,26,.5); padding-left: 14px; }
+  .stats dt { font-size: 12px; color: var(--muted); margin-bottom: 4px; }
+  .stats dd { margin: 0; font-size: 22px; font-weight: 700; letter-spacing: -0.02em; }
+  .telemetry { font: 12px/1.6 ui-monospace, Menlo, Consolas, monospace; color: #d6cfc8; background: rgba(12,10,9,.72); border: 1px solid var(--line); border-radius: 6px; padding: 14px 16px; min-width: 260px; backdrop-filter: blur(6px); }
+  .telemetry b { color: var(--ink); font-weight: 600; }
+  .telemetry .live { display: inline-flex; align-items: center; gap: 6px; color: #7ee787; margin-bottom: 6px; }
+  .telemetry .live::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: currentColor; box-shadow: 0 0 8px currentColor; }
+  .telemetry span { color: var(--accent); }
+
+  @media (max-width: 860px) { .links { display: none; } .telemetry { display: none; } }
+  @media (max-width: 520px) {
+    .stats { flex-wrap: wrap; gap: 14px 22px; }
+    .stats dd { font-size: 18px; }
+    .btn { flex: 1 1 auto; justify-content: center; }
+    .fx::after { background: linear-gradient(to bottom, rgba(12,10,9,.75) 0%, rgba(12,10,9,.4) 60%, rgba(12,10,9,.1) 100%); }
+  }
+</style>
+</head>
+<body>
+<section class="hero">
+  <div class="fx" data-fx aria-hidden="true"></div>
+
+  <nav class="nav" aria-label="Main">
+    <a class="logo" href="#"><i></i>Halden</a>
+    <div class="links"><a href="#">Platform</a><a href="#">Field units</a><a href="#">Research</a><a href="#">Careers</a></div>
+    <a class="btn ghost" href="#">Contact sales</a>
+  </nav>
+
+  <div class="content">
+    <p class="eyebrow">Series B · Deployed in 14 countries</p>
+    <h1>Autonomy for the places maps forget.</h1>
+    <p class="sub">Halden's legged scouts survey mines, forests and disaster zones on their own, streaming centimeter-accurate terrain to your team while the work is still happening.</p>
+    <div class="cta">
+      <a class="btn primary" href="#">Book a field demo →</a>
+      <a class="btn ghost" href="#">Read the safety report</a>
+    </div>
+  </div>
+
+  <div class="foot">
+    <dl class="stats">
+      <div><dt>Surveyed this year</dt><dd>3.2M km²</dd></div>
+      <div><dt>Mapping accuracy</dt><dd>±2 cm</dd></div>
+      <div><dt>Hours without a pilot</dt><dd>410k</dd></div>
+    </dl>
+    <div class="telemetry">
+      <div class="live">LIVE · Unit HX-07</div>
+      <div><b>North pit, sector 4</b></div>
+      <div>Scan rate <span>1.2M pts/s</span> · Battery <span>71%</span></div>
+      <div>Covered today <span>38.4 km²</span></div>
+    </div>
+  </div>
+</section>
+
+<script type="importmap">
+{
+  "imports": {
+    "three": "https://cdn.jsdelivr.net/npm/three@0.186.1/build/three.module.js",
+    "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.186.1/examples/jsm/"
+  }
+}
+</script>
+
+<script type="module">
+import * as THREE from 'three';
+
+/**
+ * Scrolling wireframe terrain background.
+ * Usage: const fx = mount(element, { lineColor, glowColor, speed }); later fx.destroy();
+ */
+function mount(container, { lineColor = '#ff7a1a', glowColor = '#ff9a4d', speed = 1 } = {}) {
+  const reduceMotion = matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+  const renderer = new THREE.WebGLRenderer({ antialias: true });
+  renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+  renderer.setClearColor(0x0c0a09, 1);
+  container.appendChild(renderer.domElement);
+
+  const scene = new THREE.Scene();
+  const camera = new THREE.PerspectiveCamera(60, 1, 0.1, 200);
+
+  const CELL = 1.2, SX = 150, SZ = 75;
+  const geometry = new THREE.PlaneGeometry(SX * CELL, SZ * CELL, SX, SZ);
+  geometry.rotateX(-Math.PI / 2);                 // ground in XZ
+  geometry.translate(0, 0, -SZ * CELL / 2 + 6);   // spans z = +6 … -84, x = ±90
+
+  const uniforms = {
+    uOffset: { value: 37 },
+    uCell: { value: CELL },
+    uTime: { value: 2.2 },
+    uLine: { value: new THREE.Color(lineColor) },
+    uGlow: { value: new THREE.Color(glowColor) },
+    uBase: { value: new THREE.Color('#0c0a09') },
+    uFar: { value: 85 },
+    uRes: { value: new THREE.Vector2(1, 1) },
+    uHorizon: { value: 0.5 }
+  };
+
+  const noise = /* glsl */`
+    vec3 permute(vec3 x) { return mod(((x * 34.0) + 1.0) * x, 289.0); }
+    float snoise(vec2 v) {
+      const vec4 C = vec4(0.211324865405187, 0.366025403784439, -0.577350269189626, 0.024390243902439);
+      vec2 i = floor(v + dot(v, C.yy));
+      vec2 x0 = v - i + dot(i, C.xx);
+      vec2 i1 = (x0.x > x0.y) ? vec2(1.0, 0.0) : vec2(0.0, 1.0);
+      vec4 x12 = x0.xyxy + C.xxzz;
+      x12.xy -= i1;
+      i = mod(i, 289.0);
+      vec3 p = permute(permute(i.y + vec3(0.0, i1.y, 1.0)) + i.x + vec3(0.0, i1.x, 1.0));
+      vec3 m = max(0.5 - vec3(dot(x0, x0), dot(x12.xy, x12.xy), dot(x12.zw, x12.zw)), 0.0);
+      m = m * m; m = m * m;
+      vec3 x = 2.0 * fract(p * C.www) - 1.0;
+      vec3 h = abs(x) - 0.5;
+      vec3 ox = floor(x + 0.5);
+      vec3 a0 = x - ox;
+      m *= 1.79284291400159 - 0.85373472095314 * (a0 * a0 + h * h);
+      vec3 g;
+      g.x = a0.x * x0.x + h.x * x0.y;
+      g.yz = a0.yz * x12.xz + h.yz * x12.yw;
+      return 130.0 * dot(m, g);
+    }
+    float hash(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
+  `;
+
+  const vertexShader = /* glsl */`
+    uniform float uOffset, uCell;
+    varying vec3 vWorld;
+    varying float vH;
+    ${noise}
+    float terrain(vec2 p) {
+      float n = snoise(p * 0.045) * 0.6 + snoise(p * 0.11 + 7.0) * 0.28 + snoise(p * 0.26 - 3.0) * 0.12;
+      n = n * 0.5 + 0.5;
+      float side = smoothstep(1.6, 13.0, abs(p.x));
+      return n * n * (0.35 + 7.5 * side) + side * 0.6;
+    }
+    void main() {
+      float k = floor(uOffset / uCell);
+      float f = uOffset - k * uCell;
+      vec3 pos = position;
+      vec2 s = vec2(pos.x, pos.z - k * uCell);          // grid-aligned lookup, constant per vertex between jumps
+      pos.x += (hash(s) - 0.5) * 0.45 * uCell;           // low-poly jitter
+      pos.z += (hash(s + 19.1) - 0.5) * 0.45 * uCell;
+      pos.y = terrain(vec2(pos.x, pos.z - k * uCell));
+      pos.z += f;
+      vH = pos.y;
+      vec4 world = modelMatrix * vec4(pos, 1.0);
+      vWorld = world.xyz;
+      gl_Position = projectionMatrix * viewMatrix * world;
+    }
+  `;
+
+  // Solid pass: dark facets that hide the wires behind hills
+  const solidMat = new THREE.ShaderMaterial({
+    uniforms, vertexShader,
+    polygonOffset: true, polygonOffsetFactor: 1, polygonOffsetUnits: 1,
+    fragmentShader: /* glsl */`
+      uniform vec3 uGlow, uBase;
+      uniform float uFar;
+      varying vec3 vWorld;
+      varying float vH;
+      void main() {
+        vec3 n = normalize(cross(dFdx(vWorld), dFdy(vWorld)));
+        float lit = max(dot(n, normalize(vec3(0.25, 0.55, -1.0))), 0.0);
+        vec3 col = uBase + uGlow * (0.02 + lit * 0.07) + vec3(0.012) * vH;
+        float d = length(vWorld - cameraPosition);
+        col = mix(col, uGlow * 0.35 + uBase, smoothstep(uFar * 0.45, uFar, d));
+        gl_FragColor = vec4(col, 1.0);
+        #include <colorspace_fragment>
+      }`
+  });
+
+  // Wire pass
+  const wireMat = new THREE.ShaderMaterial({
+    uniforms, vertexShader, wireframe: true, transparent: true, depthWrite: false,
+    fragmentShader: /* glsl */`
+      uniform vec3 uLine, uGlow;
+      uniform float uFar, uTime;
+      varying vec3 vWorld;
+      varying float vH;
+      void main() {
+        float d = length(vWorld - cameraPosition);
+        float scanPos = mod(uTime * 14.0, 110.0) - 6.0;
+        float scan = smoothstep(4.0, 0.0, abs(d - scanPos)) * smoothstep(uFar, uFar * 0.4, d);
+        vec3 col = mix(uLine, uGlow * 1.2, smoothstep(10.0, uFar, d));
+        col = mix(col, vec3(1.0, 0.93, 0.8), scan * 0.7);
+        float a = (0.38 + 0.4 * smoothstep(0.5, 6.0, vH)) * smoothstep(uFar, uFar * 0.55, d) * smoothstep(0.5, 4.0, d);
+        a = min(1.0, a + scan * 0.6);
+        gl_FragColor = vec4(col, a);
+        #include <colorspace_fragment>
+      }`
+  });
+
+  const solid = new THREE.Mesh(geometry, solidMat);
+  const wire = new THREE.Mesh(geometry, wireMat);
+  solid.frustumCulled = wire.frustumCulled = false;
+  wire.renderOrder = 1;
+
+  // Sky with horizon glow, drawn first in clip space
+  const skyGeo = new THREE.PlaneGeometry(2, 2);
+  const skyMat = new THREE.ShaderMaterial({
+    uniforms, depthTest: false, depthWrite: false,
+    vertexShader: `void main() { gl_Position = vec4(position.xy, 0.0, 1.0); }`,
+    fragmentShader: /* glsl */`
+      uniform vec2 uRes;
+      uniform float uHorizon;
+      uniform vec3 uGlow, uBase;
+      void main() {
+        vec2 uv = gl_FragCoord.xy / uRes;
+        float above = uv.y - uHorizon;
+        vec3 col = uBase + vec3(0.01, 0.008, 0.012) * smoothstep(0.0, 0.6, above);
+        float band = exp(-max(above, 0.0) * 9.0) * step(-0.02, above);
+        vec2 q = vec2((uv.x - 0.62) * uRes.x / uRes.y, above * 2.2);
+        float bloom = exp(-dot(q, q) * 5.0);
+        col += uGlow * (band * 0.28 + bloom * 0.55);
+        gl_FragColor = vec4(col, 1.0);
+        #include <colorspace_fragment>
+      }`
+  });
+  const sky = new THREE.Mesh(skyGeo, skyMat);
+  sky.frustumCulled = false;
+  sky.renderOrder = -1;
+
+  scene.add(sky, solid, wire);
+
+  // Pointer steering, relative to the container
+  const target = new THREE.Vector2(0, 0), look = new THREE.Vector2(0, 0);
+  const onPointer = e => {
+    const r = container.getBoundingClientRect();
+    target.set(((e.clientX - r.left) / r.width) * 2 - 1, ((e.clientY - r.top) / r.height) * 2 - 1);
+    target.clampScalar(-1, 1);
+  };
+  window.addEventListener('pointermove', onPointer, { passive: true });
+  window.addEventListener('pointerdown', onPointer, { passive: true });
+
+  const horizonPt = new THREE.Vector3();
+  const placeCamera = () => {
+    const portrait = camera.aspect < 0.8;
+    camera.position.set(look.x * 1.8, (portrait ? 3.0 : 2.6) - look.y * 0.5, 6);
+    camera.lookAt(look.x * 0.6, portrait ? 0.4 : 1.3, -20);
+    camera.updateMatrixWorld();
+    horizonPt.set(camera.position.x, 0.6, -80).project(camera);
+    uniforms.uHorizon.value = horizonPt.y * 0.5 + 0.5;
+  };
+
+  const render = () => renderer.render(scene, camera);
+
+  const resize = () => {
+    const w = Math.max(1, container.clientWidth), h = Math.max(1, container.clientHeight);
+    renderer.setSize(w, h, false);
+    renderer.getDrawingBufferSize(uniforms.uRes.value);
+    camera.aspect = w / h;
+    camera.fov = camera.aspect < 0.8 ? 75 : 60;
+    camera.updateProjectionMatrix();
+    placeCamera();
+    render();
+  };
+  const ro = new ResizeObserver(resize);
+  ro.observe(container);
+
+  let last = performance.now(), visible = true;
+  const frame = now => {
+    const dt = Math.min((now - last) / 1000, 0.1); last = now;
+    uniforms.uOffset.value += dt * 4.5 * speed;
+    uniforms.uTime.value += dt;
+    look.lerp(target, Math.min(1, dt * 1.8));
+    placeCamera();
+    render();
+  };
+  const updateLoop = () => {
+    const run = visible && !document.hidden && !reduceMotion;
+    if (run) last = performance.now();
+    renderer.setAnimationLoop(run ? frame : null);
+  };
+  const io = new IntersectionObserver(([entry]) => { visible = entry.isIntersecting; updateLoop(); });
+  io.observe(container);
+  document.addEventListener('visibilitychange', updateLoop);
+
+  resize();
+  updateLoop();
+
+  return {
+    destroy() {
+      renderer.setAnimationLoop(null);
+      io.disconnect();
+      ro.disconnect();
+      document.removeEventListener('visibilitychange', updateLoop);
+      window.removeEventListener('pointermove', onPointer);
+      window.removeEventListener('pointerdown', onPointer);
+      geometry.dispose(); skyGeo.dispose();
+      solidMat.dispose(); wireMat.dispose(); skyMat.dispose();
+      renderer.dispose();
+      renderer.domElement.remove();
+    }
+  };
+}
+
+mount(document.querySelector('[data-fx]'));
+</script>
+</body>
+</html>

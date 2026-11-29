@@ -1,0 +1,335 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>089 · Progress Ring</title>
+<!--
+@title Progress Ring
+@category UI & Micro-interactions
+@use Reading-progress indicator and back-to-top button on a long engineering blog article
+@prompt Make a 3D reading-progress ring for a long engineering blog article with Three.js. A fixed back-to-top button holds a 76 px canvas with a glossy TorusGeometry whose ShaderMaterial computes each vertex's angle around the ring and paints the part below the reading progress with a saffron-to-coral gradient and the rest as a pale track, with diffuse, specular and fresnel lighting and a small bead on the leading edge. The value eases toward the scroll position on a spring, scroll speed wobbles the ring, and finishing triggers a glow pulse and a check mark. The percentage and aria-label are real HTML, and clicking scrolls back to the top. Make it website-ready: mount it into a container element with a ResizeObserver, cap the pixel ratio, pause rendering when it is off-screen or the tab is hidden, show a still frame for prefers-reduced-motion, and return a destroy() function that cleans everything up. One HTML file, Three.js from a CDN import map, no external assets.
+@tech TorusGeometry with angle-based ShaderMaterial fill, fresnel lighting, spring-eased progress, scroll-velocity wobble
+@stat 1 torus (3,225 vertices) + 1 bead, 2 draw calls, 76 px canvas
+@controls Scroll the article to fill the ring · Click it to jump back to the top and replay
+-->
+<style>
+  :root { --bg: #fbfaf6; --ink: #1c1e24; --muted: #646872; --line: #e7e3da; --accent: #e8752e; --blue: #23407a; }
+  * { box-sizing: border-box; }
+  html { scroll-behavior: smooth; }
+  @media (prefers-reduced-motion: reduce) { html { scroll-behavior: auto; } }
+  html, body { margin: 0; background: var(--bg); color: var(--ink); font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+  a { color: inherit; }
+  :focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+
+  .top { position: sticky; top: 0; z-index: 5; display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 14px clamp(16px, 5vw, 64px); background: rgba(251,250,246,.9); backdrop-filter: blur(8px); border-bottom: 1px solid var(--line); }
+  .brand { font-weight: 760; letter-spacing: -0.02em; text-decoration: none; display: flex; align-items: center; gap: 10px; font-size: 16px; }
+  .brand i { width: 20px; height: 20px; border-radius: 5px; background: var(--blue); display: block; box-shadow: inset -6px -6px 0 var(--accent); }
+  .top nav { display: flex; gap: 22px; font-size: 14px; color: var(--muted); }
+  .top nav a { text-decoration: none; }
+  .subscribe { font-size: 14px; font-weight: 600; text-decoration: none; padding: 8px 14px; border-radius: 999px; background: var(--ink); color: var(--bg); }
+
+  article { max-width: 700px; margin: 0 auto; padding: 56px 16px 80px; }
+  .kicker { font-size: 13px; font-weight: 650; letter-spacing: .08em; text-transform: uppercase; color: var(--accent); margin: 0 0 16px; }
+  h1 { font-family: ui-serif, Georgia, serif; font-size: clamp(2.1rem, 5vw, 3.4rem); line-height: 1.08; letter-spacing: -0.02em; margin: 0 0 18px; font-weight: 700; text-wrap: balance; }
+  .dek { font-size: clamp(1.1rem, 2vw, 1.3rem); line-height: 1.5; color: var(--muted); margin: 0 0 28px; }
+  .byline { display: flex; align-items: center; gap: 12px; padding: 18px 0; border-top: 1px solid var(--line); border-bottom: 1px solid var(--line); margin-bottom: 36px; font-size: 14px; color: var(--muted); }
+  .byline .av { width: 40px; height: 40px; border-radius: 50%; background: linear-gradient(135deg, var(--blue), #4f79c9); color: #fff; display: grid; place-items: center; font-weight: 700; font-size: 14px; flex: none; }
+  .byline b { color: var(--ink); display: block; font-size: 15px; }
+  .prose { font-family: ui-serif, Georgia, serif; font-size: 19px; line-height: 1.72; }
+  .prose p { margin: 0 0 1.25em; }
+  .prose h2 { font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; font-size: 24px; letter-spacing: -0.015em; line-height: 1.25; margin: 2em 0 .6em; }
+  .prose blockquote { margin: 1.8em 0; padding: 4px 0 4px 22px; border-left: 3px solid var(--accent); font-size: 22px; line-height: 1.5; color: var(--blue); font-style: italic; }
+  .prose ul { padding-left: 1.2em; margin: 0 0 1.25em; }
+  .prose li { margin-bottom: .45em; }
+  .prose code { font-family: ui-monospace, Menlo, Consolas, monospace; font-size: .82em; background: #f1eee6; padding: 2px 6px; border-radius: 5px; }
+  .table-wrap { overflow-x: auto; margin: 1.6em 0; }
+  table { width: 100%; border-collapse: collapse; font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; font-size: 15px; }
+  th, td { text-align: left; padding: 10px 12px; border-bottom: 1px solid var(--line); }
+  th { font-size: 12px; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); }
+  td:last-child, th:last-child { text-align: right; font-variant-numeric: tabular-nums; }
+  .end { font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; margin-top: 48px; padding: 22px; border: 1px solid var(--line); border-radius: 16px; background: #fff; display: grid; gap: 6px; }
+  .end span { font-size: 12px; text-transform: uppercase; letter-spacing: .08em; color: var(--muted); }
+  .end a { font-size: 18px; font-weight: 650; text-decoration: none; }
+  footer { text-align: center; font-size: 13px; color: var(--muted); padding: 30px 16px 48px; border-top: 1px solid var(--line); }
+
+  .progress { position: fixed; right: clamp(14px, 3vw, 32px); bottom: clamp(14px, 3vw, 32px); z-index: 10; width: 76px; height: 76px; padding: 0; border: 0; border-radius: 50%; background: rgba(255,255,255,.92); box-shadow: 0 12px 30px -12px rgba(35,64,122,.45), 0 0 0 1px var(--line); cursor: pointer; display: grid; place-items: center; }
+  .ring-fx { position: absolute; inset: 0; pointer-events: none; }
+  .ring-fx canvas { display: block; width: 100%; height: 100%; }
+  .pct { position: relative; font-size: 15px; font-weight: 750; letter-spacing: -0.02em; font-variant-numeric: tabular-nums; color: var(--ink); }
+  .pct small { font-size: 10px; font-weight: 650; }
+  .done-check { position: relative; display: none; width: 22px; height: 22px; color: var(--accent); }
+  .progress.done .pct { display: none; }
+  .progress.done .done-check { display: block; }
+
+  @media (max-width: 640px) {
+    .top nav { display: none; }
+    article { padding-top: 32px; }
+    .prose { font-size: 18px; }
+    .progress { width: 64px; height: 64px; }
+    .pct { font-size: 13px; }
+  }
+</style>
+</head>
+<body>
+<header class="top">
+  <a class="brand" href="#"><i></i>Quarry Engineering</a>
+  <nav aria-label="Blog"><a href="#">Articles</a><a href="#">Talks</a><a href="#">Open source</a><a href="#">Careers</a></nav>
+  <a class="subscribe" href="#">Subscribe</a>
+</header>
+
+<main>
+  <article id="article">
+    <p class="kicker">Process · Team practices</p>
+    <h1>We stopped estimating in story points. Here is what we track instead.</h1>
+    <p class="dek">Eighteen months, four squads and one very awkward retro later: how a 60-person engineering team replaced planning poker with three numbers nobody argues about.</p>
+    <div class="byline">
+      <span class="av" aria-hidden="true">PN</span>
+      <div><b>Priya Nandakumar</b>Engineering manager, Payments · 12 March 2026 · 9 min read</div>
+    </div>
+
+    <div class="prose">
+      <p>The meeting that ended story points at Quarry lasted four minutes. Our payments squad had just spent an hour estimating a single ticket, settling on an eight after someone argued it was "really a thirteen if you count the migration". The ticket shipped the next morning. It had taken about ninety minutes of actual work.</p>
+      <p>Nobody was surprised. We had known for a while that our estimates were noise. What was new was that someone finally said it out loud in the retro, and nobody defended the process. So we stopped, and gave ourselves one quarter to find something better.</p>
+
+      <h2>What story points were supposed to do</h2>
+      <p>It is worth being fair to the old system first. Points were meant to answer two questions: how much can this team take on in a sprint, and roughly when will this larger thing be done? Both are reasonable questions. Product managers need to plan launches, sales needs dates to give customers, and engineers deserve a way to push back on overcommitment.</p>
+      <p>The trouble was that points answered neither question well. Our velocity swung between 21 and 64 across consecutive sprints with the same people working on the same codebase. When we compared estimates to cycle time across 1,400 tickets, the correlation was 0.18. A coin flip with extra steps.</p>
+
+      <blockquote>We were spending around six engineer-hours per sprint producing a number that predicted almost nothing.</blockquote>
+
+      <h2>The three numbers we track now</h2>
+      <p>After a lot of reading and two failed experiments, we settled on a much smaller set of measurements. None of them require a meeting to produce, and all of them come straight from our issue tracker and deploy pipeline.</p>
+      <ul>
+        <li><strong>Throughput:</strong> the number of tickets finished per week, regardless of size. We split anything that looks bigger than three days of work.</li>
+        <li><strong>Cycle time:</strong> the time from "in progress" to "deployed", reported as the 50th and 85th percentile rather than an average.</li>
+        <li><strong>Work in progress:</strong> how many tickets each squad has open at once, with a soft limit of one and a half per engineer.</li>
+      </ul>
+      <p>The rule that makes this work is the splitting rule. Once tickets are roughly the same size, counting them becomes a surprisingly good proxy for effort. We do not pretend every ticket is identical. We just stop pretending that a planning meeting can tell the difference between a three and a five.</p>
+
+      <h2>How we forecast without estimates</h2>
+      <p>The question we get most often is how we give dates. The answer is a small script, <code>forecast.py</code>, that runs a Monte Carlo simulation over the last twelve weeks of throughput. Give it the number of remaining tickets in an epic, and it returns the week by which we have an 85% chance of finishing.</p>
+      <p>Here is how the forecasts compared with reality for the first six epics we tracked this way:</p>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>Epic</th><th>Tickets</th><th>Forecast (85%)</th><th>Actual</th></tr></thead>
+          <tbody>
+            <tr><td>Refund API v2</td><td>34</td><td>5 weeks</td><td>4.5 weeks</td></tr>
+            <tr><td>Card vault migration</td><td>61</td><td>9 weeks</td><td>9 weeks</td></tr>
+            <tr><td>Dispute dashboard</td><td>22</td><td>3 weeks</td><td>3.5 weeks</td></tr>
+            <tr><td>Payout scheduling</td><td>47</td><td>7 weeks</td><td>6 weeks</td></tr>
+            <tr><td>3-D Secure retry</td><td>15</td><td>2 weeks</td><td>2 weeks</td></tr>
+            <tr><td>Ledger exports</td><td>29</td><td>4 weeks</td><td>5 weeks</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <p>Four out of six landed on or before the forecast, and the two that slipped did so by half a week and a week. That is not perfect, but it is far better than anything our sprint velocity ever produced, and it took zero meetings.</p>
+
+      <h2>What we lost, honestly</h2>
+      <p>Planning poker had one real benefit that we underestimated: it forced the team to talk about a ticket before starting it. Twice in the first month, someone picked up a ticket that turned out to hide a week of work, because nobody had looked closely enough to spot it.</p>
+      <p>We fixed that with a fifteen-minute "shape check" twice a week. The question is not "how big is this?" but "can anyone see a reason this would take more than three days?" If the answer is yes, we split it on the spot. It catches most of the same surprises in a fraction of the time.</p>
+      <p>We also lost a vocabulary. "That's a thirteen" was a quick way to say "this scares me". Teams now say exactly that instead, which turns out to be more useful anyway.</p>
+
+      <h2>Should you do this?</h2>
+      <p>Probably not all at once. The switch worked for us because our tickets were already small and our deploy pipeline already recorded cycle time. If your tickets routinely take two weeks, start by splitting them and keep your points for a while. You will know it is time to drop them when the splitting becomes habit and the estimates stop telling you anything new.</p>
+      <p>And if you try it, keep the forecasts honest. Publish the 85% date, not the 50% one, and write down what actually happened. The first time a forecast is right, people stop asking for estimates on their own.</p>
+
+      <div class="end">
+        <span>Next in Team practices</span>
+        <a href="#">Our on-call rotation pays engineers to sleep →</a>
+      </div>
+    </div>
+  </article>
+</main>
+<footer>Quarry Engineering · Notes from the people building Quarry Payments</footer>
+
+<button class="progress" id="progressBtn" type="button" aria-label="Back to top. 0% read">
+  <span class="ring-fx" data-fx aria-hidden="true"></span>
+  <span class="pct" aria-hidden="true"><span id="pctNum">0</span><small>%</small></span>
+  <svg class="done-check" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>
+</button>
+
+<script type="importmap">
+{
+  "imports": {
+    "three": "https://cdn.jsdelivr.net/npm/three@0.186.1/build/three.module.js",
+    "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.186.1/examples/jsm/"
+  }
+}
+</script>
+
+<script type="module">
+import * as THREE from 'three';
+
+/**
+ * Small 3D progress ring.
+ * Usage: const fx = mount(el, { colors, track }); fx.setProgress(0..1); fx.destroy();
+ */
+function mount(container, { colors = ['#f2b33d', '#e8552e'], track = '#e4e0d6', onComplete = null } = {}) {
+  const reduceMotion = matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+  const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
+  renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+  renderer.setClearColor(0x000000, 0);
+  container.appendChild(renderer.domElement);
+
+  const scene = new THREE.Scene();
+  const camera = new THREE.PerspectiveCamera(30, 1, 0.1, 20);
+  camera.position.set(0, 0, 5.4);
+
+  const uniforms = {
+    uProgress: { value: 0 }, uGlow: { value: 0 }, uTime: { value: 0 },
+    uA: { value: new THREE.Color(colors[0]) }, uB: { value: new THREE.Color(colors[1]) }, uTrack: { value: new THREE.Color(track) }
+  };
+  const ringMat = new THREE.ShaderMaterial({
+    uniforms,
+    vertexShader: /* glsl */`
+      varying float vA;
+      varying vec3 vN, vV;
+      void main() {
+        float a = atan(position.x, position.y) / 6.2831853;   // 0 at 12 o'clock, clockwise
+        vA = a < 0.0 ? a + 1.0 : a;
+        vec4 mv = modelViewMatrix * vec4(position, 1.0);
+        vN = normalize(normalMatrix * normal);
+        vV = -mv.xyz;
+        gl_Position = projectionMatrix * mv;
+      }
+    `,
+    fragmentShader: /* glsl */`
+      uniform float uProgress, uGlow, uTime;
+      uniform vec3 uA, uB, uTrack;
+      varying float vA;
+      varying vec3 vN, vV;
+      void main() {
+        vec3 n = normalize(vN), v = normalize(vV);
+        vec3 L = normalize(vec3(-0.5, 0.8, 0.9));
+        float edge = fwidth(vA) * 1.5;
+        float filled = smoothstep(uProgress + edge, uProgress - edge, vA) * step(0.0005, uProgress);
+        vec3 fillCol = mix(uA, uB, clamp(vA / max(uProgress, 0.05), 0.0, 1.0));
+        fillCol *= 1.0 + 0.08 * sin(vA * 40.0 - uTime * 3.0) * filled;     // faint travelling shimmer
+        vec3 base = mix(uTrack, fillCol, filled);
+        float diff = 0.55 + 0.5 * max(dot(n, L), 0.0);
+        float spec = pow(max(dot(n, normalize(L + v)), 0.0), 50.0) * (0.25 + 0.5 * filled);
+        float fres = pow(1.0 - max(dot(n, v), 0.0), 2.5);
+        vec3 col = base * diff + spec + fres * mix(vec3(0.15), uB * 0.6, filled);
+        col += uB * uGlow * (0.35 + 0.65 * filled);
+        gl_FragColor = vec4(col, 1.0);
+        #include <colorspace_fragment>
+      }
+    `
+  });
+  const ringGeo = new THREE.TorusGeometry(1, 0.17, 24, 128);
+  const ring = new THREE.Mesh(ringGeo, ringMat);
+  const beadGeo = new THREE.SphereGeometry(0.19, 24, 16);
+  const beadMat = new THREE.ShaderMaterial({
+    vertexShader: `varying vec3 vN; void main() { vN = normalize(normalMatrix * normal); gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }`,
+    fragmentShader: `varying vec3 vN; void main() {
+      vec3 n = normalize(vN), L = normalize(vec3(-0.5, 0.8, 0.9));
+      vec3 col = vec3(1.0, 0.97, 0.92) * (0.62 + 0.4 * max(dot(n, L), 0.0)) + pow(max(dot(n, normalize(L + vec3(0, 0, 1))), 0.0), 40.0) * 0.5;
+      gl_FragColor = vec4(col, 1.0);
+      #include <colorspace_fragment>
+    }`
+  });
+  const bead = new THREE.Mesh(beadGeo, beadMat);
+  const rig = new THREE.Group();
+  rig.add(ring, bead);
+  scene.add(rig);
+
+  let target = 0, shown = 0, shownV = 0, wob = 0, wobV = 0, glow = 0, wasDone = false, time = 0;
+  const apply = () => {
+    uniforms.uProgress.value = THREE.MathUtils.clamp(shown, 0, 1);
+    uniforms.uGlow.value = glow;
+    uniforms.uTime.value = time;
+    const a = uniforms.uProgress.value * Math.PI * 2;
+    bead.position.set(Math.sin(a), Math.cos(a), 0);
+    bead.visible = uniforms.uProgress.value > 0.004 && uniforms.uProgress.value < 0.996;
+    rig.rotation.set(0.32 + wob * 0.6, Math.sin(time * 0.8) * 0.12 + wob * 0.4, 0);
+    const pulse = 1 + glow * 0.1;
+    rig.scale.setScalar(pulse);
+  };
+  const render = () => { apply(); renderer.render(scene, camera); };
+
+  const resize = () => {
+    const w = Math.max(1, container.clientWidth), h = Math.max(1, container.clientHeight);
+    renderer.setSize(w, h, false);
+    camera.aspect = w / h;
+    camera.updateProjectionMatrix();
+    render();
+  };
+  const ro = new ResizeObserver(resize);
+  ro.observe(container);
+
+  let last = performance.now(), visible = true;
+  const frame = now => {
+    const dt = Math.min(Math.max((now - last) / 1000, 0), 0.1); last = now;
+    time += dt;
+    shownV += ((target - shown) * 90 - shownV * 16) * dt; shown += shownV * dt;
+    wobV += (-wob * 70 - wobV * 6) * dt; wob += wobV * dt;
+    glow = Math.max(0, glow - dt * 1.4);
+    render();
+  };
+  const updateLoop = () => {
+    const run = visible && !document.hidden && !reduceMotion;
+    if (run) last = performance.now();
+    renderer.setAnimationLoop(run ? frame : null);
+  };
+  const io = new IntersectionObserver(([entry]) => { visible = entry.isIntersecting; updateLoop(); });
+  io.observe(container);
+  document.addEventListener('visibilitychange', updateLoop);
+
+  resize();
+  updateLoop();
+
+  return {
+    setProgress(p) {
+      p = THREE.MathUtils.clamp(p, 0, 1);
+      const delta = p - target;
+      target = p;
+      wobV += THREE.MathUtils.clamp(delta * 40, -3, 3);       // scroll speed rocks the ring
+      const done = p >= 0.995;
+      if (done && !wasDone) { glow = 1; onComplete && onComplete(); }
+      wasDone = done;
+      if (reduceMotion) { shown = p; wob = 0; glow = 0; render(); }
+    },
+    destroy() {
+      renderer.setAnimationLoop(null);
+      io.disconnect();
+      ro.disconnect();
+      document.removeEventListener('visibilitychange', updateLoop);
+      ringGeo.dispose(); ringMat.dispose();
+      beadGeo.dispose(); beadMat.dispose();
+      renderer.dispose();
+      renderer.domElement.remove();
+    }
+  };
+}
+
+// Wiring: progress through the article body
+const article = document.getElementById('article');
+const btn = document.getElementById('progressBtn');
+const pctNum = document.getElementById('pctNum');
+const fx = mount(document.querySelector('[data-fx]'));
+let lastPct = -1;
+function update() {
+  const start = article.offsetTop;
+  const end = article.offsetTop + article.offsetHeight - innerHeight;
+  const p = Math.min(1, Math.max(0, (scrollY - start + 80) / Math.max(1, end - start)));
+  fx.setProgress(p);
+  const pct = Math.round(p * 100);
+  if (pct !== lastPct) {
+    lastPct = pct;
+    pctNum.textContent = pct;
+    btn.classList.toggle('done', pct >= 100);
+    btn.setAttribute('aria-label', pct >= 100 ? 'Back to top. Finished reading' : `Back to top. ${pct}% read`);
+  }
+}
+addEventListener('scroll', update, { passive: true });
+addEventListener('resize', update);
+btn.addEventListener('click', () => {
+  window.scrollTo({ top: 0 });
+  document.querySelector('.brand').focus({ preventScroll: true });
+});
+update();
+</script>
+</body>
+</html>

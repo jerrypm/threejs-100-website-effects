@@ -1,0 +1,524 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>022 · Phone Mockup</title>
+<!--
+@title Phone Mockup
+@category Product Showcase
+@use Mobile app landing page, the hero block that shows the real app screens beside the download CTA
+@prompt Create a personal-finance app landing hero in Three.js on warm cream: copy on the left, a 3D phone on the right that tilts toward the cursor, sways when idle and has two floating notification cards. Build the phone from RoundedBoxGeometry with a metal MeshPhysicalMaterial frame, buttons and camera bump, lit by RoomEnvironment through PMREMGenerator. The screen is a ShaderMaterial with an SDF rounded mask, camera pill and moving glare that slides or cross-fades between CanvasTexture app screens drawn with the 2D canvas API. HTML tabs switch the screen and a toggle switches light and dark themes. Make it website-ready: mount it into a container element with a ResizeObserver, cap the pixel ratio, pause rendering when it is off-screen or the tab is hidden, show a still frame for prefers-reduced-motion, and return a destroy() function that cleans everything up. One HTML file, Three.js from a CDN import map, no external assets.
+@tech RoundedBoxGeometry, ShaderMaterial SDF screen mask with slide transition, CanvasTexture app screens, RoomEnvironment PMREM, pointer tilt parallax
+@stat 12 meshes, about 7.6k triangles, up to 6 lazily drawn 600×1280 screen textures
+@controls Move the cursor or tap to tilt the phone · Overview / Goals / Insights tabs switch the screen · Light / Dark toggles the app theme
+-->
+<style>
+  :root { --bg: #f3eee4; --ink: #12302a; --muted: #56706a; --line: rgba(18,48,42,.14); --accent: #1f8a5b; --lime: #c8f169; }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; background: var(--bg); color: var(--ink); font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+  a { color: inherit; text-decoration: none; }
+  button { font: inherit; color: inherit; }
+
+  .nav { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 20px clamp(16px, 5vw, 64px); }
+  .logo { font-weight: 800; letter-spacing: -0.02em; font-size: 19px; display: flex; align-items: center; gap: 9px; }
+  .logo i { width: 24px; height: 24px; border-radius: 8px 2px 8px 2px; background: var(--accent); display: block; box-shadow: inset -6px -6px 0 var(--lime); }
+  .links { display: flex; gap: 28px; font-size: 14px; color: var(--muted); }
+  .nav .get { font-size: 14px; font-weight: 600; padding: 10px 16px; border-radius: 999px; background: var(--ink); color: var(--bg); }
+
+  .hero { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); grid-template-areas: "copy stage" "controls stage"; grid-template-rows: auto 1fr; column-gap: clamp(16px, 4vw, 56px); padding: 8px clamp(16px, 5vw, 64px) 56px; min-height: calc(100svh - 80px); align-items: start; }
+  .copy { grid-area: copy; padding-top: clamp(16px, 6vh, 72px); }
+  .controls { grid-area: controls; }
+  .stage { grid-area: stage; position: relative; min-height: 600px; height: 100%; }
+  .stage::before { content: ""; position: absolute; inset: 8% 6% 10%; border-radius: 48% 52% 46% 54% / 55% 48% 52% 45%; background: radial-gradient(circle at 40% 35%, #d9f59a, #b5e07a 45%, #8fcf8a 100%); opacity: .55; filter: blur(2px); }
+  .fx { position: absolute; inset: 0; }
+  .fx canvas { display: block; width: 100%; height: 100%; }
+
+  .eyebrow { display: inline-flex; align-items: center; gap: 8px; font-size: 13px; font-weight: 600; background: #fff; border: 1px solid var(--line); padding: 6px 12px 6px 6px; border-radius: 999px; margin: 0 0 22px; }
+  .eyebrow b { background: var(--lime); border-radius: 999px; padding: 2px 8px; font-size: 12px; }
+  h1 { font-size: clamp(2.5rem, 5.4vw, 4.4rem); line-height: 1.02; letter-spacing: -0.04em; margin: 0 0 18px; font-weight: 780; text-wrap: balance; }
+  h1 em { font-style: normal; color: var(--accent); }
+  .sub { font-size: clamp(1rem, 1.4vw, 1.15rem); line-height: 1.6; color: var(--muted); max-width: 46ch; margin: 0 0 28px; }
+
+  .tabs-label { font-size: 13px; color: var(--muted); margin: 0 0 10px; font-weight: 600; }
+  .row { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; margin: 0 0 26px; }
+  .seg { display: inline-flex; background: #fff; border: 1px solid var(--line); border-radius: 999px; padding: 4px; }
+  .seg button { border: 0; background: transparent; padding: 9px 16px; border-radius: 999px; font-size: 14px; font-weight: 600; cursor: pointer; color: var(--muted); }
+  .seg button[aria-pressed="true"] { background: var(--ink); color: #fff; }
+  .seg.small button { padding: 9px 13px; }
+
+  .price { display: flex; gap: 22px; margin: 0 0 22px; flex-wrap: wrap; }
+  .price div { font-size: 14px; color: var(--muted); }
+  .price strong { display: block; font-size: 22px; color: var(--ink); letter-spacing: -0.02em; }
+  .cta { display: flex; flex-wrap: wrap; gap: 12px; }
+  .btn { display: inline-flex; align-items: center; gap: 10px; padding: 15px 22px; border-radius: 14px; font-weight: 650; font-size: 15px; border: 0; cursor: pointer; }
+  .btn.primary { background: var(--accent); color: #fff; box-shadow: 0 10px 24px -10px rgba(31,138,91,.7); }
+  .btn.ghost { background: transparent; border: 1px solid var(--line); }
+  .btn svg { width: 18px; height: 18px; }
+  .seg button:focus-visible, .btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+  .proof { margin-top: 22px; font-size: 13px; color: var(--muted); display: flex; gap: 8px; align-items: center; }
+  .proof span { color: #e2a400; letter-spacing: 1px; }
+
+  @media (max-width: 900px) {
+    .links { display: none; }
+    .hero { grid-template-columns: 1fr; grid-template-areas: "copy" "stage" "controls"; grid-template-rows: auto auto auto; }
+    .copy { padding-top: 8px; }
+    .sub { margin-bottom: 0; }
+    .stage { min-height: 0; height: 62svh; max-height: 560px; margin: 4px -16px 8px; }
+  }
+</style>
+</head>
+<body>
+<nav class="nav" aria-label="Main">
+  <a class="logo" href="#"><i></i>Ledgerleaf</a>
+  <div class="links"><a href="#">Features</a><a href="#">Security</a><a href="#">Pricing</a><a href="#">Blog</a></div>
+  <a class="get" href="#">Get the app</a>
+</nav>
+
+<main class="hero">
+  <div class="copy">
+    <p class="eyebrow"><b>New</b> Shared budgets for couples</p>
+    <h1>Money, minus the <em>spreadsheet.</em></h1>
+    <p class="sub">Ledgerleaf sorts every card and account into a plan you can read in five seconds, then nudges you before a bill, not after it bounces.</p>
+  </div>
+
+  <div class="stage"><div class="fx" data-fx aria-label="Interactive 3D preview of the Ledgerleaf app" role="img"></div></div>
+
+  <div class="controls">
+    <p class="tabs-label">See it in the app</p>
+    <div class="row">
+      <div class="seg" role="group" aria-label="App screen">
+        <button data-screen="0" aria-pressed="true">Overview</button>
+        <button data-screen="1" aria-pressed="false">Goals</button>
+        <button data-screen="2" aria-pressed="false">Insights</button>
+      </div>
+      <div class="seg small" role="group" aria-label="App theme">
+        <button data-theme="0" aria-pressed="true">Light</button>
+        <button data-theme="1" aria-pressed="false">Dark</button>
+      </div>
+    </div>
+    <div class="price">
+      <div><strong>Free</strong>Core budgeting, forever</div>
+      <div><strong>€3.99/mo</strong>Plus: shared budgets, exports</div>
+    </div>
+    <div class="cta">
+      <a class="btn primary" href="#"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M12 3v12m0 0l-5-5m5 5l5-5M5 21h14"/></svg>Get Ledgerleaf free</a>
+      <a class="btn ghost" href="#">Try Plus for 14 days</a>
+    </div>
+    <p class="proof"><span>★★★★★</span>4.8 average from 31,000 reviews</p>
+  </div>
+</main>
+
+<script type="importmap">
+{
+  "imports": {
+    "three": "https://cdn.jsdelivr.net/npm/three@0.186.1/build/three.module.js",
+    "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.186.1/examples/jsm/"
+  }
+}
+</script>
+
+<script type="module">
+import * as THREE from 'three';
+import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
+import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
+
+/* ---------- app screens, drawn with the 2D canvas API ---------- */
+const THEMES = [
+  { bg: '#f6f4ef', card: '#ffffff', ink: '#12302a', muted: '#7a8b86', line: '#e7e3da', accent: '#1f8a5b', lime: '#c8f169', soft: '#e9f3e4' },
+  { bg: '#0f1714', card: '#18231f', ink: '#eef5f0', muted: '#8aa098', line: '#24332d', accent: '#4fd08f', lime: '#c8f169', soft: '#1e2d27' }
+];
+function rr(g, x, y, w, h, r) { g.beginPath(); g.roundRect(x, y, w, h, r); }
+function drawScreen(g, W, H, screen, th) {
+  const T = THEMES[th];
+  g.fillStyle = T.bg; g.fillRect(0, 0, W, H);
+  // status bar
+  g.fillStyle = T.ink; g.font = '600 26px system-ui, sans-serif'; g.textBaseline = 'middle';
+  g.fillText('9:41', 52, 54);
+  g.fillRect(W - 112, 46, 34, 16); g.fillRect(W - 72, 44, 20, 20);
+  g.textBaseline = 'alphabetic';
+  // header
+  const titles = ['Good morning, Sam', 'Your goals', 'March insights'];
+  g.fillStyle = T.muted; g.font = '500 24px system-ui, sans-serif';
+  g.fillText(['Wednesday, 12 March', '3 active · 1 done', 'Spending vs. February'][screen], 40, 150);
+  g.fillStyle = T.ink; g.font = '750 40px system-ui, sans-serif';
+  g.fillText(titles[screen], 40, 198);
+
+  if (screen === 0) {
+    // balance card
+    rr(g, 32, 232, W - 64, 230, 34); g.fillStyle = T.accent; g.fill();
+    g.save(); rr(g, 32, 232, W - 64, 230, 34); g.clip();
+    g.fillStyle = 'rgba(255,255,255,.1)'; g.beginPath(); g.arc(W - 60, 250, 150, 0, 7); g.fill();
+    g.fillStyle = T.lime; g.globalAlpha = .9; g.beginPath(); g.arc(W - 30, 470, 90, 0, 7); g.fill(); g.globalAlpha = 1;
+    g.restore();
+    g.fillStyle = 'rgba(255,255,255,.8)'; g.font = '500 24px system-ui, sans-serif'; g.fillText('Left to spend this month', 64, 292);
+    g.fillStyle = '#fff'; g.font = '780 70px system-ui, sans-serif'; g.fillText('€1,284', 64, 372);
+    g.fillStyle = 'rgba(255,255,255,.85)'; g.font = '500 23px system-ui, sans-serif'; g.fillText('of €2,900 · 19 days to go', 64, 420);
+    // spending categories
+    g.fillStyle = T.ink; g.font = '700 28px system-ui, sans-serif'; g.fillText('Budgets', 40, 528);
+    const cats = [['Groceries', 0.62, '€310 / €500', '#1f8a5b'], ['Eating out', 0.88, '€176 / €200', '#e2834a'], ['Transport', 0.35, '€42 / €120', '#4b8de0']];
+    cats.forEach(([n, p, v, c], i) => {
+      const y = 556 + i * 104;
+      rr(g, 32, y, W - 64, 88, 24); g.fillStyle = T.card; g.fill();
+      g.fillStyle = T.ink; g.font = '600 25px system-ui, sans-serif'; g.fillText(n, 60, y + 38);
+      g.fillStyle = T.muted; g.font = '500 22px system-ui, sans-serif'; g.textAlign = 'right'; g.fillText(v, W - 60, y + 38); g.textAlign = 'left';
+      rr(g, 60, y + 56, W - 120, 12, 6); g.fillStyle = T.line; g.fill();
+      rr(g, 60, y + 56, (W - 120) * p, 12, 6); g.fillStyle = c; g.fill();
+    });
+    g.fillStyle = T.ink; g.font = '700 28px system-ui, sans-serif'; g.fillText('Recent', 40, 900);
+    const tx = [['Corner Market', 'Groceries', '−€23.40'], ['Salary · Brightwell', 'Income', '+€2,900'], ['Metro card', 'Transport', '−€12.00']];
+    tx.forEach(([n, c, v], i) => {
+      const y = 928 + i * 92;
+      g.fillStyle = T.soft; g.beginPath(); g.arc(70, y + 34, 30, 0, 7); g.fill();
+      g.fillStyle = T.accent; g.font = '700 24px system-ui, sans-serif'; g.textAlign = 'center'; g.fillText(n[0], 70, y + 43); g.textAlign = 'left';
+      g.fillStyle = T.ink; g.font = '600 25px system-ui, sans-serif'; g.fillText(n, 118, y + 28);
+      g.fillStyle = T.muted; g.font = '500 21px system-ui, sans-serif'; g.fillText(c, 118, y + 58);
+      g.fillStyle = v[0] === '+' ? T.accent : T.ink; g.font = '650 25px system-ui, sans-serif'; g.textAlign = 'right'; g.fillText(v, W - 44, y + 42); g.textAlign = 'left';
+    });
+  } else if (screen === 1) {
+    const goals = [['Lisbon in June', '✈', 0.72, '€1,080 of €1,500', '#4b8de0'], ['New road bike', '⚙', 0.41, '€615 of €1,500', '#e2834a'], ['Rainy-day fund', '☂', 0.9, '€4,500 of €5,000', '#1f8a5b']];
+    goals.forEach(([n, ic, p, v, c], i) => {
+      const y = 236 + i * 230;
+      rr(g, 32, y, W - 64, 206, 30); g.fillStyle = T.card; g.fill();
+      g.fillStyle = c; g.globalAlpha = .16; g.beginPath(); g.arc(96, y + 64, 36, 0, 7); g.fill(); g.globalAlpha = 1;
+      g.fillStyle = c; g.font = '600 34px system-ui, sans-serif'; g.textAlign = 'center'; g.fillText(ic, 96, y + 76); g.textAlign = 'left';
+      g.fillStyle = T.ink; g.font = '700 29px system-ui, sans-serif'; g.fillText(n, 150, y + 60);
+      g.fillStyle = T.muted; g.font = '500 22px system-ui, sans-serif'; g.fillText(v, 150, y + 94);
+      g.fillStyle = c; g.font = '750 30px system-ui, sans-serif'; g.textAlign = 'right'; g.fillText(Math.round(p * 100) + '%', W - 64, y + 62); g.textAlign = 'left';
+      rr(g, 60, y + 138, W - 120, 18, 9); g.fillStyle = T.line; g.fill();
+      rr(g, 60, y + 138, (W - 120) * p, 18, 9); g.fillStyle = c; g.fill();
+    });
+    rr(g, 32, 940, W - 64, 150, 30); g.fillStyle = T.lime; g.fill();
+    g.fillStyle = '#12302a'; g.font = '700 28px system-ui, sans-serif'; g.fillText('Round-ups are on', 64, 998);
+    g.font = '500 22px system-ui, sans-serif'; g.fillText('€38.20 moved to goals this week', 64, 1040);
+  } else {
+    // weekly bars
+    rr(g, 32, 236, W - 64, 420, 30); g.fillStyle = T.card; g.fill();
+    g.fillStyle = T.muted; g.font = '500 22px system-ui, sans-serif'; g.fillText('Spent this month', 64, 290);
+    g.fillStyle = T.ink; g.font = '780 56px system-ui, sans-serif'; g.fillText('€1,616', 64, 352);
+    g.fillStyle = T.accent; g.font = '650 24px system-ui, sans-serif'; g.fillText('▼ 12% vs Feb', 300, 350);
+    const vals = [0.45, 0.7, 0.38, 0.92, 0.6, 0.52, 0.3], days = 'MTWTFSS';
+    vals.forEach((v, i) => {
+      const bw = 46, gap = (W - 128 - bw * 7) / 6, x = 64 + i * (bw + gap), h = v * 200;
+      rr(g, x, 600 - h, bw, h, 12); g.fillStyle = i === 3 ? T.accent : T.soft; g.fill();
+      g.fillStyle = T.muted; g.font = '500 20px system-ui, sans-serif'; g.textAlign = 'center'; g.fillText(days[i], x + bw / 2, 634); g.textAlign = 'left';
+    });
+    rr(g, 32, 684, W - 64, 176, 30); g.fillStyle = T.soft; g.fill();
+    g.fillStyle = T.accent; g.font = '700 26px system-ui, sans-serif'; g.fillText('Tip', 64, 736);
+    g.fillStyle = T.ink; g.font = '600 26px system-ui, sans-serif';
+    g.fillText('Thursdays cost you €41 more', 64, 780); g.fillText('than other days. Lunch delivery?', 64, 818);
+    const rows = [['Subscriptions', '€64', '3 renew this week'], ['Coffee', '€38', '17 visits']];
+    rows.forEach(([n, v, s], i) => {
+      const y = 890 + i * 116;
+      rr(g, 32, y, W - 64, 100, 26); g.fillStyle = T.card; g.fill();
+      g.fillStyle = T.ink; g.font = '650 26px system-ui, sans-serif'; g.fillText(n, 64, y + 44);
+      g.fillStyle = T.muted; g.font = '500 21px system-ui, sans-serif'; g.fillText(s, 64, y + 76);
+      g.fillStyle = T.ink; g.font = '750 30px system-ui, sans-serif'; g.textAlign = 'right'; g.fillText(v, W - 64, y + 58); g.textAlign = 'left';
+    });
+  }
+  // tab bar
+  g.fillStyle = T.card; g.fillRect(0, H - 130, W, 130);
+  g.fillStyle = T.line; g.fillRect(0, H - 130, W, 2);
+  ['Home', 'Goals', 'Insights', 'Me'].forEach((n, i) => {
+    const x = W * (i + 0.5) / 4, on = i === screen;
+    g.fillStyle = on ? T.accent : T.muted;
+    rr(g, x - 18, H - 106, 36, 30, 9); g.fill();
+    g.font = (on ? '650 ' : '500 ') + '20px system-ui, sans-serif'; g.textAlign = 'center'; g.fillText(n, x, H - 48); g.textAlign = 'left';
+  });
+  rr(g, W / 2 - 80, H - 18, 160, 8, 4); g.fillStyle = T.ink; g.globalAlpha = .6; g.fill(); g.globalAlpha = 1;
+}
+
+/**
+ * Tilting phone mockup.
+ * Usage: const fx = mount(el, { frameColor: '#2b3a35', tilt: 1 }); fx.show(screen, theme); fx.destroy();
+ */
+function mount(container, { frameColor = '#24332e', tilt = 1 } = {}) {
+  const reduceMotion = matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+  const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
+  renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+  renderer.toneMapping = THREE.NeutralToneMapping;
+  container.appendChild(renderer.domElement);
+
+  const scene = new THREE.Scene();
+  const pmrem = new THREE.PMREMGenerator(renderer);
+  const room = new RoomEnvironment();
+  const envTex = pmrem.fromScene(room, 0.04).texture;
+  scene.environment = envTex;
+  room.dispose(); pmrem.dispose();
+  const keyLight = new THREE.DirectionalLight(0xffffff, 1.2);
+  keyLight.position.set(-2, 3, 4);
+  scene.add(keyLight);
+
+  const camera = new THREE.PerspectiveCamera(28, 1, 0.1, 50);
+
+  // ---------- screen textures (lazy, cached) ----------
+  const SW = 600, SH = 1280;
+  const cache = new Map();
+  const getTex = (screen, theme) => {
+    const k = screen + ':' + theme;
+    if (!cache.has(k)) {
+      const c = document.createElement('canvas'); c.width = SW; c.height = SH;
+      drawScreen(c.getContext('2d'), SW, SH, screen, theme);
+      const t = new THREE.CanvasTexture(c);
+      t.colorSpace = THREE.SRGBColorSpace; t.anisotropy = 8;
+      cache.set(k, t);
+    }
+    return cache.get(k);
+  };
+
+  // ---------- phone ----------
+  const PW = 0.8, PH = 1.66, PD = 0.085;
+  const phone = new THREE.Group();
+  const frameMat = new THREE.MeshPhysicalMaterial({ color: frameColor, metalness: 1, roughness: 0.28, clearcoat: 0.6, clearcoatRoughness: 0.15 });
+  const backMat = new THREE.MeshPhysicalMaterial({ color: frameColor, metalness: 0.2, roughness: 0.55, clearcoat: 0.4 });
+  const blackMat = new THREE.MeshPhysicalMaterial({ color: 0x07090a, roughness: 0.15, metalness: 0.2, clearcoat: 1 });
+  const lensMat = new THREE.MeshPhysicalMaterial({ color: 0x0b0d12, roughness: 0.05, metalness: 0.6, clearcoat: 1 });
+
+  // RoundedBoxGeometry has no material groups: sort its triangles into front glass (black) and frame
+  const body = new THREE.Mesh(new RoundedBoxGeometry(PW, PH, PD, 10, 0.12));
+  body.geometry.clearGroups();
+  {
+    const n = body.geometry.attributes.normal, cnt = n.count;
+    const front = [], back = [], rest = [];
+    for (let i = 0; i < cnt; i += 3) {
+      const z = Math.min(n.getZ(i), n.getZ(i + 1), n.getZ(i + 2)), zb = Math.max(n.getZ(i), n.getZ(i + 1), n.getZ(i + 2));
+      (z > 0.9 ? front : zb < -0.9 ? back : rest).push(i);
+    }
+    // reorder triangles so each material gets a contiguous range
+    const pos = body.geometry.attributes.position, uv = body.geometry.attributes.uv;
+    const order = front.concat(back, rest);
+    const P = new Float32Array(cnt * 3), N = new Float32Array(cnt * 3), U = new Float32Array(cnt * 2);
+    order.forEach((src, k) => {
+      for (let v = 0; v < 3; v++) {
+        const s = src + v, d = k * 3 + v;
+        P.set([pos.getX(s), pos.getY(s), pos.getZ(s)], d * 3);
+        N.set([n.getX(s), n.getY(s), n.getZ(s)], d * 3);
+        U.set([uv.getX(s), uv.getY(s)], d * 2);
+      }
+    });
+    body.geometry.setAttribute('position', new THREE.BufferAttribute(P, 3));
+    body.geometry.setAttribute('normal', new THREE.BufferAttribute(N, 3));
+    body.geometry.setAttribute('uv', new THREE.BufferAttribute(U, 2));
+    body.geometry.addGroup(0, front.length * 3, 1);
+    body.geometry.addGroup(front.length * 3, back.length * 3, 2);
+    body.geometry.addGroup((front.length + back.length) * 3, rest.length * 3, 0);
+    body.material = [frameMat, blackMat, backMat];
+  }
+  phone.add(body);
+
+  // side buttons
+  const btnGeo = new RoundedBoxGeometry(0.02, 0.16, 0.035, 2, 0.008);
+  const btns = [[-PW / 2 - 0.004, 0.42, 0.16], [-PW / 2 - 0.004, 0.22, 0.16], [PW / 2 + 0.004, 0.3, 0.24]].map(([x, y, h]) => {
+    const m = new THREE.Mesh(btnGeo, frameMat); m.position.set(x, y, 0); m.scale.y = h / 0.16; phone.add(m); return m;
+  });
+  // camera bump on the back
+  const bump = new THREE.Mesh(new RoundedBoxGeometry(0.34, 0.34, 0.03, 4, 0.08), backMat);
+  bump.position.set(-PW / 2 + 0.23, PH / 2 - 0.23, -PD / 2 - 0.01);
+  phone.add(bump);
+  const lensGeo = new THREE.CylinderGeometry(0.055, 0.055, 0.03, 32);
+  const lenses = [[-0.07, 0.07], [0.07, -0.07], [-0.07, -0.07]].map(([x, y]) => {
+    const m = new THREE.Mesh(lensGeo, lensMat); m.rotation.x = Math.PI / 2;
+    m.position.set(bump.position.x + x, bump.position.y + y, -PD / 2 - 0.03); phone.add(m); return m;
+  });
+
+  // screen
+  const screenGeo = new THREE.PlaneGeometry(PW - 0.05, PH - 0.05);
+  const uniforms = {
+    uA: { value: getTex(0, 0) }, uB: { value: getTex(0, 0) },
+    uP: { value: 0 }, uMode: { value: 0 }, uDir: { value: 1 },
+    uSize: { value: new THREE.Vector2(PW - 0.05, PH - 0.05) },
+    uGlare: { value: 0 }
+  };
+  const screenMat = new THREE.ShaderMaterial({
+    uniforms, transparent: true,
+    vertexShader: `varying vec2 vUv; void main() { vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }`,
+    fragmentShader: /* glsl */`
+      uniform sampler2D uA, uB; uniform float uP, uMode, uDir, uGlare; uniform vec2 uSize;
+      varying vec2 vUv;
+      float sdRound(vec2 p, vec2 b, float r) { vec2 q = abs(p) - b + r; return length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - r; }
+      void main() {
+        vec2 p = (vUv - 0.5) * uSize;
+        float d = sdRound(p, uSize * 0.5, 0.095);
+        float aa = fwidth(d);
+        float mask = 1.0 - smoothstep(-aa, aa, d);
+        vec3 col;
+        if (uMode < 0.5) {
+          // slide: A leaves, B arrives (with a slight parallax lag)
+          float s = uP * uDir;
+          vec2 ua = vUv + vec2(s, 0.0);
+          vec2 ub = vUv + vec2(s - uDir, 0.0);
+          bool inA = ua.x >= 0.0 && ua.x <= 1.0;
+          col = inA ? texture2D(uA, ua).rgb * (1.0 - 0.25 * uP) : texture2D(uB, ub).rgb;
+        } else {
+          col = mix(texture2D(uA, vUv).rgb, texture2D(uB, vUv).rgb, uP);
+        }
+        // camera pill
+        float pill = sdRound(p - vec2(0.0, uSize.y * 0.5 - 0.06), vec2(0.105, 0.028), 0.028);
+        col = mix(vec3(0.0), col, smoothstep(-aa, aa, pill));
+        // glass glare streak that drifts with the tilt
+        float g = smoothstep(0.16, 0.0, abs((vUv.x + vUv.y * 0.55) - (0.35 + uGlare)));
+        col += g * 0.07;
+        gl_FragColor = vec4(col, mask);
+        #include <colorspace_fragment>
+      }
+    `
+  });
+  const screen = new THREE.Mesh(screenGeo, screenMat);
+  screen.position.z = PD / 2 + 0.0015;
+  phone.add(screen);
+
+  // ---------- floating notification cards ----------
+  const cardTex = (w, h, draw) => {
+    const c = document.createElement('canvas'); c.width = w; c.height = h;
+    const g = c.getContext('2d');
+    g.shadowColor = 'rgba(18,48,42,.22)'; g.shadowBlur = 30; g.shadowOffsetY = 12;
+    rr(g, 30, 22, w - 60, h - 64, 34); g.fillStyle = '#fff'; g.fill();
+    g.shadowColor = 'transparent';
+    draw(g, w, h);
+    const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; t.anisotropy = 4;
+    return t;
+  };
+  const tex1 = cardTex(560, 200, g => {
+    g.fillStyle = '#c8f169'; g.beginPath(); g.arc(98, 90, 36, 0, 7); g.fill();
+    g.fillStyle = '#12302a'; g.font = '700 34px system-ui, sans-serif'; g.textAlign = 'center'; g.fillText('€', 98, 102); g.textAlign = 'left';
+    g.font = '700 28px system-ui, sans-serif'; g.fillText('You saved €120', 152, 82);
+    g.fillStyle = '#56706a'; g.font = '500 22px system-ui, sans-serif'; g.fillText('this week · nice streak', 152, 116);
+  });
+  const tex2 = cardTex(500, 200, g => {
+    g.fillStyle = '#1f8a5b'; g.beginPath(); g.arc(98, 90, 36, 0, 7); g.fill();
+    g.strokeStyle = '#fff'; g.lineWidth = 7; g.lineCap = 'round'; g.beginPath(); g.moveTo(82, 92); g.lineTo(94, 104); g.lineTo(116, 78); g.stroke();
+    g.fillStyle = '#12302a'; g.font = '700 28px system-ui, sans-serif'; g.fillText('Rent paid', 152, 82);
+    g.fillStyle = '#56706a'; g.font = '500 22px system-ui, sans-serif'; g.fillText('€950 · on time', 152, 116);
+  });
+  const cardGeo = new THREE.PlaneGeometry(1, 1);
+  const card1Mat = new THREE.MeshBasicMaterial({ map: tex1, transparent: true, depthWrite: false, toneMapped: false });
+  const card2Mat = new THREE.MeshBasicMaterial({ map: tex2, transparent: true, depthWrite: false, toneMapped: false });
+  const card1 = new THREE.Mesh(cardGeo, card1Mat); card1.scale.set(0.84, 0.3, 1);
+  const card2 = new THREE.Mesh(cardGeo, card2Mat); card2.scale.set(0.75, 0.3, 1);
+  card1.renderOrder = 2; card2.renderOrder = 2;
+
+  // ---------- shadow under the phone ----------
+  const shTex = (() => {
+    const c = document.createElement('canvas'); c.width = c.height = 256;
+    const g = c.getContext('2d');
+    const grd = g.createRadialGradient(128, 128, 0, 128, 128, 128);
+    grd.addColorStop(0, 'rgba(18,48,42,.45)'); grd.addColorStop(.5, 'rgba(18,48,42,.16)'); grd.addColorStop(1, 'rgba(18,48,42,0)');
+    g.fillStyle = grd; g.fillRect(0, 0, 256, 256);
+    return new THREE.CanvasTexture(c);
+  })();
+  const shadowMat = new THREE.MeshBasicMaterial({ map: shTex, transparent: true, depthWrite: false, toneMapped: false });
+  const shadow = new THREE.Mesh(new THREE.PlaneGeometry(1, 1), shadowMat);
+  shadow.rotation.x = -Math.PI / 2; shadow.position.y = -1.12; shadow.scale.set(1.3, 0.5, 1);
+
+  const rig = new THREE.Group();   // tilts toward the pointer
+  rig.add(phone, card1, card2);
+  scene.add(rig, shadow);
+  phone.rotation.set(0.04, -0.28, 0.05);
+
+  // ---------- state ----------
+  let cur = { screen: 0, theme: 0 }, trans = null;
+  const show = (screen, theme) => {
+    if (screen === cur.screen && theme === cur.theme) return;
+    if (trans) uniforms.uA.value = uniforms.uB.value;   // finish the previous transition instantly
+    uniforms.uB.value = getTex(screen, theme);
+    uniforms.uMode.value = screen !== cur.screen ? 0 : 1;
+    uniforms.uDir.value = screen >= cur.screen ? 1 : -1;
+    cur = { screen, theme };
+    if (reduceMotion) { uniforms.uA.value = uniforms.uB.value; uniforms.uP.value = 0; trans = null; render(); return; }
+    trans = { t: 0 }; uniforms.uP.value = 0;
+  };
+
+  const target = new THREE.Vector2(0.15, -0.1), pt = new THREE.Vector2(0.15, -0.1);
+  const onPointer = e => {
+    const r = container.getBoundingClientRect();
+    const x = ((e.clientX - r.left) / r.width) * 2 - 1, y = ((e.clientY - r.top) / r.height) * 2 - 1;
+    target.set(THREE.MathUtils.clamp(x, -1.5, 1.5), THREE.MathUtils.clamp(y, -1.5, 1.5));
+    if (reduceMotion) { pt.copy(target); pose(0); render(); }
+  };
+  window.addEventListener('pointermove', onPointer, { passive: true });
+  window.addEventListener('pointerdown', onPointer, { passive: true });
+
+  let time = 0, spread = 1;
+  const pose = t => {
+    const sway = reduceMotion ? 0 : 1;
+    rig.rotation.y = pt.x * 0.42 * tilt + Math.sin(t * 0.6) * 0.06 * sway;
+    rig.rotation.x = pt.y * 0.3 * tilt + Math.sin(t * 0.8) * 0.03 * sway;
+    rig.position.y = Math.sin(t * 0.9) * 0.03 * sway;
+    card1.position.set(-0.66 * spread + pt.x * 0.04, 0.5 + Math.sin(t * 1.1) * 0.025 * sway, 0.34);
+    card2.position.set(0.66 * spread + pt.x * 0.03, -0.42 + Math.sin(t * 0.9 + 1) * 0.025 * sway, 0.22);
+    uniforms.uGlare.value = -pt.x * 0.25 + pt.y * 0.12;
+    shadow.scale.set(1.3 - rig.position.y * 2, 0.5, 1);
+  };
+
+  const render = () => renderer.render(scene, camera);
+
+  const resize = () => {
+    const w = Math.max(1, container.clientWidth), h = Math.max(1, container.clientHeight);
+    renderer.setSize(w, h, false);
+    camera.aspect = w / h;
+    spread = camera.aspect < 0.9 ? 0.86 : 1;   // pull the cards in on tall phone stages
+    // fit a 2.25 x 2.05 box (phone + cards + shadow)
+    const vf = THREE.MathUtils.degToRad(camera.fov);
+    const distH = 2.05 / 2 / Math.tan(vf / 2);
+    const distW = 2.25 / 2 / (Math.tan(vf / 2) * camera.aspect);
+    camera.position.set(0, 0.1, Math.max(distH, distW));
+    camera.lookAt(0, -0.04, 0);
+    camera.updateProjectionMatrix();
+    pose(time); render();
+  };
+  const ro = new ResizeObserver(resize);
+  ro.observe(container);
+
+  let last = performance.now(), visible = true;
+  const ease = x => x < .5 ? 4 * x * x * x : 1 - Math.pow(-2 * x + 2, 3) / 2;
+  const frame = now => {
+    const dt = Math.min((now - last) / 1000, 0.1); last = now;
+    time += dt;
+    pt.lerp(target, Math.min(1, dt * 3));
+    if (trans) {
+      trans.t += dt / 0.6;
+      uniforms.uP.value = ease(Math.min(1, trans.t));
+      if (trans.t >= 1) { uniforms.uA.value = uniforms.uB.value; uniforms.uP.value = 0; trans = null; }
+    }
+    pose(time);
+    render();
+  };
+  const updateLoop = () => {
+    const run = visible && !document.hidden && !reduceMotion;
+    if (run) last = performance.now();
+    renderer.setAnimationLoop(run ? frame : null);
+  };
+  const io = new IntersectionObserver(([entry]) => { visible = entry.isIntersecting; updateLoop(); });
+  io.observe(container);
+  document.addEventListener('visibilitychange', updateLoop);
+
+  resize();
+  updateLoop();
+
+  return {
+    show,
+    destroy() {
+      renderer.setAnimationLoop(null);
+      io.disconnect(); ro.disconnect();
+      document.removeEventListener('visibilitychange', updateLoop);
+      window.removeEventListener('pointermove', onPointer);
+      window.removeEventListener('pointerdown', onPointer);
+      [body.geometry, btnGeo, bump.geometry, lensGeo, screenGeo, cardGeo, shadow.geometry].forEach(g => g.dispose());
+      [frameMat, backMat, blackMat, lensMat, screenMat, card1Mat, card2Mat, shadowMat].forEach(m => m.dispose());
+      cache.forEach(t => t.dispose());
+      [tex1, tex2, shTex, envTex].forEach(t => t.dispose());
+      renderer.dispose();
+      renderer.domElement.remove();
+    }
+  };
+}
+
+const fx = mount(document.querySelector('[data-fx]'));
+let screen = 0, theme = 0;
+const press = (sel, btn) => document.querySelectorAll(sel).forEach(b => b.setAttribute('aria-pressed', String(b === btn)));
+document.querySelectorAll('[data-screen]').forEach(b => b.addEventListener('click', () => { screen = +b.dataset.screen; press('[data-screen]', b); fx.show(screen, theme); }));
+document.querySelectorAll('[data-theme]').forEach(b => b.addEventListener('click', () => { theme = +b.dataset.theme; press('[data-theme]', b); fx.show(screen, theme); }));
+</script>
+</body>
+</html>

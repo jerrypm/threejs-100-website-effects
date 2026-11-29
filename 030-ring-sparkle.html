@@ -1,0 +1,503 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>030 · Ring Sparkle</title>
+<!--
+@title Ring Sparkle
+@category Product Showcase
+@use Jewelry shop product page, the hero product view between the title and the metal, carat and size options
+@prompt Build a jewelry product hero in Three.js on deep plum: centered title, a slowly turning solitaire, and an options bar (metal, carat, stone, size, Add to bag) below. Model a comfort-fit LatheGeometry band, a six-prong TubeGeometry head and a round brilliant from a custom faceted BufferGeometry, plus InstancedMesh pavé. Use MeshPhysicalMaterial transmission with ior 2.42 and dispersion for the stones, an additive fire pass with per-channel refraction into a CubeCamera map, RoomEnvironment lighting and a backdrop that fades into the page color. A Points shader draws four-ray sparkles that flash as facets turn. Dragging spins the ring; buttons restyle it and update the price. Make it website-ready: mount it into a container element with a ResizeObserver, cap the pixel ratio, pause rendering when it is off-screen or the tab is hidden, show a still frame for prefers-reduced-motion, and return a destroy() function that cleans everything up. One HTML file, Three.js from a CDN import map, no external assets.
+@tech MeshPhysicalMaterial transmission with dispersion, procedural brilliant-cut BufferGeometry, LatheGeometry and TubeGeometry setting, InstancedMesh pavé, Points sparkle shader
+@stat 20 meshes, 1 center stone, 8 pavé instances, 22 sparkle points, about 16k triangles
+@controls Drag to spin the ring · Metal, carat and stone buttons restyle it and update the price · Spins slowly on its own
+-->
+<style>
+  :root { --bg: #140d12; --ink: #f6ece6; --muted: #b9a7ad; --line: rgba(246,236,230,.14); --gold: #e8c48a; }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; background: var(--bg); color: var(--ink); font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+  a { color: inherit; text-decoration: none; }
+  button, select { font: inherit; color: inherit; }
+
+  .nav { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 18px clamp(16px, 4vw, 48px); }
+  .logo { font-family: ui-serif, Georgia, serif; font-size: 20px; letter-spacing: .26em; text-transform: uppercase; }
+  .links { display: flex; gap: 26px; font-size: 14px; color: var(--muted); }
+  .bag { font-size: 14px; }
+
+  .pdp { min-height: calc(100svh - 64px); display: grid; grid-template-rows: auto minmax(340px, 1fr) auto; padding: 0 clamp(16px, 4vw, 48px) 28px; }
+  .intro { text-align: center; padding-top: 4px; }
+  .eyebrow { font-size: 12px; letter-spacing: .24em; text-transform: uppercase; color: var(--gold); margin: 0 0 10px; }
+  h1 { font-family: ui-serif, Georgia, serif; font-weight: 400; font-size: clamp(2.2rem, 4.6vw, 3.8rem); line-height: 1; letter-spacing: -0.01em; margin: 0 0 10px; }
+  .line { color: var(--muted); font-size: 15px; margin: 0; }
+  .line b { color: var(--ink); font-weight: 600; font-size: 18px; }
+
+  .stage { position: relative; margin: 0 calc(-1 * clamp(16px, 4vw, 48px)); }
+  .fx { position: absolute; inset: 0; }
+  .fx canvas { display: block; width: 100%; height: 100%; touch-action: pan-y; cursor: grab; }
+  .fx canvas:active { cursor: grabbing; }
+  .badges { position: absolute; left: clamp(16px, 6vw, 96px); top: 50%; transform: translateY(-50%); display: grid; gap: 10px; pointer-events: none; }
+  .badges span { font-size: 12px; letter-spacing: .04em; border: 1px solid var(--line); border-radius: 999px; padding: 7px 12px; color: var(--muted); background: rgba(20,13,18,.45); }
+  .hint { position: absolute; right: clamp(16px, 6vw, 96px); top: 50%; transform: translateY(-50%); font-size: 12px; color: var(--muted); pointer-events: none; writing-mode: vertical-rl; letter-spacing: .2em; text-transform: uppercase; }
+
+  .opts { max-width: 1160px; width: 100%; margin: 0 auto; display: flex; flex-wrap: wrap; align-items: end; gap: 18px 26px; border: 1px solid var(--line); border-radius: 22px; padding: 16px 18px 16px 22px; background: rgba(246,236,230,.03); }
+  .grp p { font-size: 12px; color: var(--muted); margin: 0 0 8px; letter-spacing: .04em; }
+  .grp p b { color: var(--ink); font-weight: 600; }
+  .row { display: flex; gap: 8px; }
+  .metal { width: 32px; height: 32px; border-radius: 50%; border: 0; padding: 0; cursor: pointer; background: radial-gradient(circle at 32% 30%, #fff9 0 12%, transparent 40%), var(--c); position: relative; }
+  .metal[aria-pressed="true"]::after { content: ""; position: absolute; inset: -5px; border-radius: 50%; border: 1.5px solid var(--ink); }
+  .chip { border: 1px solid var(--line); background: transparent; padding: 7px 12px; border-radius: 999px; font-size: 14px; cursor: pointer; }
+  .chip[aria-pressed="true"] { background: var(--ink); color: var(--bg); border-color: var(--ink); }
+  select { background: transparent; border: 1px solid var(--line); border-radius: 999px; padding: 7px 30px 7px 12px; font-size: 14px; appearance: none; background-image: linear-gradient(45deg, transparent 50%, var(--muted) 50%), linear-gradient(135deg, var(--muted) 50%, transparent 50%); background-position: calc(100% - 15px) 52%, calc(100% - 10px) 52%; background-size: 5px 5px; background-repeat: no-repeat; }
+  select option { color: #140d12; }
+  .buy { margin-left: auto; display: flex; align-items: center; gap: 16px; }
+  .buy .price { text-align: right; }
+  .buy .price b { display: block; font-family: ui-serif, Georgia, serif; font-size: 26px; font-weight: 400; }
+  .buy .price span { font-size: 12px; color: var(--muted); }
+  .add { border: 0; background: var(--gold); color: #2a1a10; font-weight: 700; font-size: 15px; padding: 15px 24px; border-radius: 999px; cursor: pointer; white-space: nowrap; }
+  .metal:focus-visible, .chip:focus-visible, select:focus-visible, .add:focus-visible { outline: 2px solid var(--gold); outline-offset: 3px; }
+  .fine { text-align: center; font-size: 12px; color: var(--muted); margin: 12px 0 0; }
+
+  @media (max-width: 900px) {
+    .links, .badges, .hint { display: none; }
+    .pdp { grid-template-rows: auto 48svh auto; min-height: 0; }
+    .opts { gap: 16px 18px; padding: 16px; }
+    .buy { margin-left: 0; width: 100%; justify-content: space-between; }
+    .buy .price { text-align: left; }
+  }
+</style>
+</head>
+<body>
+<nav class="nav" aria-label="Main">
+  <a class="logo" href="#">Verity &amp; Bloom</a>
+  <div class="links"><a href="#">Engagement</a><a href="#">Wedding bands</a><a href="#">Earrings</a><a href="#">Appointments</a></div>
+  <a class="bag" href="#">Bag (<span id="n">0</span>)</a>
+</nav>
+
+<main class="pdp">
+  <section class="intro" aria-labelledby="pname">
+    <p class="eyebrow">Engagement · Six-prong solitaire</p>
+    <h1 id="pname">The Aurelia Solitaire</h1>
+    <p class="line"><b id="price">£4,200</b> · 18k gold · conflict-free stones · free resizing</p>
+  </section>
+
+  <div class="stage">
+    <div class="fx" data-fx role="img" aria-label="Rotating 3D view of the Aurelia solitaire ring"></div>
+    <div class="badges" aria-hidden="true"><span>Certified · GIA graded</span><span>Recycled 18k gold</span><span>Lifetime warranty</span></div>
+    <span class="hint" aria-hidden="true">Drag to spin</span>
+  </div>
+
+  <section class="opts" aria-label="Options">
+    <div class="grp">
+      <p>Metal · <b id="metalName">Yellow gold</b></p>
+      <div class="row" role="group" aria-label="Metal">
+        <button class="metal" style="--c:#e3be78" data-metal="0" aria-pressed="true" aria-label="Yellow gold"></button>
+        <button class="metal" style="--c:#dcdde0" data-metal="1" aria-pressed="false" aria-label="White gold"></button>
+        <button class="metal" style="--c:#e7ad93" data-metal="2" aria-pressed="false" aria-label="Rose gold"></button>
+      </div>
+    </div>
+    <div class="grp">
+      <p>Carat</p>
+      <div class="row" role="group" aria-label="Carat">
+        <button class="chip" data-ct="0.5" aria-pressed="false">0.5</button>
+        <button class="chip" data-ct="0.75" aria-pressed="false">0.75</button>
+        <button class="chip" data-ct="1" aria-pressed="true">1.0</button>
+        <button class="chip" data-ct="1.5" aria-pressed="false">1.5</button>
+      </div>
+    </div>
+    <div class="grp">
+      <p>Stone</p>
+      <div class="row" role="group" aria-label="Stone">
+        <button class="chip" data-stone="0" aria-pressed="true">Diamond</button>
+        <button class="chip" data-stone="1" aria-pressed="false">Sapphire</button>
+      </div>
+    </div>
+    <div class="grp">
+      <p><label for="size">Ring size</label></p>
+      <select id="size"><option>J</option><option>K</option><option selected>L</option><option>M</option><option>N</option><option>O</option><option>P</option></select>
+    </div>
+    <div class="buy">
+      <p class="price"><b id="price2">£4,200</b><span>or 12 × £350, 0% APR</span></p>
+      <button class="add" id="add">Add to bag</button>
+    </div>
+  </section>
+  <p class="fine">Complimentary engraving · insured next-day delivery · book a private viewing in Bath or Edinburgh</p>
+</main>
+
+<script type="importmap">
+{
+  "imports": {
+    "three": "https://cdn.jsdelivr.net/npm/three@0.186.1/build/three.module.js",
+    "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.186.1/examples/jsm/"
+  }
+}
+</script>
+
+<script type="module">
+import * as THREE from 'three';
+import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
+
+const METALS = [['Yellow gold', '#f0c46e'], ['White gold', '#e4e6ea'], ['Rose gold', '#f0b096']];
+const STONES = [{ att: '#ffffff', dist: 50 }, { att: '#2346c8', dist: 0.35 }];
+
+// round brilliant: rings of points, every other ring rotated half a step, joined by triangle strips
+function brilliantGeometry(r = 0.3, N = 16) {
+  const d = 2 * r, ch = 0.15 * d, gt = 0.02 * d, pd = 0.43 * d;
+  const rings = [
+    { rad: 0.57 * r, y: ch, off: 0 },          // table edge
+    { rad: 0.83 * r, y: ch * 0.42, off: 0.5 }, // crown (star / kite facets)
+    { rad: r, y: 0, off: 0 },                  // girdle top
+    { rad: r, y: -gt, off: 0 },                // girdle bottom
+    { rad: 0.5 * r, y: -gt - pd * 0.55, off: 0.5 } // pavilion
+  ];
+  const pts = rings.map(R => Array.from({ length: N }, (_, i) => { const a = (i + R.off) / N * Math.PI * 2; return new THREE.Vector3(Math.cos(a) * R.rad, R.y, Math.sin(a) * R.rad); }));
+  const pos = [];
+  const tri = (a, b, c) => pos.push(a.x, a.y, a.z, b.x, b.y, b.z, c.x, c.y, c.z);
+  const top = new THREE.Vector3(0, ch, 0), culet = new THREE.Vector3(0, -gt - pd, 0);
+  for (let i = 0; i < N; i++) tri(top, pts[0][(i + 1) % N], pts[0][i]);                 // table
+  const strip = (A, B, aOff, bOff) => {
+    for (let i = 0; i < N; i++) {
+      const j = (i + 1) % N;
+      if (bOff > aOff) { tri(A[i], A[j], B[i]); tri(B[i], A[j], B[j]); }
+      else if (bOff < aOff) { tri(A[i], B[j], B[i]); tri(A[i], A[j], B[j]); }
+      else { tri(A[i], A[j], B[i]); tri(B[i], A[j], B[j]); }
+    }
+  };
+  for (let k = 0; k < rings.length - 1; k++) strip(pts[k], pts[k + 1], rings[k].off, rings[k + 1].off);
+  for (let i = 0; i < N; i++) tri(pts[4][i], pts[4][(i + 1) % N], culet);               // pavilion to culet
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  // make every triangle face outward, then flat normals
+  const p = g.attributes.position, a = new THREE.Vector3(), b = new THREE.Vector3(), c = new THREE.Vector3(), n = new THREE.Vector3(), m = new THREE.Vector3();
+  const center = new THREE.Vector3(0, (ch - gt - pd) / 2, 0);
+  for (let i = 0; i < p.count; i += 3) {
+    a.fromBufferAttribute(p, i); b.fromBufferAttribute(p, i + 1); c.fromBufferAttribute(p, i + 2);
+    n.subVectors(b, a).cross(m.subVectors(c, a));
+    const mid = a.clone().add(b).add(c).divideScalar(3);
+    if (n.dot(mid.sub(center)) < 0) { p.setXYZ(i + 1, c.x, c.y, c.z); p.setXYZ(i + 2, b.x, b.y, b.z); }
+  }
+  g.computeVertexNormals();
+  g.translate(0, gt + pd, 0);                      // culet at y = 0
+  return { geo: g, height: ch + gt + pd, girdleY: gt + pd, r };
+}
+
+/**
+ * Solitaire ring with sparkle.
+ * Usage: const fx = mount(el, { metal: 0, carat: 1, stone: 0 }); fx.setMetal(i); fx.setCarat(ct); fx.setStone(i); fx.destroy();
+ */
+function mount(container, { metal = 0, carat = 1, stone = 0, spin = 0.32, background = '#140d12' } = {}) {
+  const reduceMotion = matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+  const renderer = new THREE.WebGLRenderer({ antialias: true });
+  renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+  renderer.toneMapping = THREE.NeutralToneMapping;
+  renderer.toneMappingExposure = 1.05;
+  container.appendChild(renderer.domElement);
+  const canvas = renderer.domElement;
+
+  const scene = new THREE.Scene();
+  const pmrem = new THREE.PMREMGenerator(renderer);
+  const room = new RoomEnvironment();
+  const envTex = pmrem.fromScene(room, 0.02).texture;
+  scene.environment = envTex;
+  // a sharp (unblurred) cube of the same room feeds the stones' internal "fire"
+  const cubeRT = new THREE.WebGLCubeRenderTarget(128);
+  new THREE.CubeCamera(0.1, 50, cubeRT).update(renderer, room);
+  room.dispose(); pmrem.dispose();
+  const key = new THREE.DirectionalLight(0xffffff, 2); key.position.set(1.5, 3, 4); scene.add(key);
+
+  const camera = new THREE.PerspectiveCamera(28, 1, 0.1, 60);
+
+  // backdrop: soft warm glow that fades exactly into the page color at the edges
+  const bgGeo = new THREE.SphereGeometry(20, 32, 16);
+  const bgMat = new THREE.ShaderMaterial({
+    side: THREE.BackSide, depthWrite: false,
+    uniforms: { uEdge: { value: new THREE.Color(background) }, uGlow: { value: new THREE.Color('#4a2a36') }, uRes: { value: new THREE.Vector2(1, 1) } },
+    vertexShader: `void main() { gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }`,
+    fragmentShader: /* glsl */`
+      uniform vec3 uEdge, uGlow; uniform vec2 uRes;
+      void main() {
+        vec2 uv = gl_FragCoord.xy / uRes;
+        vec2 p = (uv - vec2(0.5, 0.5)) * vec2(uRes.x / uRes.y, 1.0);
+        float d = length(p * vec2(0.8, 1.1));
+        vec3 col = mix(uGlow, uEdge, smoothstep(0.0, 0.62, d));
+        gl_FragColor = vec4(col, 1.0);
+        #include <colorspace_fragment>
+      }`
+  });
+  const backdrop = new THREE.Mesh(bgGeo, bgMat); backdrop.renderOrder = -1;
+  scene.add(backdrop);
+
+  // ---------- materials ----------
+  const metalMat = new THREE.MeshPhysicalMaterial({ color: METALS[metal][1], metalness: 1, roughness: 0.12, clearcoat: 0.4, clearcoatRoughness: 0.05 });
+  const stoneMat = new THREE.MeshPhysicalMaterial({
+    color: 0xffffff, metalness: 0, roughness: 0, transmission: 1, thickness: 0.5, ior: 2.42, dispersion: 5,
+    specularIntensity: 1, envMapIntensity: 2.2, flatShading: true,
+    attenuationColor: new THREE.Color(STONES[stone].att), attenuationDistance: STONES[stone].dist
+  });
+
+  // ---------- band (comfort-fit profile revolved, then stood upright) ----------
+  const Rin = 0.8, Rout = 0.9, BW = 0.2;
+  const prof = [];
+  for (let i = 0; i <= 6; i++) { const a = -Math.PI / 2 + Math.PI * i / 6; prof.push([Rin + 0.012 * Math.cos(a) * -1, BW / 2 * Math.sin(a) * 0.96]); }  // inner, slightly domed
+  for (let i = 0; i <= 18; i++) { const a = Math.PI / 2 - Math.PI * i / 18; prof.push([Rin + 0.02 + (Rout - Rin - 0.02) * Math.pow(Math.cos(a), 0.6), BW / 2 * Math.sin(a)]); } // outer, rounded
+  prof.reverse();
+  const bandGeo = new THREE.LatheGeometry(prof.map(([x, y]) => new THREE.Vector2(x, y)), 160);
+  bandGeo.rotateX(Math.PI / 2);                   // hole axis -> z, band in the xy plane
+
+  const ring = new THREE.Group(); scene.add(ring);
+  const band = new THREE.Mesh(bandGeo, metalMat); ring.add(band);
+
+  // ---------- head: gem, six prongs, gallery rail ----------
+  const gem = brilliantGeometry(0.34, 16);
+  const head = new THREE.Group(); head.position.y = Rout - 0.02; ring.add(head);
+  const stoneMesh = new THREE.Mesh(gem.geo, stoneMat); stoneMesh.position.y = 0.06; head.add(stoneMesh);
+  // additive fire pass on top of the transmissive stone: per-channel refraction (dispersion), one jittered
+  // internal bounce per facet, looked up in the sharp room cube. Brightens the facets the way real brilliance does.
+  const fireMat = new THREE.ShaderMaterial({
+    uniforms: { uEnv: { value: cubeRT.texture }, uTint: { value: new THREE.Color(1, 1, 1) }, uStrength: { value: 1.25 } },
+    transparent: true, depthWrite: false, blending: THREE.AdditiveBlending,
+    vertexShader: /* glsl */`
+      varying vec3 vN, vP;
+      void main() {
+        vec4 p = vec4(position, 1.0); vec3 n = normal;
+        #ifdef USE_INSTANCING
+          p = instanceMatrix * p; n = mat3(instanceMatrix) * n;
+        #endif
+        vec4 wp = modelMatrix * p;
+        vP = wp.xyz; vN = normalize(mat3(modelMatrix) * n);
+        gl_Position = projectionMatrix * viewMatrix * wp;
+      }`,
+    fragmentShader: /* glsl */`
+      uniform samplerCube uEnv; uniform vec3 uTint; uniform float uStrength;
+      varying vec3 vN, vP;
+      float h1(vec3 p) { return fract(sin(dot(p, vec3(12.9898, 78.233, 37.719))) * 43758.5453); }
+      void main() {
+        vec3 V = normalize(vP - cameraPosition), N = normalize(vN);
+        float h = h1(floor(N * 9.0 + 0.5));
+        vec3 jit = normalize(vec3(h - 0.5, fract(h * 7.13) - 0.5, fract(h * 3.71) - 0.5));
+        vec3 Ni = normalize(-N + jit * 0.9);
+        vec3 col;
+        col.r = textureCube(uEnv, reflect(refract(V, N, 1.0 / 2.37), Ni)).r;
+        col.g = textureCube(uEnv, reflect(refract(V, N, 1.0 / 2.42), Ni)).g;
+        col.b = textureCube(uEnv, reflect(refract(V, N, 1.0 / 2.48), Ni)).b;
+        col = pow(col, vec3(1.8)) * (0.6 + 0.8 * h);
+        float fres = pow(1.0 - abs(dot(V, N)), 3.0);
+        col += textureCube(uEnv, reflect(V, N)).rgb * (0.12 + 0.5 * fres);
+        gl_FragColor = vec4(col * uTint * uStrength, 1.0);
+        #include <colorspace_fragment>
+      }`
+  });
+  const fire = new THREE.Mesh(gem.geo, fireMat); fire.position.copy(stoneMesh.position); fire.renderOrder = 2; head.add(fire);
+  const prongGeos = [];
+  for (let i = 0; i < 6; i++) {
+    const a = (i + 0.5) / 6 * Math.PI * 2, c = Math.cos(a), s = Math.sin(a);
+    const gy = 0.06 + gem.girdleY, r = gem.r;
+    const curve = new THREE.CatmullRomCurve3([
+      new THREE.Vector3(c * 0.07, -0.03, s * 0.07), new THREE.Vector3(c * 0.18, 0.1, s * 0.18),
+      new THREE.Vector3(c * (r + 0.02), gy - 0.02, s * (r + 0.02)), new THREE.Vector3(c * (r + 0.015), gy + 0.05, s * (r + 0.015)),
+      new THREE.Vector3(c * (r - 0.03), gy + 0.085, s * (r - 0.03))
+    ]);
+    const g = new THREE.TubeGeometry(curve, 24, 0.022, 10, false);
+    prongGeos.push(g);
+    head.add(new THREE.Mesh(g, metalMat));
+    const tip = new THREE.Mesh(tipGeo(), metalMat); tip.position.copy(curve.getPoint(1)); head.add(tip);
+  }
+  function tipGeo() { if (!tipGeo.g) tipGeo.g = new THREE.SphereGeometry(0.024, 12, 8); return tipGeo.g; }
+  const railGeo = new THREE.TorusGeometry(0.17, 0.016, 10, 48); railGeo.rotateX(Math.PI / 2);
+  const rail = new THREE.Mesh(railGeo, metalMat); rail.position.y = 0.13; head.add(rail);
+
+  // ---------- pavé shoulders ----------
+  const pave = brilliantGeometry(0.045, 12);
+  const PAVE = 8;
+  const paveMesh = new THREE.InstancedMesh(pave.geo, stoneMat, PAVE);
+  const sparkPos = [];
+  {
+    const m = new THREE.Matrix4(), q = new THREE.Quaternion(), up = new THREE.Vector3(0, 1, 0), dir = new THREE.Vector3(), p = new THREE.Vector3(), one = new THREE.Vector3(1, 1, 1);
+    for (let i = 0; i < PAVE; i++) {
+      const side = i < PAVE / 2 ? 1 : -1, k = i % (PAVE / 2);
+      const a = Math.PI / 2 + side * (0.36 + k * 0.105);
+      dir.set(Math.cos(a), Math.sin(a), 0);
+      p.copy(dir).multiplyScalar(Rout - 0.03);
+      q.setFromUnitVectors(up, dir);
+      paveMesh.setMatrixAt(i, m.compose(p, q, one));
+      sparkPos.push(p.clone().addScaledVector(dir, 0.05));
+    }
+  }
+  ring.add(paveMesh);
+  const paveFire = new THREE.InstancedMesh(pave.geo, fireMat, PAVE);
+  for (let i = 0; i < PAVE; i++) { const m = new THREE.Matrix4(); paveMesh.getMatrixAt(i, m); paveFire.setMatrixAt(i, m); }
+  paveFire.renderOrder = 2; ring.add(paveFire);
+
+  // ---------- sparkles: Points with procedural four-ray stars ----------
+  const SP = 14 + PAVE;
+  const sPos = new Float32Array(SP * 3), sPhase = new Float32Array(SP), sRate = new Float32Array(SP), sSize = new Float32Array(SP);
+  let seed = 7; const rnd = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
+  for (let i = 0; i < SP; i++) {
+    let v;
+    if (i < 14) {
+      const a = rnd() * Math.PI * 2, rr = gem.r * (0.35 + rnd() * 0.6);
+      v = new THREE.Vector3(Math.cos(a) * rr, head.position.y + 0.06 + gem.girdleY + 0.03 + rnd() * 0.06, Math.sin(a) * rr);
+      sSize[i] = 0.32 + rnd() * 0.3;
+    } else { v = sparkPos[i - 14]; sSize[i] = 0.14 + rnd() * 0.08; }
+    sPos.set([v.x, v.y, v.z], i * 3);
+    sPhase[i] = rnd() * 6.28; sRate[i] = 0.7 + rnd() * 1.6;
+  }
+  const sparkGeo = new THREE.BufferGeometry();
+  sparkGeo.setAttribute('position', new THREE.BufferAttribute(sPos, 3));
+  sparkGeo.setAttribute('aPhase', new THREE.BufferAttribute(sPhase, 1));
+  sparkGeo.setAttribute('aRate', new THREE.BufferAttribute(sRate, 1));
+  sparkGeo.setAttribute('aSize', new THREE.BufferAttribute(sSize, 1));
+  const sparkU = { uTime: { value: 2.0 }, uYaw: { value: 0 }, uScale: { value: 400 }, uTint: { value: new THREE.Color('#fff6e8') } };
+  const sparkMat = new THREE.ShaderMaterial({
+    uniforms: sparkU, transparent: true, depthWrite: false, depthTest: true, blending: THREE.AdditiveBlending,
+    vertexShader: /* glsl */`
+      attribute float aPhase, aRate, aSize; uniform float uTime, uYaw, uScale; varying float vI;
+      void main() {
+        vec4 mv = modelViewMatrix * vec4(position, 1.0);
+        // flashes depend on the facet angle (yaw) and a slow clock, so they pop as the ring turns
+        float f = cos(uYaw * (2.0 + aRate * 2.0) + aPhase + uTime * aRate * 0.9);
+        vI = pow(max(f, 0.0), 24.0);
+        gl_PointSize = aSize * uScale * (0.35 + vI) / -mv.z;
+        gl_Position = projectionMatrix * mv;
+      }`,
+    fragmentShader: /* glsl */`
+      uniform vec3 uTint; varying float vI;
+      void main() {
+        vec2 p = gl_PointCoord * 2.0 - 1.0;
+        float r = length(p);
+        float rays = max(0.0, 1.0 - abs(p.x) * 14.0) * (1.0 - abs(p.y)) + max(0.0, 1.0 - abs(p.y) * 14.0) * (1.0 - abs(p.x));
+        vec2 q = mat2(0.7071, -0.7071, 0.7071, 0.7071) * p;
+        rays += 0.45 * (max(0.0, 1.0 - abs(q.x) * 16.0) * (1.0 - abs(q.y) * 1.6) + max(0.0, 1.0 - abs(q.y) * 16.0) * (1.0 - abs(q.x) * 1.6));
+        float glow = exp(-r * r * 14.0);
+        float a = (max(rays, 0.0) * 0.9 + glow) * vI;
+        gl_FragColor = vec4(uTint * a, 1.0);
+        #include <colorspace_fragment>
+      }`
+  });
+  const sparks = new THREE.Points(sparkGeo, sparkMat); sparks.renderOrder = 10; sparks.frustumCulled = false;
+  ring.add(sparks);
+
+  // soft shadow under the ring
+  const shCanvas = document.createElement('canvas'); shCanvas.width = shCanvas.height = 128;
+  { const g = shCanvas.getContext('2d'); const grd = g.createRadialGradient(64, 64, 0, 64, 64, 64); grd.addColorStop(0, 'rgba(0,0,0,.55)'); grd.addColorStop(1, 'rgba(0,0,0,0)'); g.fillStyle = grd; g.fillRect(0, 0, 128, 128); }
+  const shTex = new THREE.CanvasTexture(shCanvas);
+  const shMat = new THREE.MeshBasicMaterial({ map: shTex, transparent: true, depthWrite: false });
+  const shGeo = new THREE.PlaneGeometry(1, 1);
+  const shadow = new THREE.Mesh(shGeo, shMat); shadow.rotation.x = -Math.PI / 2; shadow.position.y = -1.05; shadow.scale.set(2.2, 0.8, 1);
+  scene.add(shadow);
+
+  // ---------- state ----------
+  let yaw = -0.5, vel = spin, headScale = 1, headGoal = 1, dragging = false, lastX = 0, lastT = 0;
+  const metalGoal = new THREE.Color(METALS[metal][1]);
+  const attGoal = new THREE.Color(STONES[stone].att);
+  let distGoal = STONES[stone].dist;
+  const fireGoal = new THREE.Color(stone ? '#4f7bff' : '#ffffff');
+  fireMat.uniforms.uTint.value.copy(fireGoal);
+  const setMetal = i => { metalGoal.set(METALS[i][1]); if (!running) { metalMat.color.copy(metalGoal); render(); } };
+  const setCarat = ct => { headGoal = Math.cbrt(ct); if (!running) { headScale = headGoal; pose(); render(); } };
+  const setStone = i => { attGoal.set(STONES[i].att); distGoal = STONES[i].dist; fireGoal.set(i ? '#4f7bff' : '#ffffff'); if (!running) { fireMat.uniforms.uTint.value.copy(fireGoal); stoneMat.attenuationColor.copy(attGoal); stoneMat.attenuationDistance = distGoal; render(); } };
+  headScale = headGoal = Math.cbrt(carat);
+
+  const pose = () => {
+    ring.rotation.set(-0.12, yaw, 0);
+    head.scale.setScalar(headScale);
+    sparkU.uYaw.value = yaw;
+  };
+
+  const down = e => { dragging = true; lastX = e.clientX; lastT = performance.now(); canvas.setPointerCapture(e.pointerId); };
+  const move = e => {
+    if (!dragging) return;
+    const now = performance.now(), d = (e.clientX - lastX) * 0.01;
+    yaw += d; vel = d / Math.max(0.016, (now - lastT) / 1000); lastX = e.clientX; lastT = now;
+    if (!running) { pose(); render(); }
+  };
+  const up = e => { dragging = false; if (canvas.hasPointerCapture(e.pointerId)) canvas.releasePointerCapture(e.pointerId); };
+  canvas.addEventListener('pointerdown', down);
+  canvas.addEventListener('pointermove', move);
+  canvas.addEventListener('pointerup', up);
+  canvas.addEventListener('pointercancel', up);
+
+  const render = () => renderer.render(scene, camera);
+  let running = false;
+
+  const resize = () => {
+    const w = Math.max(1, container.clientWidth), h = Math.max(1, container.clientHeight);
+    renderer.setSize(w, h, false);
+    renderer.getDrawingBufferSize(bgMat.uniforms.uRes.value);
+    camera.aspect = w / h;
+    const vf = THREE.MathUtils.degToRad(camera.fov), t = Math.tan(vf / 2);
+    const dist = Math.max(2.95 / 2 / t, 2.4 / 2 / (t * camera.aspect));
+    camera.position.set(0, 0.5, dist);
+    camera.lookAt(0, 0.24, 0);
+    camera.updateProjectionMatrix();
+    sparkU.uScale.value = renderer.getDrawingBufferSize(new THREE.Vector2()).y / (2 * t);
+    pose(); render();
+  };
+  const ro = new ResizeObserver(resize);
+  ro.observe(container);
+
+  let last = performance.now(), visible = true;
+  const frame = now => {
+    const dt = Math.min((now - last) / 1000, 0.1); last = now;
+    if (!dragging) { vel += (spin - vel) * Math.min(1, dt * 1.2); yaw += vel * dt; }
+    sparkU.uTime.value += dt;
+    headScale += (headGoal - headScale) * Math.min(1, dt * 6);
+    const k = Math.min(1, dt * 4);
+    metalMat.color.lerp(metalGoal, k);
+    stoneMat.attenuationColor.lerp(attGoal, k);
+    stoneMat.attenuationDistance += (distGoal - stoneMat.attenuationDistance) * k;
+    fireMat.uniforms.uTint.value.lerp(fireGoal, k);
+    pose();
+    render();
+  };
+  const updateLoop = () => {
+    running = visible && !document.hidden && !reduceMotion;
+    if (running) last = performance.now();
+    renderer.setAnimationLoop(running ? frame : null);
+  };
+  const io = new IntersectionObserver(([entry]) => { visible = entry.isIntersecting; updateLoop(); });
+  io.observe(container);
+  document.addEventListener('visibilitychange', updateLoop);
+
+  resize();
+  updateLoop();
+
+  return {
+    setMetal, setCarat, setStone,
+    destroy() {
+      renderer.setAnimationLoop(null);
+      io.disconnect(); ro.disconnect();
+      document.removeEventListener('visibilitychange', updateLoop);
+      canvas.removeEventListener('pointerdown', down);
+      canvas.removeEventListener('pointermove', move);
+      canvas.removeEventListener('pointerup', up);
+      canvas.removeEventListener('pointercancel', up);
+      [bgGeo, bandGeo, gem.geo, pave.geo, railGeo, tipGeo.g, sparkGeo, shGeo, ...prongGeos].forEach(g => g.dispose());
+      [bgMat, metalMat, stoneMat, fireMat, sparkMat, shMat].forEach(m => m.dispose());
+      paveMesh.dispose(); paveFire.dispose(); shTex.dispose(); envTex.dispose(); cubeRT.dispose();
+      renderer.dispose();
+      canvas.remove();
+    }
+  };
+}
+
+const fx = mount(document.querySelector('[data-fx]'));
+const $ = id => document.getElementById(id);
+const PRICES = { 0.5: 1950, 0.75: 2980, 1: 4200, 1.5: 7850 };
+let ct = 1, stone = 0;
+const fmt = v => '£' + v.toLocaleString('en-GB');
+const update = () => {
+  const p = Math.round(PRICES[ct] * (stone ? 0.62 : 1) / 10) * 10;
+  $('price').textContent = $('price2').textContent = fmt(p);
+  document.querySelector('.buy .price span').textContent = `or 12 × ${fmt(Math.round(p / 12))}, 0% APR`;
+};
+const press = (sel, btn) => document.querySelectorAll(sel).forEach(b => b.setAttribute('aria-pressed', String(b === btn)));
+document.querySelectorAll('[data-metal]').forEach(b => b.addEventListener('click', () => { press('[data-metal]', b); const i = +b.dataset.metal; $('metalName').textContent = METALS[i][0]; fx.setMetal(i); }));
+document.querySelectorAll('[data-ct]').forEach(b => b.addEventListener('click', () => { press('[data-ct]', b); ct = +b.dataset.ct; update(); fx.setCarat(ct); }));
+document.querySelectorAll('[data-stone]').forEach(b => b.addEventListener('click', () => { press('[data-stone]', b); stone = +b.dataset.stone; update(); fx.setStone(stone); }));
+let n = 0;
+$('add').addEventListener('click', () => { $('n').textContent = ++n; $('add').textContent = 'Added to bag'; });
+</script>
+</body>
+</html>

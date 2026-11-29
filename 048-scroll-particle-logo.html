@@ -1,0 +1,381 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>048 · Particles to Logo</title>
+<!--
+@title Particles to Logo
+@category Scroll Animations
+@use Brand reveal / new identity launch page, a sticky particle cloud that assembles into the new logo as the story scrolls
+@prompt Create a scroll-driven brand reveal page for an audio hardware company's new identity in Three.js. A sticky full-screen canvas on a deep teal page holds 26,000 points: draw the invented logo (a notched ring, a centre dot, a small ear shape and a heavy wordmark) on a 2D canvas, sample its filled pixels for target positions, and give every particle a second home in a tilted, slowly turning spiral galaxy. A ShaderMaterial blends each particle from galaxy to logo with its own staggered delay as the scroll progress (read from the section's getBoundingClientRect and smoothed with a damped lerp) increases, flattens the depth and brightens the mark once it has settled, and pushes particles away from the cursor in the logo plane. Colors move from galaxy hues to a mint-to-amber gradient across the mark, with additive blending and size attenuation. Story chapters scroll over the scene on small cards. Make it website-ready: mount it into a container element with a ResizeObserver, cap the pixel ratio, pause rendering when it is off-screen or the tab is hidden, show a still frame for prefers-reduced-motion, and return a destroy() function that cleans everything up. One HTML file, Three.js from a CDN import map, no external assets.
+@tech Canvas pixel sampling for targets, per-particle staggered morph in a ShaderMaterial, spiral galaxy motion in the vertex shader, cursor repulsion, additive Points
+@stat 26,000 particles, 1 draw call
+@controls Scroll to pull the logo together · Move the cursor through the mark to scatter it · The galaxy turns when idle
+-->
+<style>
+  :root { --bg: #04191b; --ink: #effaf6; --muted: #93b5ae; --mint: #7cf5d3; --amber: #ffb56b; --card: rgba(4, 25, 27, .72); --line: rgba(124,245,211,.18); }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; background: var(--bg); color: var(--ink); font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+  a { color: inherit; text-decoration: none; }
+
+  .nav { position: absolute; top: 0; left: 0; right: 0; z-index: 10; display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 22px clamp(16px, 5vw, 64px); }
+  .logo { font-weight: 900; letter-spacing: .16em; font-size: 15px; display: flex; align-items: center; gap: 10px; }
+  .logo i { width: 22px; height: 22px; border-radius: 50%; border: 5px solid var(--mint); display: block; position: relative; }
+  .logo i::after { content: ""; position: absolute; inset: 3px; border-radius: 50%; background: var(--amber); }
+  .links { display: flex; gap: 26px; font-size: 14px; color: var(--muted); }
+  .btn { display: inline-flex; align-items: center; justify-content: center; padding: 13px 20px; border-radius: 999px; font-weight: 650; font-size: 15px; }
+  .btn.primary { background: var(--mint); color: #04191b; }
+  .btn.ghost { border: 1px solid var(--line); background: rgba(124,245,211,.05); }
+  .btn:focus-visible { outline: 2px solid var(--amber); outline-offset: 3px; }
+
+  .story { position: relative; }
+  .sticky { position: sticky; top: 0; height: 100vh; height: 100svh; overflow: hidden; background: radial-gradient(ellipse at 50% 45%, #0a2f30 0%, var(--bg) 65%); }
+  .fx { position: absolute; inset: 0; }
+  .fx canvas { display: block; width: 100%; height: 100%; }
+  .veil { position: absolute; inset: 0; pointer-events: none; background: linear-gradient(90deg, rgba(4,25,27,.7) 0%, rgba(4,25,27,0) 45%); opacity: var(--veil, 1); transition: opacity .4s; }
+  .count { position: absolute; right: clamp(16px, 5vw, 64px); bottom: 26px; font-family: ui-monospace, Menlo, Consolas, monospace; font-size: 12px; color: var(--muted); letter-spacing: .06em; }
+
+  .chapters { position: relative; z-index: 2; margin-top: -100vh; margin-top: -100svh; }
+  .chapter { min-height: 100vh; min-height: 100svh; display: flex; align-items: flex-end; padding: 100px clamp(16px, 5vw, 64px) 72px; }
+  .chapter.first { align-items: center; }
+  .hero-copy { max-width: 560px; }
+  .eyebrow { font-size: 12px; font-weight: 700; letter-spacing: .18em; text-transform: uppercase; color: var(--mint); margin: 0 0 20px; }
+  h1 { font-size: clamp(2.5rem, 5.6vw, 4.6rem); line-height: 1.02; letter-spacing: -0.04em; margin: 0 0 22px; font-weight: 800; text-wrap: balance; }
+  .sub { font-size: clamp(1rem, 1.5vw, 1.15rem); line-height: 1.6; color: var(--muted); max-width: 46ch; margin: 0 0 30px; }
+  .cta { display: flex; flex-wrap: wrap; gap: 12px; }
+  .card { max-width: 360px; background: var(--card); -webkit-backdrop-filter: blur(12px); backdrop-filter: blur(12px); border: 1px solid var(--line); border-radius: 18px; padding: 22px 24px; }
+  .card .k { font-family: ui-monospace, Menlo, Consolas, monospace; font-size: 12px; color: var(--amber); margin: 0 0 10px; letter-spacing: .08em; }
+  .card h2 { font-size: 1.5rem; letter-spacing: -0.02em; margin: 0 0 10px; line-height: 1.15; }
+  .card p { margin: 0; color: var(--muted); line-height: 1.6; font-size: 15px; }
+
+  .kit { padding: 96px clamp(16px, 5vw, 64px); background: #f3f7f5; color: #0c2426; }
+  .kit .eyebrow { color: #0f7a66; }
+  .kit h2 { font-size: clamp(2rem, 4vw, 3rem); letter-spacing: -0.03em; margin: 0 0 12px; }
+  .kit > p { color: #4f6a67; max-width: 56ch; line-height: 1.6; margin: 0 0 34px; }
+  .swatches { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 180px), 1fr)); gap: 14px; margin-bottom: 30px; }
+  .sw { border-radius: 16px; padding: 70px 18px 16px; font-size: 14px; font-weight: 600; display: grid; gap: 2px; border: 1px solid rgba(0,0,0,.06); }
+  .sw small { font-family: ui-monospace, Menlo, Consolas, monospace; font-weight: 500; opacity: .75; }
+  .kit .btn.primary { background: #0c2426; color: #fff; }
+  .kit .btn.ghost { border-color: #c6d4d1; background: transparent; }
+  footer { padding: 26px clamp(16px, 5vw, 64px); background: #f3f7f5; border-top: 1px solid #dbe5e2; color: #4f6a67; font-size: 13px; display: flex; flex-wrap: wrap; gap: 12px; justify-content: space-between; }
+
+  @media (max-width: 760px) {
+    .links, .count { display: none; }
+    .veil { background: linear-gradient(180deg, rgba(4,25,27,0) 45%, rgba(4,25,27,.75) 100%); }
+    .chapter { padding: 0 16px 36px; }
+    .chapter.first { align-items: flex-end; }
+    .card { max-width: none; width: 100%; }
+    .hero-copy { background: linear-gradient(180deg, rgba(4,25,27,0), rgba(4,25,27,.88) 16%); margin: 0 -16px -36px; padding: 44px 16px 36px; }
+  }
+</style>
+</head>
+<body>
+<nav class="nav" aria-label="Main">
+  <a class="logo" href="#"><i></i>FENNICK</a>
+  <div class="links"><a href="#">Speakers</a><a href="#">Amplifiers</a><a href="#">Journal</a><a href="#">Press</a></div>
+  <a class="btn ghost" href="#kit">Press kit</a>
+</nav>
+
+<section class="story" data-scroll>
+  <div class="sticky">
+    <div class="fx" data-fx aria-hidden="true"></div>
+    <div class="veil" aria-hidden="true"></div>
+    <div class="count" aria-hidden="true">26,000 particles · <span data-pct>0</span>% assembled</div>
+  </div>
+
+  <div class="chapters">
+    <div class="chapter first"><div class="hero-copy">
+      <p class="eyebrow">Fennick Audio · New identity</p>
+      <h1>Thirty years of sound. One new mark.</h1>
+      <p class="sub">Since 1994 we have built speakers and amplifiers by hand in a converted mill. This spring our name gets a sign worthy of the things we make. Scroll to watch it come together.</p>
+      <div class="cta"><a class="btn primary" href="#kit">Get the brand kit</a><a class="btn ghost" href="#">Read the design story</a></div>
+    </div></div>
+
+    <div class="chapter"><article class="card">
+      <p class="k">01 · NOISE</p>
+      <h2>Thirty years of logos</h2>
+      <p>Four wordmarks, two mascots and a badge nobody could read at speaker-grille size. We gathered all of them and started from the pieces.</p>
+    </article></div>
+
+    <div class="chapter"><article class="card">
+      <p class="k">02 · THE MARK</p>
+      <h2>A cone, a notch, an ear</h2>
+      <p>The ring is a speaker cone seen head-on. The notch and the small ear above it come from the fox that has been engraved on every amplifier since our first one.</p>
+    </article></div>
+
+    <div class="chapter"><article class="card">
+      <p class="k">03 · THE WORDMARK</p>
+      <h2>Letters cut like cabinets</h2>
+      <p>Heavy, square-shouldered letters with even spacing, so the name stays crisp when it is laser-etched 9 mm tall on a volume knob.</p>
+    </article></div>
+
+    <div class="chapter"><article class="card">
+      <p class="k">04 · LIVE</p>
+      <h2>On everything from 1 March</h2>
+      <p>New products ship with the new mark in March. Existing gear keeps its badge, and we will re-engrave older amps for free at the mill.</p>
+    </article></div>
+  </div>
+</section>
+
+<section class="kit" id="kit">
+  <p class="eyebrow">Brand kit</p>
+  <h2>Everything you need to use the new mark.</h2>
+  <p>Logo files, the color palette and usage rules for retailers, press and partners. Please leave clear space equal to the height of the centre dot around the mark.</p>
+  <div class="swatches">
+    <div class="sw" style="background:#04191b;color:#effaf6">Mill Teal<small>#04191B</small></div>
+    <div class="sw" style="background:#7cf5d3">Signal Mint<small>#7CF5D3</small></div>
+    <div class="sw" style="background:#ffb56b">Valve Amber<small>#FFB56B</small></div>
+    <div class="sw" style="background:#effaf6">Grille White<small>#EFFAF6</small></div>
+  </div>
+  <div class="cta"><a class="btn primary" href="#">Download kit (ZIP, 14 MB)</a><a class="btn ghost" href="#">Usage guidelines</a></div>
+</section>
+<footer><span>© 2026 Fennick Audio, a fictional company</span><span>press@fennick.example</span></footer>
+
+<script type="importmap">
+{
+  "imports": {
+    "three": "https://cdn.jsdelivr.net/npm/three@0.186.1/build/three.module.js",
+    "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.186.1/examples/jsm/"
+  }
+}
+</script>
+
+<script type="module">
+import * as THREE from 'three';
+
+/**
+ * Particles to logo: a galaxy of points assembles into a canvas-drawn logo as the section scrolls.
+ * Usage: const fx = mount(element, { section, count, colors, damping, onProgress }); later fx.destroy();
+ */
+function mount(container, {
+  section = container.closest('[data-scroll]') || document.body,
+  count = 26000,
+  colors = ['#7cf5d3', '#ffb56b', '#ff7aa8', '#2fb6a0'],
+  damping = 4,
+  onProgress = null
+} = {}) {
+  const reduceMotion = matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+  const renderer = new THREE.WebGLRenderer({ antialias: false, alpha: true, powerPreference: 'high-performance' });
+  renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+  container.appendChild(renderer.domElement);
+
+  const scene = new THREE.Scene();
+  const camera = new THREE.PerspectiveCamera(40, 1, 0.1, 100);
+  camera.position.set(0, 0, 16);
+
+  // ---- draw the logo and sample its pixels ----
+  const LW = 1200, LH = 760;
+  const c = document.createElement('canvas'); c.width = LW; c.height = LH;
+  const g = c.getContext('2d');
+  const cx = LW / 2, cy = 270;
+  g.fillStyle = '#fff';
+  g.beginPath(); g.arc(cx, cy, 210, 0, Math.PI * 2); g.arc(cx, cy, 142, 0, Math.PI * 2, true); g.fill('evenodd');
+  g.beginPath(); g.arc(cx, cy, 52, 0, Math.PI * 2); g.fill();
+  g.save(); g.globalCompositeOperation = 'destination-out';                 // notch cut into the ring
+  g.translate(cx, cy); g.rotate(-Math.PI / 4);
+  g.beginPath(); g.moveTo(-40, -232); g.lineTo(40, -232); g.lineTo(0, -128); g.closePath(); g.fill();
+  g.restore();
+  g.save(); g.translate(cx, cy); g.rotate(-Math.PI / 4);                     // the small "ear" above the notch
+  g.beginPath(); g.moveTo(-34, -248); g.lineTo(34, -248); g.lineTo(0, -318); g.closePath(); g.fill();
+  g.restore();
+  g.font = '900 150px system-ui, -apple-system, "Segoe UI", Roboto, sans-serif';
+  if ('letterSpacing' in g) g.letterSpacing = '18px';
+  const word = 'FENNICK', ww = g.measureText(word).width;
+  g.fillText(word, cx - ww / 2 + 9, 700);
+  const img = g.getImageData(0, 0, LW, LH).data;
+  const cand = [];
+  for (let y = 0; y < LH; y += 2) for (let x = 0; x < LW; x += 2) if (img[(y * LW + x) * 4 + 3] > 128) cand.push(x, y);
+
+  let seed = 48;
+  const rand = () => { seed = (seed * 16807) % 2147483647; return (seed - 1) / 2147483646; };
+
+  const aLogo = new Float32Array(count * 3), aChaos = new Float32Array(count * 3), aRand = new Float32Array(count * 4), aCol = new Float32Array(count * 3), aLogoCol = new Float32Array(count * 3);
+  const pal = colors.map(h => new THREE.Color(h));
+  const tmp = new THREE.Color();
+  const unit = 1 / LW;                        // logo spans 1 world unit wide before scaling
+  for (let i = 0; i < count; i++) {
+    const k = Math.floor(rand() * (cand.length / 2)) * 2;
+    const px = cand[k] + (rand() - 0.5) * 2, py = cand[k + 1] + (rand() - 0.5) * 2;
+    aLogo.set([(px - cx) * unit, -(py - LH / 2) * unit, (rand() - 0.5) * 0.03], i * 3);
+    // galaxy: three arms, radius r, angle θ, height h
+    const arm = Math.floor(rand() * 3), r = 0.5 + Math.pow(rand(), 0.85) * 7.6;
+    const th = arm * (Math.PI * 2 / 3) + r * 0.42 + (rand() - 0.5) * (0.9 - r * 0.04);
+    aChaos.set([r, th, (rand() - 0.5) * (1.6 - r * 0.08)], i * 3);
+    aRand.set([rand(), rand(), rand(), rand()], i * 4);
+    // galaxy colors: warm core, mint arms, pink sparkles
+    const f = Math.min(1, r / 7.6);
+    tmp.copy(pal[1]).lerp(pal[0], Math.min(1, f * 1.6)).lerp(pal[3], Math.max(0, f - 0.55));
+    if (rand() < 0.06) tmp.copy(pal[2]);
+    aCol.set([tmp.r, tmp.g, tmp.b], i * 3);
+    // logo colors: mint → amber across the mark, wordmark brighter
+    const lx = (px / LW), isWord = py > 470;
+    tmp.copy(pal[0]).lerp(pal[1], THREE.MathUtils.smoothstep(lx, 0.25, 0.75));
+    if (isWord) tmp.lerp(new THREE.Color('#effaf6'), 0.55);
+    aLogoCol.set([tmp.r, tmp.g, tmp.b], i * 3);
+  }
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.BufferAttribute(aLogo, 3));
+  geo.setAttribute('aChaos', new THREE.BufferAttribute(aChaos, 3));
+  geo.setAttribute('aRand', new THREE.BufferAttribute(aRand, 4));
+  geo.setAttribute('aCol', new THREE.BufferAttribute(aCol, 3));
+  geo.setAttribute('aLogoCol', new THREE.BufferAttribute(aLogoCol, 3));
+  geo.boundingSphere = new THREE.Sphere(new THREE.Vector3(), 20);
+
+  const uniforms = {
+    uTime: { value: 6 }, uForm: { value: 0 }, uSettle: { value: 0 }, uPR: { value: 1 },
+    uScale: { value: 7 }, uOffset: { value: new THREE.Vector2() }, uGal: { value: new THREE.Vector2() }, uPointer: { value: new THREE.Vector3(99, 99, 0) }, uHeight: { value: 800 }
+  };
+  const mat = new THREE.ShaderMaterial({
+    uniforms, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending,
+    vertexShader: /* glsl */`
+      attribute vec3 aChaos, aCol, aLogoCol; attribute vec4 aRand;
+      uniform float uTime, uForm, uSettle, uPR, uScale, uHeight; uniform vec2 uOffset, uGal; uniform vec3 uPointer;
+      varying vec3 vCol; varying float vA;
+      void main(){
+        // galaxy position: arms turn faster near the core; tilted toward the viewer
+        float r = aChaos.x;
+        float th = aChaos.y + uTime * 0.12 / (0.35 + r * 0.12);
+        vec3 gp = vec3(cos(th) * r, aChaos.z + sin(th * 2.0 + uTime * 0.5 + aRand.x * 6.28) * 0.12, sin(th) * r);
+        float ct = cos(1.05), st = sin(1.05);
+        gp = vec3(gp.x, gp.y * ct - gp.z * st, gp.y * st + gp.z * ct);
+        gp.xy += vec2(sin(uTime * 0.3 + aRand.y * 6.28), cos(uTime * 0.27 + aRand.z * 6.28)) * 0.08 + uGal;
+
+        // logo position, with depth that flattens once settled and a small shimmer
+        vec3 lp = position * uScale;
+        lp.z *= mix(3.5, 1.0, uSettle);
+        lp.xy += uOffset;
+        lp.xy += vec2(sin(uTime * 1.3 + aRand.w * 20.0), cos(uTime * 1.1 + aRand.x * 20.0)) * 0.012 * (1.0 - uSettle * 0.6);
+
+        float delay = (position.x + 0.5) * 0.34 + aRand.x * 0.21;   // sweeps in from left to right
+        float t = smoothstep(delay, delay + 0.45, uForm);
+        float e = t * t * (3.0 - 2.0 * t);
+        // swing in on a curve rather than a straight line
+        vec3 mid = mix(gp, lp, 0.5) + vec3(0.0, 0.0, 3.0 * (aRand.y - 0.3));
+        vec3 p = mix(mix(gp, mid, e), mix(mid, lp, e), e);
+
+        // cursor repulsion in the logo plane
+        vec2 d = p.xy - uPointer.xy;
+        float push = exp(-dot(d, d) * 1.6) * 0.75 * e;
+        p.xy += normalize(d + 1e-4) * push;
+        p.z += push * 1.5;
+
+        vec4 mv = modelViewMatrix * vec4(p, 1.0);
+        float size = mix(2.2 + aRand.z * 3.2, 1.5 + aRand.z * 0.9, e) * (1.0 + uSettle * 0.25);
+        gl_PointSize = size * uPR * (uHeight / 800.0) * (16.0 / -mv.z);
+        gl_Position = projectionMatrix * mv;
+        vCol = mix(aCol, aLogoCol, e);
+        vA = mix(0.7 + aRand.w * 0.5, 0.85 + uSettle * 0.15, e);
+      }`,
+    fragmentShader: /* glsl */`
+      varying vec3 vCol; varying float vA;
+      void main(){
+        float d = length(gl_PointCoord - 0.5);
+        float a = smoothstep(0.5, 0.1, d) * vA;
+        gl_FragColor = vec4(vCol * a, a);
+      }`
+  });
+  const points = new THREE.Points(geo, mat);
+  scene.add(points);
+
+  // ---- scroll & pointer ----
+  let target = 0, progress = 0, time = 6;
+  const readScroll = () => {
+    const r = section.getBoundingClientRect();
+    const vh = document.documentElement.clientHeight || innerHeight;
+    target = THREE.MathUtils.clamp(-r.top / Math.max(1, r.height - vh), 0, 1);
+  };
+  const ndc = new THREE.Vector2(9, 9), ray = new THREE.Raycaster(), plane = new THREE.Plane(new THREE.Vector3(0, 0, 1), 0), hit = new THREE.Vector3();
+  const pointerTarget = new THREE.Vector3(99, 99, 0);
+  const onPointer = e => {
+    const r = container.getBoundingClientRect();
+    ndc.set(((e.clientX - r.left) / r.width) * 2 - 1, -((e.clientY - r.top) / r.height) * 2 + 1);
+    ray.setFromCamera(ndc, camera);
+    if (ray.ray.intersectPlane(plane, hit)) pointerTarget.copy(hit);
+    if (reduceMotion) { uniforms.uPointer.value.copy(pointerTarget); render(); }
+  };
+  const onLeave = () => { pointerTarget.set(99, 99, 0); };
+  window.addEventListener('pointermove', onPointer, { passive: true });
+  document.addEventListener('pointerleave', onLeave);
+
+  let lastPct = -1;
+  const update = () => {
+    uniforms.uForm.value = THREE.MathUtils.smoothstep(progress, 0.05, 0.6);
+    uniforms.uSettle.value = THREE.MathUtils.smoothstep(progress, 0.62, 0.85);
+    uniforms.uTime.value = time;
+    points.rotation.y = (1 - uniforms.uSettle.value) * 0.25 * Math.sin(time * 0.1);
+    const pct = Math.round(uniforms.uForm.value * 100);
+    if (onProgress && pct !== lastPct) { lastPct = pct; onProgress(pct, progress); }
+  };
+
+  const render = () => renderer.render(scene, camera);
+  const resize = () => {
+    const w = Math.max(1, container.clientWidth), h = Math.max(1, container.clientHeight);
+    renderer.setSize(w, h, false);
+    uniforms.uPR.value = renderer.getPixelRatio(); uniforms.uHeight.value = h;
+    camera.aspect = w / h;
+    const narrow = camera.aspect < 0.8;
+    camera.fov = narrow ? 58 : 40;
+    camera.updateProjectionMatrix();
+    const visH = 2 * camera.position.z * Math.tan(THREE.MathUtils.degToRad(camera.fov / 2)), visW = visH * camera.aspect;
+    // logo: centred and lifted above the chapter cards; wider on phones
+    uniforms.uScale.value = narrow ? visW * 0.84 : Math.min(visW * 0.4, visH * 0.62 * (LW / LH));
+    uniforms.uOffset.value.set(narrow ? 0 : visW * 0.06, narrow ? visH * 0.17 : visH * 0.1);
+    uniforms.uGal.value.set(narrow ? 0 : visW * 0.16, narrow ? visH * 0.16 : 0);
+    readScroll(); if (reduceMotion) progress = target;
+    update(); render();
+  };
+  const ro = new ResizeObserver(resize); ro.observe(container);
+
+  let raf = 0;
+  const onScroll = () => {
+    readScroll();
+    if (reduceMotion && !raf) raf = requestAnimationFrame(() => { raf = 0; progress = target; update(); render(); });
+  };
+  window.addEventListener('scroll', onScroll, { passive: true });
+
+  let last = performance.now(), visible = true;
+  const frame = now => {
+    const dt = Math.min((now - last) / 1000, 0.1); last = now;
+    time += dt;
+    progress += (target - progress) * (1 - Math.exp(-dt * damping));
+    uniforms.uPointer.value.lerp(pointerTarget, 1 - Math.exp(-dt * 6));
+    update(); render();
+  };
+  const updateLoop = () => {
+    const run = visible && !document.hidden && !reduceMotion;
+    if (run) last = performance.now();
+    renderer.setAnimationLoop(run ? frame : null);
+  };
+  const io = new IntersectionObserver(([entry]) => { visible = entry.isIntersecting; updateLoop(); });
+  io.observe(container);
+  document.addEventListener('visibilitychange', updateLoop);
+
+  readScroll(); progress = target;
+  resize();
+  updateLoop();
+
+  return {
+    destroy() {
+      renderer.setAnimationLoop(null);
+      cancelAnimationFrame(raf);
+      io.disconnect(); ro.disconnect();
+      document.removeEventListener('visibilitychange', updateLoop);
+      window.removeEventListener('scroll', onScroll);
+      window.removeEventListener('pointermove', onPointer);
+      document.removeEventListener('pointerleave', onLeave);
+      geo.dispose(); mat.dispose();
+      renderer.dispose();
+      renderer.domElement.remove();
+    }
+  };
+}
+
+const pctEl = document.querySelector('[data-pct]'), veil = document.querySelector('.veil');
+mount(document.querySelector('[data-fx]'), {
+  onProgress: (pct, p) => { pctEl.textContent = pct; veil.style.setProperty('--veil', p < 0.12 ? 1 : 0.35); }
+});
+</script>
+</body>
+</html>

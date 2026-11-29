@@ -1,0 +1,407 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>081 · Morph Loader</title>
+<!--
+@title Morph Loader
+@category UI & Micro-interactions
+@use Full-page preloader for a studio portfolio that counts to 100%, then hands its shape off to the hero
+@prompt Build a page preloader for a brand studio portfolio in Three.js. A dark overlay shows a large HTML percentage counter (a progressbar with aria-valuenow) while a glossy coral shape morphs between a rounded cube, a twisted flower, an octahedron and a wobbling sphere: one SphereGeometry displaced in a ShaderMaterial vertex shader, with normals recomputed from neighbouring points, circled by a thin TorusGeometry ring that fills with progress. At 100% the overlay wipes up with a CSS clip-path and the shape flies onto an HTML anchor in the hero, where it keeps morphing, tilts toward the cursor and morphs again on click. A Replay intro button replays it all in about 2.5 seconds. Make it website-ready: mount it into a container element with a ResizeObserver, cap the pixel ratio, pause rendering when it is off-screen or the tab is hidden, show a still frame for prefers-reduced-motion, and return a destroy() function that cleans everything up. One HTML file, Three.js from a CDN import map, no external assets.
+@tech ShaderMaterial vertex morphing, finite-difference normals, progress ring shader, DOM-anchored camera mapping
+@stat 1 sphere of 19,481 vertices + 1 ring of 2,313 vertices, 2 draw calls
+@controls Loads to 100% and reveals the page on its own · Click the shape to morph it · Replay intro button
+-->
+<style>
+  :root { --night: #16121c; --cream: #f3ede3; --paper: #fbf7f0; --ink: #1d1814; --muted: #6c6157; --accent: #d94f2b; --line: rgba(29,24,20,.14); }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; background: var(--cream); color: var(--ink); font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+  body.is-loading { overflow: hidden; }
+  a { color: inherit; text-decoration: none; }
+
+  .stage { position: relative; min-height: 100vh; min-height: 100svh; overflow: hidden; isolation: isolate; }
+  .fx { position: absolute; inset: 0; z-index: 30; pointer-events: none; }
+  .fx canvas { display: block; width: 100%; height: 100%; }
+
+  /* Preloader overlay */
+  .loader { position: absolute; inset: 0; z-index: 20; background: var(--night); color: #f6efe6; display: grid; grid-template-rows: auto 1fr auto; padding: 22px clamp(16px, 5vw, 64px) clamp(20px, 4vw, 44px);
+    clip-path: inset(0 0 0 0); transition: clip-path .7s cubic-bezier(.76, 0, .24, 1), visibility 0s linear 0s; }
+  .loader.done { clip-path: inset(0 0 100% 0); visibility: hidden; transition: clip-path .7s cubic-bezier(.76, 0, .24, 1), visibility 0s linear .7s; }
+  .loader.instant { transition: none; }
+  .loader-top { display: flex; justify-content: space-between; font-size: 13px; color: #b8aca2; letter-spacing: .02em; }
+  .loader-top b { color: #f6efe6; font-weight: 700; letter-spacing: -0.01em; font-size: 16px; }
+  .loader-bottom { display: flex; justify-content: space-between; align-items: flex-end; gap: 16px; }
+  .pct { font-size: clamp(4rem, 13vw, 9.5rem); font-weight: 720; letter-spacing: -0.06em; line-height: .82; font-variant-numeric: tabular-nums; margin: 0; }
+  .pct small { font-size: .32em; letter-spacing: 0; font-weight: 600; color: #ff9b73; margin-left: .08em; vertical-align: top; }
+  .loader-note { font-size: 13px; color: #b8aca2; text-align: right; line-height: 1.5; margin: 0; }
+
+  /* Page */
+  .page { position: relative; z-index: 1; min-height: 100vh; min-height: 100svh; display: grid; grid-template-rows: auto 1fr auto; }
+  .nav { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 22px clamp(16px, 5vw, 64px); }
+  .logo { font-weight: 800; letter-spacing: -0.03em; font-size: 19px; display: flex; align-items: center; gap: 10px; }
+  .logo i { width: 20px; height: 20px; border-radius: 6px 50% 50% 50%; background: linear-gradient(135deg, #ff7a45, #d8336f); display: block; }
+  .links { display: flex; gap: 28px; font-size: 14px; color: var(--muted); }
+  .links a:hover { color: var(--ink); }
+  .btn { display: inline-flex; align-items: center; gap: 8px; padding: 13px 20px; border-radius: 999px; font-weight: 600; font-size: 15px; border: 0; font: inherit; cursor: pointer; }
+  .btn.primary { background: var(--ink); color: var(--paper); }
+  .btn.ghost { border: 1px solid var(--line); background: transparent; color: var(--ink); }
+  .btn:focus-visible, .replay:focus-visible, a:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+
+  .hero { display: grid; grid-template-columns: minmax(0, 1.1fr) minmax(0, .9fr); align-items: center; gap: clamp(16px, 4vw, 56px); padding: 8px clamp(16px, 5vw, 64px) 24px; }
+  .eyebrow { font-size: 13px; letter-spacing: .08em; text-transform: uppercase; color: var(--accent); font-weight: 650; margin: 0 0 18px; }
+  h1 { font-size: clamp(2.4rem, 5.6vw, 4.6rem); line-height: 1.02; letter-spacing: -0.04em; margin: 0 0 20px; font-weight: 760; text-wrap: balance; }
+  .sub { font-size: clamp(1rem, 1.5vw, 1.15rem); line-height: 1.6; color: var(--muted); max-width: 50ch; margin: 0 0 30px; }
+  .cta { display: flex; flex-wrap: wrap; gap: 12px; }
+  .hero-visual { position: relative; width: min(100%, 500px); aspect-ratio: 1; justify-self: center; }
+  .hero-visual::before { content: ""; position: absolute; inset: 6%; border-radius: 50%; background: radial-gradient(circle at 50% 42%, #fffaf2 0%, rgba(255,250,242,.6) 45%, rgba(255,250,242,0) 70%); }
+  .hero-visual::after { content: ""; position: absolute; left: 26%; right: 26%; bottom: 9%; height: 7%; border-radius: 50%; background: radial-gradient(ellipse at center, rgba(90,40,20,.22), rgba(90,40,20,0) 70%); }
+  .caption { position: absolute; right: 0; bottom: 0; font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; }
+
+  .strip { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px 24px; padding: 18px clamp(16px, 5vw, 64px) 22px; border-top: 1px solid var(--line); font-size: 13px; color: var(--muted); }
+  .strip span b { color: var(--ink); font-weight: 600; }
+  .replay { display: inline-flex; align-items: center; gap: 8px; font: inherit; font-size: 13px; font-weight: 600; color: var(--ink); background: var(--paper); border: 1px solid var(--line); border-radius: 999px; padding: 9px 14px; cursor: pointer; }
+  .replay svg { width: 14px; height: 14px; }
+
+  @media (max-width: 760px) {
+    .links { display: none; }
+    .nav .btn { padding: 10px 14px; font-size: 14px; }
+    .hero { grid-template-columns: 1fr; gap: 8px; padding-top: 0; }
+    .hero-visual { order: -1; width: min(70vw, 290px); }
+    .caption { display: none; }
+  }
+</style>
+</head>
+<body class="is-loading">
+<div class="stage">
+  <div class="fx" data-fx aria-hidden="true"></div>
+
+  <div class="loader" id="loader" role="progressbar" aria-label="Loading Morrow studio" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
+    <div class="loader-top"><b>Morrow</b><span>Brand &amp; motion studio</span></div>
+    <div></div>
+    <div class="loader-bottom">
+      <p class="pct"><span id="pct">0</span><small>%</small></p>
+      <p class="loader-note">Loading selected work<br>2019 — 2026</p>
+    </div>
+  </div>
+
+  <div class="page" id="page" inert>
+    <header class="nav">
+      <a class="logo" href="#"><i></i>Morrow</a>
+      <nav class="links" aria-label="Main"><a href="#">Work</a><a href="#">Studio</a><a href="#">Journal</a><a href="#">Contact</a></nav>
+      <a class="btn ghost" href="#">Start a project</a>
+    </header>
+
+    <main class="hero">
+      <div class="copy">
+        <p class="eyebrow">Brand &amp; motion studio · Est. 2014</p>
+        <h1>Identities that move as well as they look.</h1>
+        <p class="sub">Morrow designs brand systems, typefaces and motion languages for product companies, from the first sketch to the four-hundredth screen.</p>
+        <div class="cta">
+          <a class="btn primary" href="#">See selected work</a>
+          <a class="btn ghost" href="#">Our process</a>
+        </div>
+      </div>
+      <div class="hero-visual" aria-hidden="true"><span class="caption">Fig. 01: shape study, tap to morph</span></div>
+    </main>
+
+    <footer class="strip">
+      <span>Recent: <b>Northfold</b> · <b>Pellucid Labs</b> · <b>Aster &amp; Vine</b> · <b>Kettle Audio</b></span>
+      <button class="replay" id="replay" type="button">
+        <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M2.5 8a5.5 5.5 0 1 0 1.7-4"/><path d="M2.5 2.5v3.2h3.2"/></svg>
+        Replay intro
+      </button>
+    </footer>
+  </div>
+</div>
+
+<script type="importmap">
+{
+  "imports": {
+    "three": "https://cdn.jsdelivr.net/npm/three@0.186.1/build/three.module.js",
+    "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.186.1/examples/jsm/"
+  }
+}
+</script>
+
+<script type="module">
+import * as THREE from 'three';
+
+/**
+ * Morphing preloader shape that flies into the hero when loading completes.
+ * Usage: const fx = mount(el, { anchor, colors }); fx.setProgress(0..1); fx.reveal(); fx.reset(); fx.destroy();
+ */
+function mount(container, { anchor = null, colors = ['#ff6a3d', '#ffc27a', '#d23a72'], speed = 1 } = {}) {
+  const reduceMotion = matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+  const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
+  renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+  renderer.setClearColor(0x000000, 0);
+  container.appendChild(renderer.domElement);
+
+  const scene = new THREE.Scene();
+  const camera = new THREE.PerspectiveCamera(30, 1, 0.1, 50);
+  camera.position.set(0, 0, 10);
+
+  const uniforms = {
+    uTime: { value: 3 },
+    uMorph: { value: 0.5 },
+    uC1: { value: new THREE.Color(colors[0]) },
+    uC2: { value: new THREE.Color(colors[1]) },
+    uC3: { value: new THREE.Color(colors[2]) }
+  };
+
+  const blobMat = new THREE.ShaderMaterial({
+    uniforms,
+    vertexShader: /* glsl */`
+      uniform float uTime, uMorph;
+      varying vec3 vN, vV;
+      // four star-shaped radius functions of a unit direction
+      float radiusOf(vec3 d) {
+        vec3 a = abs(d);
+        float cube = 0.84 / pow(pow(a.x, 5.0) + pow(a.y, 5.0) + pow(a.z, 5.0), 0.2);
+        float s = length(d.xz);
+        float flower = 0.93 + 0.2 * s * s * cos(6.0 * atan(d.z, d.x) + d.y * 2.4);
+        float octa = 1.08 / pow(pow(a.x, 1.3) + pow(a.y, 1.3) + pow(a.z, 1.3), 0.769);
+        float blob = 1.0 + 0.09 * sin(d.x * 3.1 + uTime * 1.3) * sin(d.y * 2.7 - uTime * 1.1) + 0.06 * sin(d.z * 4.3 + uTime * 0.9);
+        float ph = mod(uMorph, 4.0);
+        float seg = floor(ph);
+        float f = smoothstep(0.3, 0.7, ph - seg);
+        vec4 r = vec4(cube, flower, octa, blob);
+        float ra = seg < 0.5 ? r.x : seg < 1.5 ? r.y : seg < 2.5 ? r.z : r.w;
+        float rb = seg < 0.5 ? r.y : seg < 1.5 ? r.z : seg < 2.5 ? r.w : r.x;
+        return mix(ra, rb, f);
+      }
+      vec3 surf(vec3 d) { return d * radiusOf(d); }
+      void main() {
+        vec3 d = normalize(position);
+        vec3 up = abs(d.y) < 0.99 ? vec3(0.0, 1.0, 0.0) : vec3(1.0, 0.0, 0.0);
+        vec3 t1 = normalize(cross(up, d));
+        vec3 t2 = cross(d, t1);
+        vec3 p = surf(d);
+        vec3 n = normalize(cross(surf(normalize(d + t1 * 0.012)) - p, surf(normalize(d + t2 * 0.012)) - p));
+        vec4 mv = modelViewMatrix * vec4(p, 1.0);
+        vN = normalize(normalMatrix * n);
+        vV = -mv.xyz;
+        gl_Position = projectionMatrix * mv;
+      }
+    `,
+    fragmentShader: /* glsl */`
+      uniform vec3 uC1, uC2, uC3;
+      varying vec3 vN, vV;
+      void main() {
+        vec3 n = normalize(vN);
+        vec3 v = normalize(vV);
+        vec3 L = normalize(vec3(-0.55, 0.75, 0.6));
+        float ndl = dot(n, L);
+        vec3 base = mix(uC3, uC1, smoothstep(-0.9, 0.25, n.y + n.x * 0.35));
+        base = mix(base, uC2, smoothstep(0.35, 1.0, ndl) * 0.85);
+        vec3 col = base * (0.38 + 0.72 * (ndl * 0.5 + 0.5));
+        col += pow(max(dot(n, normalize(L + v)), 0.0), 70.0) * 0.6;
+        float fr = pow(1.0 - max(dot(n, v), 0.0), 3.0);
+        col += fr * mix(uC2, vec3(1.0), 0.35) * 0.4;
+        col += uC3 * max(-n.y, 0.0) * 0.12;
+        gl_FragColor = vec4(col, 1.0);
+        #include <colorspace_fragment>
+      }
+    `
+  });
+  const blobGeo = new THREE.SphereGeometry(1, 160, 120);
+  const blob = new THREE.Mesh(blobGeo, blobMat);
+
+  // Thin progress ring around the shape
+  const ringUniforms = { uProgress: { value: 0 }, uOpacity: { value: 1 }, uColor: { value: new THREE.Color('#f6efe6') } };
+  const ringMat = new THREE.ShaderMaterial({
+    uniforms: ringUniforms,
+    transparent: true,
+    depthWrite: false,
+    vertexShader: /* glsl */`
+      varying float vA;
+      void main() {
+        float a = atan(position.x, position.y) / 6.2831853;
+        vA = a < 0.0 ? a + 1.0 : a;
+        gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+      }
+    `,
+    fragmentShader: /* glsl */`
+      uniform float uProgress, uOpacity;
+      uniform vec3 uColor;
+      varying float vA;
+      void main() {
+        float filled = step(vA, uProgress);
+        gl_FragColor = vec4(uColor, (0.14 + 0.86 * filled) * uOpacity);
+        #include <colorspace_fragment>
+      }
+    `
+  });
+  const ringGeo = new THREE.TorusGeometry(1.75, 0.012, 8, 256);
+  const ring = new THREE.Mesh(ringGeo, ringMat);
+
+  const group = new THREE.Group();
+  group.add(blob, ring);
+  scene.add(group);
+
+  // Layout: loader position (center) and hero position (anchor element), both in world units
+  const center = { x: 0, y: 0, s: 1 };
+  const hero = { x: 0, y: 0, s: 1 };
+  const measure = () => {
+    const r = container.getBoundingClientRect();
+    const worldH = 2 * Math.tan(THREE.MathUtils.degToRad(camera.fov / 2)) * camera.position.z;
+    const k = worldH / Math.max(1, r.height);              // world units per CSS pixel
+    center.x = 0; center.y = 0.04 * worldH;
+    center.s = Math.min(r.width * 0.3, r.height * 0.2) * k;
+    if (anchor) {
+      const a = anchor.getBoundingClientRect();
+      hero.x = (a.left + a.width / 2 - r.left - r.width / 2) * k;
+      hero.y = -(a.top + a.height / 2 - r.top - r.height / 2) * k;
+      hero.s = Math.min(a.width, a.height) * 0.3 * k;
+    } else { Object.assign(hero, center); }
+  };
+
+  // State
+  let state = 'loading';         // loading | reveal | idle
+  let progress = 0, revealT = 0, extraMorph = 0, spin = 0;
+  const tilt = new THREE.Vector2(), tiltTarget = new THREE.Vector2();
+
+  const place = () => {
+    const e = state === 'loading' ? 0 : state === 'idle' ? 1 : (revealT < 0.5 ? 4 * revealT ** 3 : 1 - (-2 * revealT + 2) ** 3 / 2);
+    group.position.set(THREE.MathUtils.lerp(center.x, hero.x, e), THREE.MathUtils.lerp(center.y, hero.y, e), 0);
+    const pop = state === 'reveal' ? Math.sin(revealT * Math.PI) * 0.12 : 0;
+    group.scale.setScalar(THREE.MathUtils.lerp(center.s, hero.s, e) * (1 + pop));
+    ringUniforms.uProgress.value = progress;
+    ringUniforms.uOpacity.value = Math.max(0, 1 - e * 2.5);
+    ring.visible = ringUniforms.uOpacity.value > 0.001;
+  };
+
+  const onPointerMove = e => {
+    if (!anchor) return;
+    const a = anchor.getBoundingClientRect();
+    tiltTarget.set(THREE.MathUtils.clamp((e.clientX - a.left) / a.width * 2 - 1, -1.5, 1.5), THREE.MathUtils.clamp((e.clientY - a.top) / a.height * 2 - 1, -1.5, 1.5));
+  };
+  const onPointerDown = e => {
+    if (!anchor || state !== 'idle') return;
+    const a = anchor.getBoundingClientRect();
+    if (e.clientX >= a.left && e.clientX <= a.right && e.clientY >= a.top && e.clientY <= a.bottom) {
+      extraMorph += 1;
+      if (reduceMotion) { uniforms.uMorph.value = Math.round(uniforms.uMorph.value - 0.5) + 1.5; extraMorph = 0; render(); }
+    }
+  };
+  window.addEventListener('pointermove', onPointerMove, { passive: true });
+  window.addEventListener('pointerdown', onPointerDown);
+
+  const render = () => { place(); renderer.render(scene, camera); };
+
+  const resize = () => {
+    const w = Math.max(1, container.clientWidth), h = Math.max(1, container.clientHeight);
+    renderer.setSize(w, h, false);
+    camera.aspect = w / h;
+    camera.updateProjectionMatrix();
+    measure();
+    render();
+  };
+  const ro = new ResizeObserver(resize);
+  ro.observe(container);
+  if (anchor) ro.observe(anchor);
+
+  let last = performance.now(), visible = true;
+  const frame = now => {
+    const dt = Math.min(Math.max((now - last) / 1000, 0), 0.1); last = now;
+    uniforms.uTime.value += dt * speed;
+    const rate = state === 'loading' ? 0.75 + progress * 0.9 : 0.16;
+    const step = Math.min(extraMorph, dt * 2.4);
+    extraMorph -= step;
+    uniforms.uMorph.value += dt * rate * speed + step;
+    if (state === 'reveal') {
+      revealT = Math.min(1, revealT + dt / 0.85);
+      if (revealT >= 1) state = 'idle';
+    }
+    spin += dt * (state === 'loading' ? 0.9 : 0.25) * speed;
+    tilt.lerp(state === 'idle' ? tiltTarget : tilt.set(0, 0), Math.min(1, dt * 3));
+    blob.rotation.set(0.35 + tilt.y * 0.35, spin + tilt.x * 0.5, 0.12);
+    render();
+  };
+  const updateLoop = () => {
+    const run = visible && !document.hidden && !reduceMotion;
+    if (run) last = performance.now();
+    renderer.setAnimationLoop(run ? frame : null);
+  };
+  const io = new IntersectionObserver(([entry]) => { visible = entry.isIntersecting; updateLoop(); });
+  io.observe(container);
+  document.addEventListener('visibilitychange', updateLoop);
+
+  blob.rotation.set(0.35, 0.6, 0.12);
+  resize();
+  updateLoop();
+
+  return {
+    setProgress(p) { progress = THREE.MathUtils.clamp(p, 0, 1); if (reduceMotion) render(); },
+    reveal() {
+      measure();
+      progress = 1;
+      if (reduceMotion) { state = 'idle'; revealT = 1; render(); return; }
+      state = 'reveal'; revealT = 0;
+    },
+    reset() { state = 'loading'; progress = 0; revealT = 0; tiltTarget.set(0, 0); measure(); render(); },
+    destroy() {
+      renderer.setAnimationLoop(null);
+      io.disconnect();
+      ro.disconnect();
+      document.removeEventListener('visibilitychange', updateLoop);
+      window.removeEventListener('pointermove', onPointerMove);
+      window.removeEventListener('pointerdown', onPointerDown);
+      blobGeo.dispose(); blobMat.dispose();
+      ringGeo.dispose(); ringMat.dispose();
+      renderer.dispose();
+      renderer.domElement.remove();
+    }
+  };
+}
+
+// Page wiring: a simulated load (swap in your real asset progress) that reveals the page.
+const reduce = matchMedia('(prefers-reduced-motion: reduce)').matches;
+const loader = document.getElementById('loader');
+const pctEl = document.getElementById('pct');
+const page = document.getElementById('page');
+const replayBtn = document.getElementById('replay');
+const fx = mount(document.querySelector('[data-fx]'), { anchor: document.querySelector('.hero-visual') });
+
+let raf = 0;
+function playIntro(fromButton = false) {
+  cancelAnimationFrame(raf);
+  document.body.classList.add('is-loading');
+  page.inert = true;
+  loader.classList.add('instant');
+  loader.classList.remove('done');
+  void loader.offsetWidth;
+  loader.classList.remove('instant');
+  fx.reset();
+  const dur = reduce ? 200 : 1250;
+  const t0 = performance.now();
+  let shown = 0;
+  const tick = now => {
+    const t = Math.min(1, (now - t0) / dur);
+    // eased fake progress with a couple of small stalls, never going backwards
+    const p = Math.min(1, t * t * (3 - 2 * t) + 0.05 * Math.sin(t * Math.PI * 3) * t * (1 - t) * 4);
+    shown = Math.max(shown, Math.round(p * 100));
+    if (t >= 1) shown = 100;
+    pctEl.textContent = shown;
+    loader.setAttribute('aria-valuenow', shown);
+    fx.setProgress(shown / 100);
+    if (t < 1) raf = requestAnimationFrame(tick);
+    else finish(fromButton);
+  };
+  raf = requestAnimationFrame(tick);
+}
+function finish(fromButton) {
+  if (reduce) loader.classList.add('instant');
+  loader.classList.add('done');
+  document.body.classList.remove('is-loading');
+  page.inert = false;
+  fx.reveal();
+  if (fromButton) replayBtn.focus({ preventScroll: true });
+}
+replayBtn.addEventListener('click', () => playIntro(true));
+playIntro();
+</script>
+</body>
+</html>

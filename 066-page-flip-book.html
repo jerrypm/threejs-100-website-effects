@@ -1,0 +1,568 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>066 · Flip Book</title>
+<!--
+@title Flip Book
+@category Cards & Galleries
+@use Catalogue or magazine page, an interactive printed catalogue with a table of contents
+@prompt Make an interactive flip-book catalogue for a kitchenware brand in Three.js. Six sheets, each a PlaneGeometry with 48 segments, are bent in a ShaderMaterial vertex shader along a circular arc whose spine angle lags the edge, so pages lift, curl and land; gl_FrontFacing picks the front or back CanvasTexture, and the shader shades the curl, the gutter and a moving shadow on the pages below. Paint the twelve pages on 2D canvases (stand-ins for the real catalogue artwork). Click or drag a page (touch-action: pan-y), or use HTML prev/next buttons, arrow keys or the HTML contents list; when idle the corner peels gently. Make it website-ready: mount it into a container element with a ResizeObserver, cap the pixel ratio, pause rendering when it is off-screen or the tab is hidden, show a still frame for prefers-reduced-motion, and return a destroy() function that cleans everything up. One HTML file, Three.js from a CDN import map, no external assets.
+@tech Vertex-shader page curl (circular arc bend), gl_FrontFacing double-sided pages, CanvasTexture page art, spring-driven flips, Raycaster drag
+@stat 6 sheets x 98 vertices + shadow plane, 7 draw calls, 12 page textures
+@controls Click or drag a page to turn it · Prev/next buttons and arrow keys · Table of contents jumps to a spread
+-->
+<style>
+  :root { --bg: #dde4ea; --ink: #1d2a3a; --muted: #56657a; --accent: #d1572b; --card: #f6f8fa; --line: rgba(29,42,58,.14); }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; background: var(--bg); color: var(--ink); font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+  a { color: inherit; text-decoration: none; }
+  button { font: inherit; color: inherit; }
+
+  .catalog { min-height: 100vh; min-height: 100svh; display: flex; flex-direction: column; }
+  .nav { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 20px clamp(16px, 4vw, 48px); }
+  .logo { font-family: ui-serif, Georgia, serif; font-weight: 700; font-size: 22px; display: flex; align-items: center; gap: 10px; }
+  .logo i { width: 24px; height: 24px; border-radius: 50%; background: var(--accent); display: block; box-shadow: inset -6px -4px 0 rgba(0,0,0,.18); }
+  .links { display: flex; gap: 26px; font-size: 14px; color: var(--muted); }
+  .links a:hover, .links a[aria-current] { color: var(--ink); }
+  .cart { border: 1px solid var(--line); padding: 9px 14px; border-radius: 999px; font-size: 14px; font-weight: 600; background: var(--card); }
+
+  .wrap { flex: 1; display: grid; grid-template-columns: minmax(280px, 0.72fr) minmax(0, 1.6fr); gap: 24px clamp(20px, 3vw, 48px); align-items: center; padding: 8px clamp(16px, 4vw, 48px) 40px; }
+  .eyebrow { font-size: 13px; letter-spacing: .14em; text-transform: uppercase; font-weight: 600; color: var(--accent); margin: 0 0 14px; }
+  h1 { font-family: ui-serif, Georgia, serif; font-size: clamp(2.2rem, 4.2vw, 3.6rem); line-height: 1.02; letter-spacing: -0.02em; margin: 0 0 16px; font-weight: 600; }
+  .lede { color: var(--muted); line-height: 1.6; margin: 0 0 24px; max-width: 40ch; }
+  .toc { list-style: none; padding: 0; margin: 0 0 26px; border-top: 1px solid var(--line); }
+  .toc li { border-bottom: 1px solid var(--line); }
+  .toc button { width: 100%; display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: 11px 2px; border: 0; background: none; cursor: pointer; text-align: left; font-size: 15px; }
+  .toc button span:last-child { font-family: ui-monospace, Menlo, Consolas, monospace; font-size: 12px; color: var(--muted); }
+  .toc button[aria-current="true"] { color: var(--accent); font-weight: 600; }
+  .toc button:hover span:first-child { text-decoration: underline; text-underline-offset: 3px; }
+  .cta { display: flex; gap: 10px; flex-wrap: wrap; }
+  .btn { display: inline-flex; align-items: center; padding: 13px 20px; border-radius: 10px; font-weight: 600; font-size: 15px; background: var(--ink); color: var(--card); }
+  .btn.ghost { background: transparent; color: var(--ink); border: 1px solid var(--line); }
+
+  .book { min-width: 0; }
+  .stage { position: relative; height: clamp(360px, 46vw, 600px); touch-action: pan-y; cursor: grab; outline: none; border-radius: 18px; }
+  .stage:active { cursor: grabbing; }
+  .stage canvas { display: block; width: 100%; height: 100%; }
+  .stage:focus-visible { box-shadow: 0 0 0 2px var(--accent); }
+  .ctrls { display: flex; justify-content: center; align-items: center; gap: 16px; margin-top: 6px; }
+  .ctrls button { width: 46px; height: 46px; border-radius: 50%; border: 1px solid var(--line); background: var(--card); cursor: pointer; display: grid; place-items: center; }
+  .ctrls button:disabled { opacity: .4; cursor: default; }
+  .ctrls svg { width: 18px; height: 18px; stroke: currentColor; fill: none; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+  .pages { min-width: 150px; text-align: center; font-size: 14px; color: var(--muted); font-variant-numeric: tabular-nums; }
+  .pages b { color: var(--ink); }
+  a:focus-visible, button:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+
+  @media (max-width: 900px) {
+    .links { display: none; }
+    .wrap { grid-template-columns: 1fr; }
+    .book { order: -1; }
+    .stage { height: 300px; }
+  }
+</style>
+</head>
+<body>
+<section class="catalog" aria-labelledby="cat-title">
+  <nav class="nav" aria-label="Main">
+    <a class="logo" href="#"><i></i>Brightwell</a>
+    <div class="links"><a href="#">Cookware</a><a href="#">Tableware</a><a href="#" aria-current="page">Catalogue</a><a href="#">Journal</a></div>
+    <a class="cart" href="#">Bag (0)</a>
+  </nav>
+
+  <div class="wrap">
+    <div class="side">
+      <p class="eyebrow">Catalogue · Spring 2027</p>
+      <h1 id="cat-title">Cook slower this spring.</h1>
+      <p class="lede">Twelve pages of enamelled cast iron, hand-thrown stoneware and two recipes from our test kitchen. Leaf through it here, or have a printed copy posted to you for free.</p>
+      <ol class="toc" id="toc" aria-label="In this issue">
+        <li><button type="button" data-spread="0"><span>Cover</span><span>—</span></button></li>
+        <li><button type="button" data-spread="1"><span>The Everyday Dutch Oven</span><span>p. 2–3</span></button></li>
+        <li><button type="button" data-spread="2"><span>Slow beans &amp; kettles</span><span>p. 4–5</span></button></li>
+        <li><button type="button" data-spread="3"><span>Pans &amp; stoneware</span><span>p. 6–7</span></button></li>
+        <li><button type="button" data-spread="4"><span>Mugs &amp; knives</span><span>p. 8–9</span></button></li>
+        <li><button type="button" data-spread="5"><span>Pear cake &amp; care guide</span><span>p. 10–11</span></button></li>
+      </ol>
+      <div class="cta"><a class="btn" href="#">Post me a copy</a><a class="btn ghost" href="#">Download PDF · 12 MB</a></div>
+    </div>
+
+    <div class="book">
+      <div class="stage" data-fx tabindex="0" role="group" aria-roledescription="flip book" aria-label="Spring 2027 catalogue. Use left and right arrow keys to turn pages."></div>
+      <div class="ctrls">
+        <button type="button" id="prev" aria-label="Previous pages"><svg viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7"/></svg></button>
+        <span class="pages" id="pages" aria-live="polite"><b>Pages 4–5</b> of 12</span>
+        <button type="button" id="next" aria-label="Next pages"><svg viewBox="0 0 24 24"><path d="M9 5l7 7-7 7"/></svg></button>
+      </div>
+    </div>
+  </div>
+</section>
+
+<script type="importmap">
+{
+  "imports": {
+    "three": "https://cdn.jsdelivr.net/npm/three@0.186.1/build/three.module.js",
+    "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.186.1/examples/jsm/"
+  }
+}
+</script>
+
+<script type="module">
+import * as THREE from 'three';
+
+/* ---------- Page artwork generator (stand-ins for the real catalogue pages) ---------- */
+const PW = 660, PH = 880;
+const NAVY = '#1d2a3a', TOMATO = '#d1572b', CREAM = '#f7f2e8', SAGE = '#9fb39a', MUSTARD = '#e2b13c', SKY = '#a9c3d8';
+const SANS = 'system-ui, -apple-system, "Segoe UI", Roboto, sans-serif', SERIF = 'ui-serif, Georgia, serif';
+
+function wrap(g, text, x, y, maxW, lh) {
+  let line = '';
+  for (const w of text.split(' ')) { const t = line ? line + ' ' + w : w; if (g.measureText(t).width > maxW && line) { g.fillText(line, x, y); y += lh; line = w; } else line = t; }
+  if (line) { g.fillText(line, x, y); y += lh; }
+  return y;
+}
+function shade(g, x, y, w, h, c1, c2, vertical = false) { const lg = vertical ? g.createLinearGradient(x, y, x, y + h) : g.createLinearGradient(x, y, x + w, y); lg.addColorStop(0, c1); lg.addColorStop(1, c2); return lg; }
+function dutchOven(g, cx, cy, s, col, dark) {
+  g.fillStyle = 'rgba(0,0,0,.18)'; g.beginPath(); g.ellipse(cx, cy + 92 * s, 150 * s, 18 * s, 0, 0, 7); g.fill();
+  g.fillStyle = dark; g.beginPath(); g.ellipse(cx - 150 * s, cy, 26 * s, 14 * s, 0, 0, 7); g.ellipse(cx + 150 * s, cy, 26 * s, 14 * s, 0, 0, 7); g.fill();
+  g.fillStyle = shade(g, cx - 140 * s, 0, 280 * s, 0, col, dark); g.beginPath(); g.moveTo(cx - 140 * s, cy - 20 * s); g.lineTo(cx - 132 * s, cy + 70 * s); g.quadraticCurveTo(cx, cy + 100 * s, cx + 132 * s, cy + 70 * s); g.lineTo(cx + 140 * s, cy - 20 * s); g.fill();
+  g.fillStyle = shade(g, cx - 150 * s, 0, 300 * s, 0, col, dark); g.beginPath(); g.ellipse(cx, cy - 22 * s, 150 * s, 34 * s, 0, 0, 7); g.fill();
+  g.fillStyle = 'rgba(255,255,255,.22)'; g.beginPath(); g.ellipse(cx - 40 * s, cy - 32 * s, 70 * s, 12 * s, -0.05, 0, 7); g.fill();
+  g.fillStyle = '#2b2b2b'; g.beginPath(); g.ellipse(cx, cy - 52 * s, 30 * s, 12 * s, 0, 0, 7); g.fill(); g.fillRect(cx - 14 * s, cy - 52 * s, 28 * s, 20 * s);
+}
+function kettle(g, cx, cy, s, col, dark) {
+  g.fillStyle = 'rgba(0,0,0,.16)'; g.beginPath(); g.ellipse(cx, cy + 100 * s, 110 * s, 14 * s, 0, 0, 7); g.fill();
+  g.strokeStyle = '#2b2b2b'; g.lineWidth = 12 * s; g.beginPath(); g.arc(cx, cy - 40 * s, 80 * s, Math.PI * 1.1, Math.PI * 1.9); g.stroke();
+  g.fillStyle = dark; g.beginPath(); g.moveTo(cx + 70 * s, cy + 10 * s); g.quadraticCurveTo(cx + 130 * s, cy - 10 * s, cx + 150 * s, cy - 60 * s); g.lineTo(cx + 160 * s, cy - 56 * s); g.quadraticCurveTo(cx + 140 * s, cy + 30 * s, cx + 80 * s, cy + 50 * s); g.fill();
+  g.fillStyle = shade(g, cx - 110 * s, 0, 220 * s, 0, col, dark); g.beginPath(); g.moveTo(cx - 70 * s, cy - 40 * s); g.quadraticCurveTo(cx - 120 * s, cy + 90 * s, cx - 90 * s, cy + 98 * s); g.lineTo(cx + 90 * s, cy + 98 * s); g.quadraticCurveTo(cx + 120 * s, cy + 90 * s, cx + 70 * s, cy - 40 * s); g.closePath(); g.fill();
+  g.fillStyle = dark; g.beginPath(); g.ellipse(cx, cy - 40 * s, 72 * s, 12 * s, 0, 0, 7); g.fill();
+  g.fillStyle = '#2b2b2b'; g.beginPath(); g.arc(cx, cy - 54 * s, 12 * s, 0, 7); g.fill();
+  g.fillStyle = 'rgba(255,255,255,.25)'; g.beginPath(); g.ellipse(cx - 50 * s, cy + 30 * s, 12 * s, 40 * s, 0.2, 0, 7); g.fill();
+}
+function pan(g, cx, cy, s, col) {
+  g.fillStyle = '#3a3a3a'; g.save(); g.translate(cx, cy); g.rotate(-0.5); g.beginPath(); g.roundRect(70 * s, -12 * s, 150 * s, 24 * s, 12 * s); g.fill(); g.restore();
+  g.fillStyle = '#2a2a2a'; g.beginPath(); g.arc(cx, cy, 90 * s, 0, 7); g.fill();
+  g.fillStyle = shade(g, cx - 80 * s, cy - 80 * s, 160 * s, 160 * s, col, '#1f1f1f'); g.beginPath(); g.arc(cx, cy, 78 * s, 0, 7); g.fill();
+  g.strokeStyle = 'rgba(255,255,255,.12)'; g.lineWidth = 2; for (let k = 1; k < 5; k++) { g.beginPath(); g.arc(cx, cy, k * 16 * s, 0, 7); g.stroke(); }
+}
+function bowl(g, cx, cy, s, col, inner) {
+  g.fillStyle = 'rgba(0,0,0,.14)'; g.beginPath(); g.ellipse(cx, cy + 58 * s, 96 * s, 10 * s, 0, 0, 7); g.fill();
+  g.fillStyle = col; g.beginPath(); g.moveTo(cx - 110 * s, cy); g.quadraticCurveTo(cx - 100 * s, cy + 70 * s, cx, cy + 62 * s); g.quadraticCurveTo(cx + 100 * s, cy + 70 * s, cx + 110 * s, cy); g.fill();
+  g.fillStyle = inner; g.beginPath(); g.ellipse(cx, cy, 110 * s, 22 * s, 0, 0, 7); g.fill();
+  g.fillStyle = 'rgba(0,0,0,.12)'; g.beginPath(); g.ellipse(cx, cy + 4 * s, 92 * s, 15 * s, 0, 0, 7); g.fill();
+}
+function mug(g, cx, cy, s, col) {
+  g.fillStyle = 'rgba(0,0,0,.14)'; g.beginPath(); g.ellipse(cx, cy + 74 * s, 66 * s, 9 * s, 0, 0, 7); g.fill();
+  g.strokeStyle = col; g.lineWidth = 14 * s; g.beginPath(); g.arc(cx + 58 * s, cy + 10 * s, 26 * s, -1.3, 1.3); g.stroke();
+  g.fillStyle = shade(g, cx - 55 * s, 0, 110 * s, 0, col, 'rgba(0,0,0,.35)'); g.beginPath(); g.roundRect(cx - 55 * s, cy - 50 * s, 110 * s, 124 * s, [6 * s, 6 * s, 22 * s, 22 * s]); g.fill();
+  g.fillStyle = col; g.fillRect(cx - 55 * s, cy - 50 * s, 110 * s, 124 * s); g.fillStyle = 'rgba(0,0,0,.18)'; g.fillRect(cx + 20 * s, cy - 50 * s, 35 * s, 124 * s);
+  g.fillStyle = 'rgba(0,0,0,.3)'; g.beginPath(); g.ellipse(cx, cy - 50 * s, 55 * s, 9 * s, 0, 0, 7); g.fill();
+}
+function knife(g, x, y, s, rot, blade) {
+  g.save(); g.translate(x, y); g.rotate(rot);
+  g.fillStyle = shade(g, 0, -20 * s, 0, 40 * s, '#f2f4f6', blade, true); g.beginPath(); g.moveTo(0, -16 * s); g.lineTo(250 * s, -10 * s); g.quadraticCurveTo(300 * s, -4 * s, 320 * s, 14 * s); g.lineTo(0, 18 * s); g.fill();
+  g.fillStyle = '#6b4a2f'; g.beginPath(); g.roundRect(-130 * s, -14 * s, 132 * s, 30 * s, 10 * s); g.fill();
+  g.fillStyle = '#d8d2c6'; [-100, -60, -20].forEach(px => { g.beginPath(); g.arc(px * s, 1 * s, 4 * s, 0, 7); g.fill(); });
+  g.restore();
+}
+function pear(g, cx, cy, s) {
+  g.fillStyle = '#c9a43a'; g.beginPath(); g.arc(cx, cy + 30 * s, 50 * s, 0, 7); g.arc(cx, cy - 22 * s, 30 * s, 0, 7); g.fill();
+  g.fillStyle = 'rgba(255,255,255,.25)'; g.beginPath(); g.ellipse(cx - 18 * s, cy + 18 * s, 10 * s, 22 * s, 0.3, 0, 7); g.fill();
+  g.strokeStyle = '#5a3b22'; g.lineWidth = 5 * s; g.beginPath(); g.moveTo(cx, cy - 50 * s); g.lineTo(cx + 8 * s, cy - 72 * s); g.stroke();
+  g.fillStyle = '#6f8c4a'; g.beginPath(); g.ellipse(cx + 22 * s, cy - 66 * s, 18 * s, 8 * s, -0.4, 0, 7); g.fill();
+}
+function folio(g, n, dark = false) { g.fillStyle = dark ? 'rgba(255,255,255,.6)' : 'rgba(29,42,58,.55)'; g.font = `500 15px ${SANS}`; g.textAlign = n % 2 ? 'right' : 'left'; g.fillText(`${n}  ·  BRIGHTWELL SPRING 2027`, n % 2 ? PW - 44 : 44, PH - 34); g.textAlign = 'left'; }
+function heading(g, kicker, title, y, col = NAVY, acc = TOMATO, size = 46) {
+  g.fillStyle = acc; g.font = `700 15px ${SANS}`; g.fillText(kicker.toUpperCase().split('').join(String.fromCharCode(8202)), 44, y);
+  g.fillStyle = col; g.font = `600 ${size}px ${SERIF}`; return wrap(g, title, 44, y + size + 6, PW - 88, size * 1.06);
+}
+function body(g, text, x, y, w, col = '#3d4a5c') { g.fillStyle = col; g.font = `400 17px ${SANS}`; return wrap(g, text, x, y, w, 25); }
+function price(g, name, p, x, y, col = NAVY) { g.fillStyle = col; g.font = `600 18px ${SANS}`; g.fillText(name, x, y); g.font = `500 16px ui-monospace, Menlo, Consolas, monospace`; g.globalAlpha = .7; g.fillText(p, x, y + 24); g.globalAlpha = 1; }
+function swatches(g, cols, x, y) { cols.forEach((c, k) => { g.fillStyle = c; g.beginPath(); g.arc(x + k * 30, y, 10, 0, 7); g.fill(); g.strokeStyle = 'rgba(0,0,0,.15)'; g.lineWidth = 1; g.stroke(); }); }
+
+const PAGES = [
+  g => { // 0 front cover
+    g.fillStyle = NAVY; g.fillRect(0, 0, PW, PH);
+    g.fillStyle = '#26364a'; g.beginPath(); g.arc(PW * .5, PH * .6, 250, 0, 7); g.fill();
+    dutchOven(g, PW * .5, PH * .62, 1.2, TOMATO, '#8f3418');
+    g.fillStyle = CREAM; g.font = `700 86px ${SERIF}`; g.fillText('Brightwell', 44, 140);
+    g.fillStyle = MUSTARD; g.font = `600 22px ${SANS}`; g.fillText('THE SPRING KITCHEN · 2027', 48, 186);
+    g.fillStyle = 'rgba(247,242,232,.75)'; g.font = `400 19px ${SANS}`; g.fillText('Cast iron, stoneware & two slow recipes', 48, PH - 70);
+    g.fillText('Vol. 14', PW - 110, PH - 70);
+  },
+  g => { // 1 inside cover: letter
+    g.fillStyle = CREAM; g.fillRect(0, 0, PW, PH);
+    let y = heading(g, 'A note from the kitchen', 'Some things are worth waiting for.', 110);
+    y = body(g, 'This spring we spent four months in our test kitchen with one pot. We braised, baked bread, simmered beans for an afternoon and left it on the stove overnight. It came out the other side with a few scratches and a much better lid.', 44, y + 20, PW - 88);
+    y = body(g, 'Everything in this catalogue is made to be used every day for the next thirty years. Nothing here is a trend. We hope you find something that earns its place on your stove.', 44, y + 16, PW - 88);
+    g.fillStyle = TOMATO; g.font = `italic 34px ${SERIF}`; g.fillText('Hanne & Theo', 44, y + 70);
+    g.fillStyle = '#7c8797'; g.font = `400 15px ${SANS}`; g.fillText('Founders, Brightwell', 46, y + 98);
+    folio(g, 2);
+  },
+  g => { // 2 Dutch oven
+    g.fillStyle = TOMATO; g.fillRect(0, 0, PW, PH * .62); g.fillStyle = CREAM; g.fillRect(0, PH * .62, PW, PH);
+    g.fillStyle = 'rgba(255,255,255,.12)'; g.beginPath(); g.arc(PW * .78, PH * .16, 120, 0, 7); g.fill();
+    dutchOven(g, PW * .5, PH * .42, 1.25, '#f2ece0', '#bfb5a3');
+    g.fillStyle = CREAM; g.font = `700 15px ${SANS}`; g.fillText('NEW COLOUR · CHALK', 44, 70);
+    g.fillStyle = NAVY; g.font = `600 40px ${SERIF}`; g.fillText('The Everyday Dutch Oven', 44, PH * .62 + 66);
+    body(g, 'Enamelled cast iron, 4.2 litres. Holds heat for hours, goes from hob to oven to table.', 44, PH * .62 + 104, PW - 260);
+    price(g, '4.2 L, 24 cm', '£ 185', PW - 196, PH * .62 + 106);
+    swatches(g, ['#f2ece0', TOMATO, NAVY, SAGE], PW - 192, PH * .62 + 170);
+    folio(g, 3);
+  },
+  g => { // 3 recipe: beans
+    g.fillStyle = CREAM; g.fillRect(0, 0, PW, PH);
+    g.fillStyle = '#efe7d6'; g.fillRect(0, 0, PW, 300);
+    bowl(g, PW * .5, 170, 1.4, NAVY, '#efe3c6');
+    g.fillStyle = '#f7f0dc'; for (let k = 0; k < 30; k++) { g.beginPath(); g.ellipse(PW * .5 + Math.cos(k * 2.4) * k * 3.4, 168 + Math.sin(k * 2.4) * k * .8, 9, 6, k, 0, 7); g.fill(); }
+    g.fillStyle = '#6f8c4a'; for (let k = 0; k < 6; k++) { g.beginPath(); g.ellipse(PW * .45 + k * 18, 160 + (k % 2) * 8, 8, 4, k, 0, 7); g.fill(); }
+    let y = heading(g, 'Recipe · serves 4', 'Slow white beans with lemon & sage', 360, NAVY, TOMATO, 36);
+    g.fillStyle = NAVY; g.font = `700 15px ${SANS}`; g.fillText('YOU WILL NEED', 44, y + 18);
+    g.font = `400 16px ${SANS}`; g.fillStyle = '#3d4a5c';
+    ['400 g dried white beans, soaked', '1 head of garlic, halved', '6 sage leaves, 1 lemon', '120 ml good olive oil'].forEach((t, k) => g.fillText('—  ' + t, 44, y + 46 + k * 25));
+    body(g, 'Cover with water by two fingers, lid on, 150 °C for three hours. Season only at the end.', 44, y + 160, PW - 88);
+    folio(g, 4);
+  },
+  g => { // 4 kettles
+    g.fillStyle = SKY; g.fillRect(0, 0, PW, PH);
+    g.fillStyle = 'rgba(255,255,255,.25)'; g.fillRect(0, PH * .58, PW, PH);
+    kettle(g, PW * .32, PH * .42, 1.05, MUSTARD, '#a87d1c'); kettle(g, PW * .7, PH * .46, .85, NAVY, '#0e1622');
+    g.fillStyle = NAVY; g.font = `700 15px ${SANS}`; g.fillText('STOVETOP KETTLES', 44, 70);
+    g.font = `600 44px ${SERIF}`; g.fillText('A whistle you’ll like.', 44, 124);
+    price(g, 'Hob kettle, 1.6 L · Saffron', '£ 72', 44, PH * .74);
+    price(g, 'Hob kettle, 1.1 L · Ink', '£ 64', PW * .55, PH * .74);
+    body(g, 'Works on gas, electric and induction. The whistle is tuned to a soft C.', 44, PH * .74 + 66, PW - 88, '#2c3a4d');
+    folio(g, 5);
+  },
+  g => { // 5 pans grid
+    g.fillStyle = CREAM; g.fillRect(0, 0, PW, PH);
+    heading(g, 'Carbon steel', 'Pans that season with you.', 100, NAVY, TOMATO, 40);
+    pan(g, PW * .32, PH * .42, 1.05, '#5a5a5a'); pan(g, PW * .72, PH * .5, .8, '#4a4a4a'); pan(g, PW * .38, PH * .72, .65, '#555');
+    price(g, 'Skillet 28 cm', '£ 58', PW * .62, PH * .72);
+    price(g, 'Crêpe pan 24 cm', '£ 46', PW * .62, PH * .72 + 60);
+    folio(g, 6);
+  },
+  g => { // 6 stoneware bowls
+    g.fillStyle = SAGE; g.fillRect(0, 0, PW, PH);
+    g.fillStyle = '#b6c6b0'; g.beginPath(); g.ellipse(PW * .5, PH * .58, 290, 80, 0, 0, 7); g.fill();
+    bowl(g, PW * .5, PH * .56, 1.5, CREAM, '#e9e0cd'); bowl(g, PW * .5, PH * .46, 1.15, '#2f4a3f', '#d4cdb9'); bowl(g, PW * .5, PH * .38, .8, TOMATO, '#efe3c6');
+    g.fillStyle = '#16251f'; g.font = `700 15px ${SANS}`; g.fillText('HAND-THROWN STONEWARE', 44, 70);
+    g.font = `600 44px ${SERIF}`; g.fillText('The nesting set', 44, 124);
+    price(g, 'Three bowls, 14 / 18 / 24 cm', '£ 96 the set', 44, PH * .8, '#16251f');
+    body(g, 'Thrown in Stoke by a team of six. No two glazes alike.', 44, PH * .8 + 64, PW - 88, '#24362e');
+    folio(g, 7);
+  },
+  g => { // 7 mugs
+    g.fillStyle = CREAM; g.fillRect(0, 0, PW, PH);
+    heading(g, 'Morning things', 'Mugs with a proper handle.', 100, NAVY, TOMATO, 40);
+    mug(g, PW * .25, PH * .45, 1, TOMATO); mug(g, PW * .55, PH * .48, 1.1, NAVY); mug(g, PW * .8, PH * .44, .9, MUSTARD);
+    g.fillStyle = '#e6dcc8'; g.fillRect(0, PH * .58, PW, 8);
+    price(g, 'Stacking mug, 340 ml', '£ 18 each · £ 64 for four', 44, PH * .7);
+    swatches(g, [TOMATO, NAVY, MUSTARD, SAGE, CREAM], 48, PH * .7 + 62);
+    folio(g, 8);
+  },
+  g => { // 8 knives
+    g.fillStyle = '#2b2522'; g.fillRect(0, 0, PW, PH);
+    g.fillStyle = '#6b4a2f'; g.fillRect(60, PH * .2, PW - 120, PH * .48); g.fillStyle = 'rgba(0,0,0,.2)'; for (let k = 0; k < 12; k++) g.fillRect(60, PH * .2 + k * 34, PW - 120, 2);
+    knife(g, PW * .34, PH * .32, 1, 0, '#9aa3ab'); knife(g, PW * .38, PH * .45, .82, 0, '#8d969e'); knife(g, PW * .4, PH * .57, .62, 0, '#9aa3ab');
+    g.fillStyle = CREAM; g.font = `700 15px ${SANS}`; g.fillText('FORGED IN SHEFFIELD', 44, 70);
+    g.font = `600 44px ${SERIF}`; g.fillText('Three knives. That’s all.', 44, 124);
+    price(g, 'Chef, utility & paring', '£ 210 the set', 44, PH * .78, CREAM);
+    body(g, 'Free sharpening for life. Post them back once a year.', 44, PH * .78 + 64, PW - 88, 'rgba(247,242,232,.75)');
+    folio(g, 9, true);
+  },
+  g => { // 9 recipe: pear cake
+    g.fillStyle = CREAM; g.fillRect(0, 0, PW, PH);
+    g.fillStyle = '#efd9b8'; g.beginPath(); g.ellipse(PW * .5, 200, 230, 70, 0, 0, 7); g.fill();
+    g.fillStyle = '#c98d4f'; g.beginPath(); g.ellipse(PW * .5, 186, 200, 56, 0, 0, 7); g.fill();
+    pear(g, PW * .38, 168, .7); pear(g, PW * .54, 174, .7); pear(g, PW * .68, 166, .6);
+    let y = heading(g, 'Recipe · one 24 cm cake', 'Brown butter & pear cake', 360, NAVY, TOMATO, 36);
+    body(g, 'Brown 150 g butter until it smells of hazelnuts. Whisk with 150 g sugar and three eggs, fold in 160 g flour and a pinch of salt. Press in halved pears and bake at 180 °C for 45 minutes in the 24 cm skillet.', 44, y + 18, PW - 88);
+    folio(g, 10);
+  },
+  g => { // 10 care guide
+    g.fillStyle = '#efe7d6'; g.fillRect(0, 0, PW, PH);
+    let y = heading(g, 'Looking after it', 'A short care guide', 100, NAVY, TOMATO, 40);
+    [['Cast iron', 'Warm water, a soft brush, dry on the hob. Never the dishwasher.'], ['Carbon steel', 'Wipe out while warm, a drop of oil, store dry. It will darken: that is the point.'], ['Stoneware', 'Dishwasher and microwave safe. Avoid sudden shocks from freezer to oven.'], ['Knives', 'Hand wash, dry at once, a board of wood or rubber, never glass.']].forEach(([h, t]) => {
+      g.fillStyle = TOMATO; g.fillRect(44, y + 20, 26, 3);
+      g.fillStyle = NAVY; g.font = `600 22px ${SERIF}`; g.fillText(h, 44, y + 54);
+      y = body(g, t, 44, y + 84, PW - 88) + 6;
+    });
+    folio(g, 11);
+  },
+  g => { // 11 back cover
+    g.fillStyle = NAVY; g.fillRect(0, 0, PW, PH);
+    g.fillStyle = TOMATO; g.beginPath(); g.arc(PW / 2, PH * .42, 46, 0, 7); g.fill();
+    g.fillStyle = 'rgba(0,0,0,.18)'; g.beginPath(); g.arc(PW / 2 + 10, PH * .42 + 8, 46, 0.3, 2.2); g.fill();
+    g.fillStyle = CREAM; g.textAlign = 'center'; g.font = `700 44px ${SERIF}`; g.fillText('Brightwell', PW / 2, PH * .56);
+    g.fillStyle = 'rgba(247,242,232,.7)'; g.font = `400 18px ${SANS}`; g.fillText('Made in small batches since 1998', PW / 2, PH * .6);
+    g.fillText('Free delivery over £ 60 · 30-year guarantee', PW / 2, PH - 70); g.textAlign = 'left';
+  }
+];
+function paintPage(i) {
+  const c = document.createElement('canvas'); c.width = PW; c.height = PH;
+  const g = c.getContext('2d'); PAGES[i](g);
+  // paper tooth
+  let a = 7 + i * 13; const r = () => { a = (a * 16807) % 2147483647; return a / 2147483647; };
+  const img = g.getImageData(0, 0, PW, PH), d = img.data;
+  for (let p = 0; p < d.length; p += 4) { const n = (r() - .5) * 10; d[p] += n; d[p + 1] += n; d[p + 2] += n; }
+  g.putImageData(img, 0, 0);
+  return c;
+}
+
+/**
+ * Flip book.
+ * Usage: const book = mount(el, { start, onChange(spread) }); book.next(); book.goTo(3); later book.destroy();
+ */
+function mount(container, { start = 2, pageWidth = 1.5, tilt = 0.42, onChange = () => {} } = {}) {
+  const reduceMotion = matchMedia('(prefers-reduced-motion: reduce)').matches;
+  const W = pageWidth, H = W * PH / PW, N = PAGES.length / 2, EPS = 0.0045;
+
+  const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
+  renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+  container.appendChild(renderer.domElement);
+  const scene = new THREE.Scene();
+  const camera = new THREE.PerspectiveCamera(30, 1, 0.1, 50);
+  const book = new THREE.Group();
+  book.rotation.x = -tilt;
+  scene.add(book);
+
+  const textures = PAGES.map((_, i) => { const t = new THREE.CanvasTexture(paintPage(i)); t.colorSpace = THREE.SRGBColorSpace; t.anisotropy = 8; return t; });
+  const geometry = new THREE.PlaneGeometry(W, H, 48, 1);
+  geometry.translate(W / 2, 0, 0);
+
+  const vertexShader = /* glsl */`
+    uniform float uA, uB, uW, uZ;
+    varying vec2 vUv; varying float vLight, vX, vS;
+    void main() {
+      float s = position.x;
+      float k = (uB - uA) / uW;
+      float a = uA + k * s;
+      float x, z;
+      if (abs(k) < 1e-4) { x = s * cos(uA); z = s * sin(uA); }
+      else { x = (sin(a) - sin(uA)) / k; z = (cos(uA) - cos(a)) / k; }
+      vLight = 0.58 + 0.42 * abs(cos(a)) + 0.06 * sin(a);
+      vX = x; vS = s / uW; vUv = uv;
+      gl_Position = projectionMatrix * modelViewMatrix * vec4(x, position.y, z + uZ, 1.0);
+    }`;
+  const fragmentShader = /* glsl */`
+    uniform sampler2D uFront, uBack;
+    uniform float uFlat; uniform vec2 uShadow;
+    varying vec2 vUv; varying float vLight, vX, vS;
+    void main() {
+      vec3 col = gl_FrontFacing ? texture2D(uFront, vUv).rgb : texture2D(uBack, vec2(1.0 - vUv.x, vUv.y)).rgb;
+      col *= vLight;
+      col *= 0.8 + 0.2 * smoothstep(0.0, 0.14, vS);              // gutter
+      col *= 1.0 - 0.05 * smoothstep(0.96, 1.0, vS);              // page edge
+      if (uFlat > 0.5 && uShadow.y > 0.0 && vX * uShadow.x > 0.0) {
+        float e = abs(uShadow.x), d = abs(vX);
+        col *= 1.0 - uShadow.y * (1.0 - smoothstep(e - 0.1, e + 0.45, d));
+      }
+      gl_FragColor = vec4(col, 1.0);
+      #include <colorspace_fragment>
+    }`;
+
+  const sheets = [];
+  for (let i = 0; i < N; i++) {
+    const material = new THREE.ShaderMaterial({
+      uniforms: { uFront: { value: textures[i * 2] }, uBack: { value: textures[i * 2 + 1] }, uA: { value: 0 }, uB: { value: 0 }, uW: { value: W }, uZ: { value: 0 }, uFlat: { value: 1 }, uShadow: { value: new THREE.Vector2() } },
+      vertexShader, fragmentShader, side: THREE.DoubleSide
+    });
+    const mesh = new THREE.Mesh(geometry, material);
+    mesh.frustumCulled = false;
+    book.add(mesh);
+    const p = i < start ? 1 : 0;
+    sheets.push({ mesh, material, p, target: p, v: 0, dir: 1, dragging: false });
+  }
+
+  // soft shadow under the book
+  const shTex = (() => { const c = document.createElement('canvas'); c.width = 256; c.height = 128; const g = c.getContext('2d'); g.filter = 'blur(14px)'; g.fillStyle = 'rgba(20,30,45,.55)'; g.fillRect(30, 26, 196, 76); return new THREE.CanvasTexture(c); })();
+  const shGeo = new THREE.PlaneGeometry(1, 1);
+  const shMat = new THREE.MeshBasicMaterial({ map: shTex, transparent: true, depthWrite: false });
+  const shadow = new THREE.Mesh(shGeo, shMat);
+  shadow.position.z = -0.03; shadow.renderOrder = -1;
+  book.add(shadow);
+
+  // ----- per-frame layout of every sheet -----
+  const ss = (a, b, x) => { const t = Math.min(1, Math.max(0, (x - a) / (b - a))); return t * t * (3 - 2 * t); };
+  let idle = 0, peel = 0, offset = 0;
+  const layout = () => {
+    let sum = 0, flipping = null, flipAmt = 0;
+    for (let i = 0; i < N; i++) {
+      const sh = sheets[i];
+      let p = sh.p, dir = sh.dir;
+      if (i === topRight() && !sh.dragging && sh.target === 0 && peel > p) { p = peel; dir = 1; }
+      sum += sh.p;
+      let a, b;
+      if (dir >= 0) { a = Math.PI * ss(0.12, 1.0, p); b = Math.PI * ss(0.0, 0.86, p); }
+      else { a = Math.PI * (1 - ss(0.12, 1.0, 1 - p)); b = Math.PI * (1 - ss(0.0, 0.86, 1 - p)); }
+      const u = sh.material.uniforms;
+      u.uA.value = a; u.uB.value = b;
+      u.uZ.value = THREE.MathUtils.lerp((N - i) * EPS, (i + 1) * EPS, p) + Math.sin(p * Math.PI) * 0.02;
+      const moving = p > 0.001 && p < 0.999;
+      u.uFlat.value = moving ? 0 : 1;
+      const amt = Math.sin(p * Math.PI);
+      if (moving && amt > flipAmt) { flipAmt = amt; const k = (b - a) / W; flipping = Math.abs(k) < 1e-4 ? W * Math.cos(a) : (Math.sin(b) - Math.sin(a)) / k; }
+    }
+    for (const sh of sheets) sh.material.uniforms.uShadow.value.set(flipping ?? 0, flipping === null ? 0 : flipAmt * 0.45);
+    // recentre a closed book, size the floor shadow
+    const left = Math.min(1, sum), right = Math.min(1, N - sum);
+    const targetOffset = (-W / 2) * (1 - left) + (W / 2) * (1 - right);
+    offset = targetOffset;
+    book.position.x = offset;
+    shadow.scale.set((left + right) * W * 1.16, H * 1.2, 1);
+    shadow.position.x = (right - left) * W / 2;
+  };
+  const topRight = () => { for (let i = 0; i < N; i++) if (sheets[i].target === 0 && sheets[i].p < 0.5) return i; return -1; };
+  const spread = () => sheets.reduce((n, s) => n + (s.target > 0.5 ? 1 : 0), 0);
+  let lastSpread = -1;
+  const report = () => { const s = spread(); if (s !== lastSpread) { lastSpread = s; onChange(s); } };
+
+  const render = () => { layout(); renderer.render(scene, camera); };
+  let pending = 0;
+  function kick() { report(); if (!running && !pending) pending = requestAnimationFrame(() => { pending = 0; if (reduceMotion) for (const s of sheets) if (!s.dragging) s.p = s.target; render(); }); }
+
+  // ----- navigation -----
+  const next = () => { for (let i = 0; i < N; i++) if (sheets[i].target === 0) { sheets[i].target = 1; sheets[i].dir = 1; idle = 0; kick(); return true; } return false; };
+  const prev = () => { for (let i = N - 1; i >= 0; i--) if (sheets[i].target === 1) { sheets[i].target = 0; sheets[i].dir = -1; idle = 0; kick(); return true; } return false; };
+  const goTo = s => { s = Math.max(0, Math.min(N, s)); sheets.forEach((sh, i) => { const t = i < s ? 1 : 0; if (sh.target !== t) { sh.dir = t ? 1 : -1; sh.target = t; sh.delay = Math.abs(i - (t ? spread() : s)) * 0.12; } }); idle = 0; kick(); };
+
+  // ----- layout -----
+  let pagePx = 200;
+  const resize = () => {
+    const w = Math.max(1, container.clientWidth), h = Math.max(1, container.clientHeight);
+    renderer.setSize(w, h, false);
+    camera.aspect = w / h;
+    const tanV = Math.tan(THREE.MathUtils.degToRad(camera.fov / 2));
+    const dW = (W * 2 * 1.1) / (2 * tanV * camera.aspect), dH = (H * Math.cos(tilt) * 1.25) / (2 * tanV);
+    const d = Math.max(dW, dH);
+    camera.position.set(0, -0.08, d);
+    camera.lookAt(0, -0.02, 0);
+    camera.updateProjectionMatrix();
+    pagePx = W / (2 * tanV * d) * h;
+    render();
+  };
+  const ro = new ResizeObserver(resize);
+  ro.observe(container);
+
+  // ----- input: click or drag a page; arrow keys -----
+  const raycaster = new THREE.Raycaster(), ndc = new THREE.Vector2(), localRay = new THREE.Ray(), inv = new THREE.Matrix4();
+  const bookPlane = new THREE.Plane(new THREE.Vector3(0, 0, 1), 0), hitPoint = new THREE.Vector3();
+  let drag = null;
+  const down = e => {
+    if (e.button !== undefined && e.button !== 0) return;
+    const r = container.getBoundingClientRect();
+    ndc.set(((e.clientX - r.left) / r.width) * 2 - 1, -((e.clientY - r.top) / r.height) * 2 + 1);
+    raycaster.setFromCamera(ndc, camera);
+    // pages are bent in the shader, so pick on the book's flat plane (z = 0 in book space)
+    book.updateMatrixWorld();
+    localRay.copy(raycaster.ray).applyMatrix4(inv.copy(book.matrixWorld).invert());
+    if (!localRay.intersectPlane(bookPlane, hitPoint) || Math.abs(hitPoint.y) > H / 2 || Math.abs(hitPoint.x) > W) return;
+    const forward = hitPoint.x > 0;
+    let idx = -1;
+    if (forward) idx = topRight(); else for (let i = N - 1; i >= 0; i--) if (sheets[i].target === 1) { idx = i; break; }
+    if (idx < 0) return;
+    const sh = sheets[idx];
+    drag = { sh, forward, x0: e.clientX, p0: sh.p, moved: 0, id: e.pointerId, lastX: e.clientX, lastT: performance.now(), vx: 0 };
+    sh.dir = forward ? 1 : -1;
+    container.setPointerCapture(e.pointerId);
+  };
+  const move = e => {
+    if (!drag || e.pointerId !== drag.id) return;
+    const dx = e.clientX - drag.x0; drag.moved = Math.max(drag.moved, Math.abs(dx));
+    if (drag.moved < 6) return;
+    const now = performance.now(); drag.vx = (e.clientX - drag.lastX) / Math.max(8, now - drag.lastT); drag.lastX = e.clientX; drag.lastT = now;
+    drag.sh.dragging = true;
+    drag.sh.p = THREE.MathUtils.clamp(drag.p0 - dx / (pagePx * 2), 0, 1);
+    drag.sh.v = 0; idle = 0;
+    kick();
+  };
+  const up = e => {
+    if (!drag || e.pointerId !== drag.id) return;
+    try { container.releasePointerCapture(e.pointerId); } catch (_) {}
+    const { sh, forward, moved, vx } = drag; drag = null;
+    sh.dragging = false;
+    if (moved < 6) { forward ? next() : prev(); return; }
+    let t = sh.p > 0.5 ? 1 : 0;
+    if (vx < -0.4) t = 1; else if (vx > 0.4) t = 0;
+    sh.target = t; sh.dir = t ? 1 : -1;
+    if (reduceMotion) sh.p = t;
+    kick();
+  };
+  const key = e => { if (e.key === 'ArrowRight') { e.preventDefault(); next(); } else if (e.key === 'ArrowLeft') { e.preventDefault(); prev(); } };
+  container.addEventListener('pointerdown', down);
+  container.addEventListener('pointermove', move);
+  container.addEventListener('pointerup', up);
+  container.addEventListener('pointercancel', up);
+  container.addEventListener('keydown', key);
+
+  // ----- loop: critically damped springs per sheet + idle corner peel -----
+  let last = performance.now(), visible = true, running = false, t = 0;
+  const frame = now => {
+    const dt = Math.min((now - last) / 1000, 0.1); last = now; t += dt; idle += dt;
+    for (const sh of sheets) {
+      if (sh.dragging) continue;
+      if (sh.delay > 0) { sh.delay -= dt; continue; }
+      const k = 55, c = 2 * Math.sqrt(k);
+      sh.v += ((sh.target - sh.p) * k - sh.v * c) * dt;
+      sh.p = THREE.MathUtils.clamp(sh.p + sh.v * dt, 0, 1);
+    }
+    const peelOn = idle > 1.5 && topRight() >= 0;
+    const wave = Math.max(0, Math.sin(t * 1.4)) ** 2;
+    peel += ((peelOn ? 0.075 * wave : 0) - peel) * Math.min(1, dt * 6);
+    report();
+    render();
+  };
+  const updateLoop = () => {
+    const run = visible && !document.hidden && !reduceMotion;
+    if (run && !running) last = performance.now();
+    running = run;
+    renderer.setAnimationLoop(run ? frame : null);
+  };
+  const io = new IntersectionObserver(([entry]) => { visible = entry.isIntersecting; updateLoop(); });
+  io.observe(container);
+  document.addEventListener('visibilitychange', updateLoop);
+
+  t = 1.0; idle = reduceMotion ? 0 : 2; peel = reduceMotion ? 0 : 0.06;
+  resize();
+  report();
+  updateLoop();
+
+  return {
+    next, prev, goTo, get spread() { return spread(); }, pages: N,
+    destroy() {
+      renderer.setAnimationLoop(null);
+      cancelAnimationFrame(pending);
+      io.disconnect(); ro.disconnect();
+      document.removeEventListener('visibilitychange', updateLoop);
+      container.removeEventListener('pointerdown', down);
+      container.removeEventListener('pointermove', move);
+      container.removeEventListener('pointerup', up);
+      container.removeEventListener('pointercancel', up);
+      container.removeEventListener('keydown', key);
+      sheets.forEach(s => s.material.dispose());
+      textures.forEach(tx => tx.dispose());
+      geometry.dispose(); shGeo.dispose(); shMat.dispose(); shTex.dispose();
+      renderer.dispose();
+      renderer.domElement.remove();
+    }
+  };
+}
+
+// ----- page wiring -----
+const $ = id => document.getElementById(id);
+const tocButtons = [...document.querySelectorAll('#toc button')];
+const book = mount(document.querySelector('[data-fx]'), {
+  onChange(s) {
+    const n = PAGES.length / 2;
+    $('pages').innerHTML = s === 0 ? '<b>Front cover</b> of 12 pages' : s === n ? '<b>Back cover</b> of 12 pages' : `<b>Pages ${s * 2}–${s * 2 + 1}</b> of 12`;
+    $('prev').disabled = s === 0; $('next').disabled = s === n;
+    tocButtons.forEach(b => b.setAttribute('aria-current', String(+b.dataset.spread === s)));
+  }
+});
+$('prev').addEventListener('click', () => book.prev());
+$('next').addEventListener('click', () => book.next());
+tocButtons.forEach(b => b.addEventListener('click', () => book.goTo(+b.dataset.spread)));
+</script>
+</body>
+</html>

@@ -1,0 +1,571 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>026 · Engraving Render</title>
+<!--
+@title Engraving Render
+@category Product Showcase
+@use Heritage brand product page, the product plate beside the story, finish options and basket button
+@prompt Build a heritage-brand product page in Three.js: a brass box coffee mill (RoundedBoxGeometry, LatheGeometry, ExtrudeGeometry crank) drawn like a patent engraving on cream paper, slowly rotating. Draw each part twice: a ShaderMaterial that turns view-space lighting into wobbly hatch lines along the UVs, thicker and cross-hatched in shadow, antialiased with fwidth, plus inverted-hull outlines and EdgesGeometry creases; and photoreal MeshPhysicalMaterials lit by RoomEnvironment. Engraving / Photoreal buttons sweep a vertical wipe between them and swap the paper for a green studio backdrop. Italic patent letters follow projected anchors; finish buttons change the brass and price; dragging turns it. Make it website-ready: mount it into a container element with a ResizeObserver, cap the pixel ratio, pause rendering when it is off-screen or the tab is hidden, show a still frame for prefers-reduced-motion, and return a destroy() function that cleans everything up. One HTML file, Three.js from a CDN import map, no external assets.
+@tech Hatching ShaderMaterial with fwidth antialiasing, inverted-hull outlines, EdgesGeometry crease lines, screen-space wipe between material sets, LatheGeometry and ExtrudeGeometry parts
+@stat 13 parts drawn up to four ways (54 draw calls), about 26k triangles, 4 projected patent labels
+@controls Engraving / Photoreal buttons sweep between the two renders · Finish buttons change the brass and the price · Drag the mill to turn it
+-->
+<style>
+  :root { --bg: #e9e0cd; --paper: #f3ecdb; --ink: #1f2b24; --muted: #5f655c; --line: rgba(31,43,36,.18); --brass: #9a7536; --green: #1f3a2e; }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; background: var(--bg); color: var(--ink); font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+  a { color: inherit; text-decoration: none; }
+  button { font: inherit; color: inherit; }
+  .serif { font-family: ui-serif, Georgia, "Times New Roman", serif; }
+
+  .nav { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 18px clamp(16px, 4vw, 48px); border-bottom: 1px solid var(--line); }
+  .logo { font-family: ui-serif, Georgia, serif; font-size: 20px; letter-spacing: .08em; text-transform: uppercase; display: flex; align-items: baseline; gap: 10px; }
+  .logo small { font-size: 11px; letter-spacing: .2em; color: var(--brass); }
+  .links { display: flex; gap: 26px; font-size: 14px; color: var(--muted); }
+  .basket { font-size: 14px; }
+
+  .pdp { display: grid; grid-template-columns: minmax(0, 1.25fr) minmax(0, .75fr); gap: clamp(20px, 4vw, 56px); padding: clamp(20px, 3vw, 36px) clamp(16px, 4vw, 48px) 48px; align-items: center; }
+  .plate { position: relative; height: min(calc(100svh - 140px), 760px); min-height: 520px; background: var(--paper); box-shadow: 0 1px 0 rgba(255,255,255,.6) inset, 0 30px 50px -30px rgba(40,30,15,.45), 0 2px 6px rgba(40,30,15,.12); overflow: hidden; }
+  .fx { position: absolute; inset: 0; }
+  .fx canvas { display: block; width: 100%; height: 100%; touch-action: pan-y; cursor: grab; }
+  .fx canvas:active { cursor: grabbing; }
+  .marks { position: absolute; inset: 0; pointer-events: none; transition: opacity .6s; }
+  .marks .tl, .marks .tr, .marks .bc { position: absolute; font-family: ui-serif, Georgia, serif; color: #2a1f17; }
+  .marks .tl { top: 36px; left: 40px; font-size: 13px; letter-spacing: .22em; text-transform: uppercase; }
+  .marks .tr { top: 36px; right: 40px; font-size: 13px; font-style: italic; }
+  .marks .bc { bottom: 34px; left: 0; right: 0; text-align: center; font-size: 18px; font-style: italic; }
+  .marks.off { opacity: 0; }
+  .labels { position: absolute; inset: 0; pointer-events: none; transition: opacity .5s; }
+  .labels svg { position: absolute; inset: 0; width: 100%; height: 100%; }
+  .labels line { stroke: #2a1f17; stroke-width: .9; }
+  .labels span { position: absolute; left: 0; top: 0; font-family: ui-serif, Georgia, serif; font-style: italic; font-size: 20px; color: #2a1f17; width: 20px; height: 24px; margin: -12px 0 0 -10px; text-align: center; line-height: 24px; will-change: transform; }
+  .labels.off { opacity: 0; }
+  .wipe { position: absolute; top: 0; bottom: 0; left: 0; width: 2px; margin-left: -1px; background: linear-gradient(#e8c77a, #b48a3e); box-shadow: 0 0 12px rgba(232,199,122,.8); pointer-events: none; opacity: 0; will-change: transform; }
+
+  .eyebrow { font-size: 12px; letter-spacing: .22em; text-transform: uppercase; color: var(--brass); font-weight: 700; margin: 0 0 14px; }
+  h1 { font-family: ui-serif, Georgia, serif; font-weight: 500; font-size: clamp(2.4rem, 4vw, 3.6rem); line-height: 1; margin: 0 0 16px; letter-spacing: -0.01em; }
+  .desc { color: var(--muted); line-height: 1.7; margin: 0 0 22px; font-size: 16px; max-width: 46ch; }
+  .price { display: flex; align-items: baseline; gap: 12px; margin: 0 0 22px; }
+  .price strong { font-family: ui-serif, Georgia, serif; font-size: 30px; font-weight: 500; }
+  .price span { font-size: 13px; color: var(--muted); }
+  .opt { margin: 0 0 18px; }
+  .opt p { font-size: 13px; color: var(--muted); margin: 0 0 9px; }
+  .opt p b { color: var(--ink); font-weight: 600; }
+  .seg { display: inline-flex; border: 1px solid var(--ink); border-radius: 2px; }
+  .seg button { border: 0; background: transparent; padding: 10px 16px; font-size: 14px; cursor: pointer; }
+  .seg button + button { border-left: 1px solid var(--ink); }
+  .seg button[aria-pressed="true"] { background: var(--ink); color: var(--paper); }
+  .fin { display: flex; gap: 10px; flex-wrap: wrap; }
+  .fin button { display: flex; gap: 8px; align-items: center; border: 1px solid var(--line); background: transparent; padding: 8px 12px 8px 8px; border-radius: 999px; font-size: 14px; cursor: pointer; }
+  .fin button i { width: 20px; height: 20px; border-radius: 50%; background: radial-gradient(circle at 35% 30%, #fff8, transparent 45%), var(--c); display: block; box-shadow: inset 0 0 0 1px rgba(0,0,0,.2); }
+  .fin button[aria-pressed="true"] { border-color: var(--ink); box-shadow: inset 0 0 0 1px var(--ink); }
+  .add { width: 100%; max-width: 420px; border: 0; background: var(--green); color: var(--paper); font-size: 15px; font-weight: 650; letter-spacing: .04em; padding: 17px 20px; cursor: pointer; margin: 8px 0 14px; border-radius: 2px; }
+  .seg button:focus-visible, .fin button:focus-visible, .add:focus-visible { outline: 2px solid var(--brass); outline-offset: 3px; }
+  .key { list-style: none; padding: 16px 0 0; margin: 4px 0 0; border-top: 1px solid var(--line); display: grid; grid-template-columns: 1fr 1fr; gap: 8px 18px; font-size: 14px; color: var(--muted); max-width: 440px; }
+  .key i { font-family: ui-serif, Georgia, serif; color: var(--ink); font-size: 17px; margin-right: 6px; }
+  .note { font-size: 13px; color: var(--muted); margin: 0; }
+
+  @media (max-width: 900px) {
+    .links { display: none; }
+    .pdp { grid-template-columns: 1fr; }
+    .plate { height: 66svh; min-height: 420px; }
+    .marks .tl { top: 22px; left: 22px; font-size: 11px; } .marks .tr { top: 22px; right: 22px; font-size: 12px; } .marks .bc { bottom: 20px; font-size: 15px; }
+  }
+</style>
+</head>
+<body>
+<nav class="nav" aria-label="Main">
+  <a class="logo" href="#">Ostler &amp; Crane <small>Est. 1884</small></a>
+  <div class="links"><a href="#">Mills</a><a href="#">Kettles</a><a href="#">Spares</a><a href="#">The foundry</a></div>
+  <a class="basket" href="#">Basket (<span id="n">0</span>)</a>
+</nav>
+
+<main class="pdp">
+  <div class="plate">
+    <div class="fx" data-fx role="img" aria-label="Rotating engraving of the No. 7 box coffee mill"></div>
+    <div class="marks" id="marks" aria-hidden="true"><span class="tl">No. 7 Box Mill</span><span class="tr">Sheet 1 of 1</span><span class="bc">Fig. 1.</span></div>
+  </div>
+
+  <section aria-labelledby="pname">
+    <p class="eyebrow">Hand coffee mill · since 1891</p>
+    <h1 id="pname">The No. 7 Box Mill</h1>
+    <p class="desc">Cast-iron burrs, a spun brass hopper and a dovetailed walnut box, still drawn from the original 1891 plate. Twelve settings from Turkish to French press, and a drawer that holds two cups' worth.</p>
+    <p class="price"><strong id="price">£240</strong><span>Lifetime burr guarantee</span></p>
+    <div class="opt">
+      <p>View</p>
+      <div class="seg" role="group" aria-label="Render style">
+        <button data-mode="0" aria-pressed="true">Engraving</button>
+        <button data-mode="1" aria-pressed="false">Photoreal</button>
+      </div>
+    </div>
+    <div class="opt">
+      <p>Finish · <b id="finName">Polished brass</b></p>
+      <div class="fin" role="group" aria-label="Finish">
+        <button data-fin="0" aria-pressed="true" style="--c:#d6ad62"><i></i>Polished</button>
+        <button data-fin="1" aria-pressed="false" style="--c:#8f7444"><i></i>Aged</button>
+        <button data-fin="2" aria-pressed="false" style="--c:#c4c4bd"><i></i>Nickel</button>
+      </div>
+    </div>
+    <button class="add" id="add">Add to basket</button>
+    <p class="note">Made to order in Sheffield · ships in 3 weeks</p>
+    <ul class="key">
+      <li><i>a</i>Spun brass hopper</li>
+      <li><i>b</i>Turned beech handle</li>
+      <li><i>c</i>Grounds drawer</li>
+      <li><i>d</i>Grind adjuster</li>
+    </ul>
+  </section>
+</main>
+
+<script type="importmap">
+{
+  "imports": {
+    "three": "https://cdn.jsdelivr.net/npm/three@0.186.1/build/three.module.js",
+    "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.186.1/examples/jsm/"
+  }
+}
+</script>
+
+<script type="module">
+import * as THREE from 'three';
+import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
+import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
+
+const FINISHES = [['Polished brass', '#d9b066', 0.16, 240], ['Aged brass', '#8f7444', 0.42, 240], ['Nickel', '#c9c9c2', 0.18, 265]];
+
+/**
+ * Coffee mill drawn as an engraving, with a wipe to a photoreal render.
+ * Usage: const fx = mount(el, { ink, paper, spin, marks }); fx.setMode(0|1); fx.setFinish(i); fx.destroy();
+ * `marks` is an optional element of plate captions that fades out in photoreal mode.
+ */
+function mount(container, { ink = '#2a1f17', paper = '#f3ecdb', spin = 0.22, finish = 0, marks = null } = {}) {
+  const reduceMotion = matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+  const renderer = new THREE.WebGLRenderer({ antialias: true });
+  renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+  renderer.toneMapping = THREE.NeutralToneMapping;
+  container.appendChild(renderer.domElement);
+  const canvas = renderer.domElement;
+
+  const scene = new THREE.Scene();
+  const pmrem = new THREE.PMREMGenerator(renderer);
+  const room = new RoomEnvironment();
+  const envTex = pmrem.fromScene(room, 0.03).texture;
+  scene.environment = envTex;
+  room.dispose(); pmrem.dispose();
+  const key = new THREE.DirectionalLight(0xfff0dc, 1.5); key.position.set(-2, 3, 2.5); scene.add(key);
+
+  const camera = new THREE.PerspectiveCamera(26, 1, 0.1, 40);
+
+  // ---------- textures ----------
+  const textures = [];
+  const tex = (w, h, draw, srgb = true) => {
+    const c = document.createElement('canvas'); c.width = w; c.height = h;
+    draw(c.getContext('2d'), w, h);
+    const t = new THREE.CanvasTexture(c);
+    if (srgb) t.colorSpace = THREE.SRGBColorSpace;
+    t.wrapS = t.wrapT = THREE.RepeatWrapping; t.anisotropy = 8;
+    textures.push(t); return t;
+  };
+  const paperTex = tex(512, 512, (g, w, h) => {
+    g.fillStyle = paper; g.fillRect(0, 0, w, h);
+    for (let i = 0; i < 40; i++) {
+      const x = Math.random() * w, y = Math.random() * h, r = 30 + Math.random() * 90;
+      const grd = g.createRadialGradient(x, y, 0, x, y, r);
+      grd.addColorStop(0, `rgba(150,120,70,${Math.random() * 0.035})`); grd.addColorStop(1, 'rgba(150,120,70,0)');
+      g.fillStyle = grd; g.fillRect(x - r, y - r, r * 2, r * 2);
+    }
+    for (let i = 0; i < 1800; i++) {
+      g.strokeStyle = `rgba(110,85,50,${Math.random() * 0.07})`; g.lineWidth = 0.6;
+      const x = Math.random() * w, y = Math.random() * h, a = Math.random() * Math.PI, l = 2 + Math.random() * 7;
+      g.beginPath(); g.moveTo(x, y); g.lineTo(x + Math.cos(a) * l, y + Math.sin(a) * l); g.stroke();
+    }
+  });
+  const walnutTex = tex(512, 512, (g, w, h) => {
+    g.fillStyle = '#5a3b26'; g.fillRect(0, 0, w, h);
+    for (let i = 0; i < 90; i++) {
+      const y0 = Math.random() * h, a = 3 + Math.random() * 10, f = 0.006 + Math.random() * 0.012;
+      g.strokeStyle = `rgba(${Math.random() < .5 ? '30,16,8' : '140,95,60'},${0.12 + Math.random() * 0.2})`; g.lineWidth = 0.8 + Math.random() * 3;
+      g.beginPath();
+      for (let x = 0; x <= w; x += 8) { const y = y0 + Math.sin(x * f + i) * a; x ? g.lineTo(x, y) : g.moveTo(x, y); }
+      g.stroke();
+    }
+  });
+  // name plate: the same canvas is the photoreal map and the engraving's ink mask
+  const plateTex = tex(512, 160, (g, w, h) => {
+    g.fillStyle = '#fff'; g.fillRect(0, 0, w, h);
+    g.strokeStyle = '#000'; g.lineWidth = 5; g.strokeRect(12, 12, w - 24, h - 24);
+    g.lineWidth = 1.5; g.strokeRect(24, 24, w - 48, h - 48);
+    g.fillStyle = '#000'; g.textAlign = 'center';
+    g.font = '600 46px Georgia, "Times New Roman", serif'; g.fillText('OSTLER & CRANE', w / 2, 84);
+    g.font = 'italic 28px Georgia, "Times New Roman", serif'; g.fillText('Sheffield · No. 7', w / 2, 122);
+  });
+  plateTex.wrapS = plateTex.wrapT = THREE.ClampToEdgeWrapping;
+
+  // ---------- shared uniforms ----------
+  const shared = {
+    uEdge: { value: reduceMotion ? -0.02 : -0.02 },     // screen x (0..1) where photoreal ends and engraving starts
+    uRes: { value: new THREE.Vector2(1, 1) },
+    uPaper: { value: paperTex },
+    uInk: { value: new THREE.Color(ink) },
+    uPx: { value: 1.6 }
+  };
+
+  // ---------- engraving material ----------
+  const engraveVS = /* glsl */`
+    varying vec2 vUv; varying vec3 vN; varying vec3 vV;
+    void main() {
+      vUv = uv;
+      vec4 mv = modelViewMatrix * vec4(position, 1.0);
+      vN = normalize(normalMatrix * normal); vV = -mv.xyz;
+      gl_Position = projectionMatrix * mv;
+    }`;
+  const engraveFS = /* glsl */`
+    uniform float uEdge; uniform vec2 uRes; uniform sampler2D uPaper; uniform vec3 uInk;
+    uniform vec2 uDens; uniform float uAxis, uAlbedo, uShine, uHasDetail; uniform sampler2D uDetail;
+    varying vec2 vUv; varying vec3 vN; varying vec3 vV;
+    float hash(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
+    float vnoise(vec2 p) { vec2 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f);
+      return mix(mix(hash(i), hash(i + vec2(1, 0)), f.x), mix(hash(i + vec2(0, 1)), hash(i + vec2(1, 1)), f.x), f.y); }
+    // one family of engraved lines: coordinate f, half-width hw (0..0.5)
+    float lines(float f, float hw) {
+      float aa = fwidth(f);
+      float q = abs(fract(f) - 0.5);
+      float l = 1.0 - smoothstep(hw - aa * 0.75, hw + aa * 0.75, q);
+      return mix(l, clamp(hw * 2.0, 0.0, 1.0), smoothstep(0.3, 0.75, aa));   // fade to tone where lines get sub-pixel
+    }
+    void main() {
+      if (gl_FragCoord.x < uEdge * uRes.x) discard;
+      vec3 n = normalize(vN); if (!gl_FrontFacing) n = -n;
+      vec3 v = normalize(vV), L = normalize(vec3(-0.55, 0.7, 0.55));
+      float diff = max(dot(n, L), 0.0);
+      float spec = pow(max(dot(reflect(-L, n), v), 0.0), 26.0);
+      float rim = pow(1.0 - max(dot(n, v), 0.0), 3.0);
+      float light = 0.1 + 0.9 * diff * uAlbedo + spec * uShine - rim * 0.18;
+      float dark = clamp(1.0 - light, 0.0, 1.0);
+
+      vec2 c = vUv * uDens;
+      float a = mix(c.x, c.y, uAxis), b = mix(c.y, c.x, uAxis);
+      float wob = (vnoise(vUv * vec2(6.0, 38.0) + a * 0.02) - 0.5) * 0.35;
+      float jitter = 0.8 + 0.4 * vnoise(vec2(a * 0.7, b * 0.15));
+      float ink = lines(a + wob, clamp(dark * 0.56 * jitter, 0.0, 0.48));
+      ink = max(ink, lines(b * 0.9 + wob, clamp((dark - 0.46) * 0.62, 0.0, 0.42)));
+      ink = max(ink, lines((a + b) * 0.72, clamp((dark - 0.72) * 0.9, 0.0, 0.42)));
+      if (uHasDetail > 0.5) ink = max(ink, 1.0 - texture2D(uDetail, vUv).r);
+
+      vec3 paperCol = texture2D(uPaper, gl_FragCoord.xy / 512.0).rgb;
+      gl_FragColor = vec4(mix(paperCol, uInk, ink * 0.94), 1.0);
+      #include <colorspace_fragment>
+    }`;
+  const hullMat = new THREE.ShaderMaterial({
+    uniforms: { uEdge: shared.uEdge, uRes: shared.uRes, uInk: shared.uInk, uPx: shared.uPx },
+    side: THREE.BackSide,
+    vertexShader: /* glsl */`
+      uniform vec2 uRes; uniform float uPx;
+      void main() {
+        vec4 clip = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+        vec3 nv = normalize(normalMatrix * normal);
+        vec2 dir = normalize((projectionMatrix * vec4(nv, 0.0)).xy + 1e-5);
+        clip.xy += dir * uPx * 2.0 / uRes * clip.w;     // constant pixel-width outline
+        gl_Position = clip;
+      }`,
+    fragmentShader: /* glsl */`
+      uniform float uEdge; uniform vec2 uRes; uniform vec3 uInk;
+      void main() { if (gl_FragCoord.x < uEdge * uRes.x) discard; gl_FragColor = vec4(uInk, 1.0);
+        #include <colorspace_fragment>
+      }`
+  });
+  const edgeMat = new THREE.ShaderMaterial({
+    uniforms: { uEdge: shared.uEdge, uRes: shared.uRes, uInk: shared.uInk },
+    vertexShader: `void main() { gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }`,
+    fragmentShader: hullMat.fragmentShader
+  });
+
+  // photoreal materials discard to the right of the wipe edge
+  const wipeReal = m => {
+    m.onBeforeCompile = s => {
+      s.uniforms.uEdge = shared.uEdge; s.uniforms.uRes = shared.uRes;
+      s.fragmentShader = 'uniform float uEdge; uniform vec2 uRes;\n' + s.fragmentShader.replace('void main() {', 'void main() {\n  if (gl_FragCoord.x >= uEdge * uRes.x) discard;');
+    };
+    m.customProgramCacheKey = () => 'wipe-real';
+    return m;
+  };
+  const F = FINISHES[finish];
+  const real = {
+    walnut: wipeReal(new THREE.MeshPhysicalMaterial({ color: '#ffffff', map: walnutTex, roughness: 0.42, clearcoat: 0.7, clearcoatRoughness: 0.25 })),
+    brass: wipeReal(new THREE.MeshPhysicalMaterial({ color: F[1], metalness: 1, roughness: F[2], side: THREE.DoubleSide })),
+    iron: wipeReal(new THREE.MeshPhysicalMaterial({ color: '#2b2b2d', metalness: 0.75, roughness: 0.42 })),
+    beech: wipeReal(new THREE.MeshPhysicalMaterial({ color: '#c89a68', roughness: 0.45, clearcoat: 0.5 })),
+    plate: wipeReal(new THREE.MeshPhysicalMaterial({ color: F[1], map: plateTex, metalness: 1, roughness: F[2] + 0.06 }))
+  };
+  const ENGRAVE = { walnut: [0.72, 0.15], brass: [0.98, 0.75], iron: [0.5, 0.35], beech: [0.9, 0.3], plate: [0.98, 0.6] };
+
+  // ---------- parts ----------
+  const model = new THREE.Group(); scene.add(model);
+  const crank = new THREE.Group(); model.add(crank);
+  const owned = [];   // geometries + materials to dispose
+  const SP = 0.016;   // engraved line spacing in world units
+  // add one part: photoreal mesh + engraving mesh + outline hull + crease lines
+  const part = (geo, kind, { dens = [60, 60], axis = 0, parent = model, pos = [0, 0, 0], rot = [0, 0, 0], detail = null, creases = 38 } = {}) => {
+    const g = new THREE.Group(); g.position.set(...pos); g.rotation.set(...rot); parent.add(g);
+    const eng = new THREE.ShaderMaterial({
+      uniforms: { ...shared, uDens: { value: new THREE.Vector2(...dens) }, uAxis: { value: axis }, uAlbedo: { value: ENGRAVE[kind][0] }, uShine: { value: ENGRAVE[kind][1] },
+        uHasDetail: { value: detail ? 1 : 0 }, uDetail: { value: detail } },
+      vertexShader: engraveVS, fragmentShader: engraveFS, side: kind === 'brass' ? THREE.DoubleSide : THREE.FrontSide
+    });
+    const edges = new THREE.EdgesGeometry(geo, creases);
+    owned.push(geo, eng, edges);
+    g.add(new THREE.Mesh(geo, real[kind]), new THREE.Mesh(geo, eng), new THREE.Mesh(geo, hullMat), new THREE.LineSegments(edges, edgeMat));
+    return g;
+  };
+  const lathe = (pts, segs = 72) => new THREE.LatheGeometry(pts.map(([r, y]) => new THREE.Vector2(r, y)), segs);
+  const profLen = pts => pts.reduce((s, p, i) => i ? s + Math.hypot(p[0] - pts[i - 1][0], p[1] - pts[i - 1][1]) : 0, 0);
+  const latheDens = pts => [Math.round(2 * Math.PI * Math.max(...pts.map(p => p[0])) / SP / 4) * 4, profLen(pts) / SP];
+
+  // walnut box with plinth and cornice
+  part(new RoundedBoxGeometry(1.06, 0.08, 1.06, 2, 0.02), 'walnut', { pos: [0, 0.04, 0], dens: [66, 6], axis: 1 });
+  part(new RoundedBoxGeometry(0.96, 0.78, 0.96, 2, 0.018), 'walnut', { pos: [0, 0.47, 0], dens: [60, 48], axis: 1 });
+  part(new RoundedBoxGeometry(1.02, 0.04, 1.02, 2, 0.012), 'walnut', { pos: [0, 0.88, 0], dens: [64, 3], axis: 1 });
+  part(new RoundedBoxGeometry(0.98, 0.035, 0.98, 2, 0.01), 'iron', { pos: [0, 0.917, 0], dens: [60, 60], axis: 1 });
+  // drawer, knob, name plate
+  part(new RoundedBoxGeometry(0.64, 0.22, 0.03, 2, 0.008), 'walnut', { pos: [0, 0.25, 0.49], dens: [40, 14], axis: 1 });
+  const knobPts = [[0, 0], [0.026, 0], [0.026, 0.02], [0.042, 0.04], [0.046, 0.056], [0.032, 0.072], [0, 0.075]];
+  part(lathe(knobPts, 40), 'brass', { pos: [0, 0.25, 0.505], rot: [Math.PI / 2, 0, 0], dens: latheDens(knobPts) });
+  part(new RoundedBoxGeometry(0.42, 0.13, 0.012, 2, 0.006), 'plate', { pos: [0, 0.6, 0.483], dens: [26, 8], axis: 1, detail: plateTex });
+  // hopper, burr, shaft, adjuster
+  const bowlPts = [[0.12, 0], [0.15, 0.02], [0.2, 0.06], [0.28, 0.13], [0.36, 0.21], [0.41, 0.27], [0.435, 0.3], [0.445, 0.315], [0.435, 0.325], [0.42, 0.312], [0.35, 0.245], [0.27, 0.165], [0.19, 0.095], [0.14, 0.055], [0.11, 0.035]];
+  part(lathe(bowlPts, 96), 'brass', { pos: [0, 0.935, 0], dens: latheDens(bowlPts) });
+  const burrPts = [[0.12, 0], [0.11, 0.03], [0.07, 0.1], [0.035, 0.14], [0, 0.15]];
+  part(lathe(burrPts, 48), 'iron', { pos: [0, 0.95, 0], dens: latheDens(burrPts) });
+  part(new THREE.CylinderGeometry(0.022, 0.022, 0.42, 24), 'iron', { pos: [0, 1.15, 0], dens: [12, 26] });
+  const nutPts = [[0, 0], [0.05, 0], [0.055, 0.01], [0.055, 0.035], [0.04, 0.05], [0.025, 0.06], [0.025, 0.075], [0.045, 0.085], [0.045, 0.1], [0, 0.104]];
+  part(lathe(nutPts, 48), 'brass', { pos: [0, 1.365, 0], dens: latheDens(nutPts) });
+  // crank arm (extruded S-curve) + turned beech handle
+  const L = 0.5, rh = 0.072, re = 0.042;
+  const arm = new THREE.Shape();
+  arm.moveTo(0, rh);
+  arm.bezierCurveTo(0.18, rh - 0.005, 0.3, 0.06, L, re);
+  arm.absarc(L, 0, re, Math.PI / 2, -Math.PI / 2, true);
+  arm.bezierCurveTo(0.3, -0.02, 0.18, -rh + 0.005, 0, -rh);
+  arm.absarc(0, 0, rh, -Math.PI / 2, Math.PI / 2, true);
+  const armGeo = new THREE.ExtrudeGeometry(arm, { depth: 0.03, bevelEnabled: true, bevelThickness: 0.008, bevelSize: 0.008, bevelSegments: 2, curveSegments: 24 });
+  armGeo.rotateX(-Math.PI / 2);
+  part(armGeo, 'iron', { parent: crank, pos: [0, 1.33, 0], dens: [1 / SP, 1 / SP], creases: 50 });
+  const handlePts = [[0, 0], [0.018, 0], [0.018, 0.02], [0.03, 0.035], [0.036, 0.07], [0.03, 0.12], [0.034, 0.16], [0.03, 0.195], [0.016, 0.21], [0, 0.212]];
+  part(lathe(handlePts, 36), 'beech', { parent: crank, pos: [L, 1.368, 0], dens: latheDens(handlePts) });
+
+  // floor shadow: engraved hatch lines on the paper side, a soft blob on the photoreal side
+  const floorGeo = new THREE.PlaneGeometry(2.6, 2.6);
+  floorGeo.rotateX(-Math.PI / 2);
+  const floorMat = new THREE.ShaderMaterial({
+    uniforms: { ...shared }, transparent: true, depthWrite: false,
+    vertexShader: `varying vec3 vP; void main() { vP = position; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }`,
+    fragmentShader: /* glsl */`
+      uniform float uEdge; uniform vec2 uRes; uniform vec3 uInk; varying vec3 vP;
+      void main() {
+        vec2 p = vP.xz - vec2(0.16, -0.08);
+        float r = length(p * vec2(0.82, 1.0));
+        bool photo = gl_FragCoord.x < uEdge * uRes.x;
+        float shade = smoothstep(1.05, 0.45, r);
+        if (photo) { gl_FragColor = vec4(0.0, 0.0, 0.0, shade * 0.55); return; }
+        float f = vP.z / 0.022 + vP.x * 0.05;
+        float aa = fwidth(f), q = abs(fract(f) - 0.5);
+        float hw = shade * 0.32;
+        float l = 1.0 - smoothstep(hw - aa, hw + aa, q);
+        gl_FragColor = vec4(uInk, l * smoothstep(0.0, 0.15, shade) * 0.9);
+        #include <colorspace_fragment>
+      }`
+  });
+  const floor = new THREE.Mesh(floorGeo, floorMat); floor.renderOrder = -1;
+  scene.add(floor);
+
+  // backdrop quad: paper plate with ruled border, or the dark green studio
+  const bgGeo = new THREE.PlaneGeometry(2, 2);
+  const bgMat = new THREE.ShaderMaterial({
+    uniforms: { ...shared }, depthTest: false, depthWrite: false,
+    vertexShader: `void main() { gl_Position = vec4(position.xy, 0.0, 1.0); }`,
+    fragmentShader: /* glsl */`
+      uniform float uEdge; uniform vec2 uRes; uniform sampler2D uPaper; uniform vec3 uInk;
+      void main() {
+        vec2 px = gl_FragCoord.xy, uv = px / uRes;
+        if (px.x < uEdge * uRes.x) {
+          float d = length((uv - vec2(0.5, 0.42)) * vec2(uRes.x / uRes.y, 1.0));
+          vec3 col = mix(vec3(0.2, 0.27, 0.22), vec3(0.055, 0.08, 0.065), smoothstep(0.0, 0.85, d));
+          gl_FragColor = vec4(col, 1.0);
+        } else {
+          vec3 col = texture2D(uPaper, px / 512.0).rgb;
+          float k = min(uRes.x, uRes.y) / 700.0;
+          float inset = 18.0 * max(k, 0.7) * (uRes.x / max(1.0, uRes.x));
+          vec2 e = min(px, uRes - px);
+          float m = min(e.x, e.y);
+          float rule = 1.0 - smoothstep(0.6, 1.6, abs(m - inset * 1.0));
+          rule = max(rule, (1.0 - smoothstep(0.3, 1.0, abs(m - inset * 1.4))) * 0.7);
+          col = mix(col, uInk, rule * 0.85);
+          col *= 1.0 - 0.06 * smoothstep(0.35, 0.75, length(uv - 0.5));
+          gl_FragColor = vec4(col, 1.0);
+        }
+        #include <colorspace_fragment>
+      }`
+  });
+  const bg = new THREE.Mesh(bgGeo, bgMat); bg.renderOrder = -2; bg.frustumCulled = false;
+  scene.add(bg);
+
+  // ---------- patent letters on leader lines ----------
+  const labels = document.createElement('div'); labels.className = 'labels'; labels.setAttribute('aria-hidden', 'true');
+  const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg'); labels.appendChild(svg);
+  container.appendChild(labels);
+  const wipeLine = document.createElement('div'); wipeLine.className = 'wipe'; container.appendChild(wipeLine);
+  const ANCH = [
+    { t: 'a', obj: model, p: [0.43, 1.255, 0] },
+    { t: 'b', obj: crank, p: [L, 1.58, 0] },
+    { t: 'c', obj: model, p: [0, 0.25, 0.58], n: [0, 0, 1] },
+    { t: 'd', obj: model, p: [0, 1.47, 0] }
+  ].map(a => {
+    const el = document.createElement('span'); el.textContent = a.t; labels.appendChild(el);
+    const line = document.createElementNS('http://www.w3.org/2000/svg', 'line'); svg.appendChild(line);
+    return { ...a, el, line, v: new THREE.Vector3(...a.p), n: a.n ? new THREE.Vector3(...a.n) : null, vis: 1 };
+  });
+  const center = new THREE.Vector3(), tv3 = new THREE.Vector3(), nw = new THREE.Vector3(), tc = new THREE.Vector3();
+  let cw = 1, ch = 1;
+  const placeLabels = () => {
+    center.set(0, 0.8, 0).project(camera);
+    const cx = (center.x * 0.5 + 0.5) * cw, cy = (-center.y * 0.5 + 0.5) * ch;
+    const len = Math.min(cw, ch) * 0.1;
+    for (const a of ANCH) {
+      a.obj.updateWorldMatrix(true, false);
+      tv3.copy(a.v).applyMatrix4(a.obj.matrixWorld);
+      let vis = 1;
+      if (a.n) { nw.copy(a.n).applyQuaternion(model.quaternion); tc.copy(camera.position).sub(tv3).normalize(); vis = THREE.MathUtils.smoothstep(nw.dot(tc), 0.05, 0.3); }
+      tv3.project(camera);
+      const x = (tv3.x * 0.5 + 0.5) * cw, y = (-tv3.y * 0.5 + 0.5) * ch;
+      let dx = x - cx, dy = (y - cy) * 0.6; const d = Math.hypot(dx, dy) || 1; dx /= d; dy /= d;
+      const lx = x + dx * len, ly = y + dy * len;
+      a.el.style.transform = `translate(${(lx + dx * 12).toFixed(1)}px, ${(ly + dy * 12).toFixed(1)}px)`;
+      a.el.style.opacity = vis.toFixed(2);
+      a.line.setAttribute('x1', x.toFixed(1)); a.line.setAttribute('y1', y.toFixed(1));
+      a.line.setAttribute('x2', lx.toFixed(1)); a.line.setAttribute('y2', ly.toFixed(1));
+      a.line.style.opacity = vis.toFixed(2);
+    }
+  };
+
+  // ---------- state ----------
+  let mode = 0, edgeFrom = -0.02, edgeTo = -0.02, edgeT = 1, yaw = -0.62, crankA = 0.6, dragging = false, vel = 0;
+  const setMode = m => {
+    if (m === mode) return;
+    mode = m;
+    edgeFrom = shared.uEdge.value; edgeTo = m ? 1.02 : -0.02; edgeT = 0;
+    labels.classList.toggle('off', m === 1);
+    if (marks) marks.classList.toggle('off', m === 1);
+    if (!running) { shared.uEdge.value = edgeTo; edgeT = 1; render(); }
+  };
+  const brassGoal = new THREE.Color(F[1]);
+  let roughGoal = F[2];
+  const setFinish = i => {
+    brassGoal.set(FINISHES[i][1]); roughGoal = FINISHES[i][2];
+    if (!running) { real.brass.color.copy(brassGoal); real.plate.color.copy(brassGoal); real.brass.roughness = roughGoal; real.plate.roughness = roughGoal + 0.06; render(); }
+  };
+
+  const pose = () => { model.rotation.y = yaw; crank.rotation.y = crankA; };
+  const render = () => {
+    renderer.render(scene, camera);
+    placeLabels();
+    const e = shared.uEdge.value;
+    wipeLine.style.opacity = e > 0 && e < 1 ? '1' : '0';
+    wipeLine.style.transform = `translateX(${(e * cw).toFixed(1)}px)`;
+  };
+  let running = false;
+
+  // drag (canvas only)
+  let lastX = 0, lastT = 0;
+  const down = e => { dragging = true; lastX = e.clientX; lastT = performance.now(); canvas.setPointerCapture(e.pointerId); };
+  const move = e => {
+    if (!dragging) return;
+    const now = performance.now(), d = (e.clientX - lastX) * 0.01;
+    yaw += d; vel = d / Math.max(0.016, (now - lastT) / 1000); lastX = e.clientX; lastT = now;
+    if (!running) { pose(); render(); }
+  };
+  const up = e => { dragging = false; if (canvas.hasPointerCapture(e.pointerId)) canvas.releasePointerCapture(e.pointerId); };
+  canvas.addEventListener('pointerdown', down);
+  canvas.addEventListener('pointermove', move);
+  canvas.addEventListener('pointerup', up);
+  canvas.addEventListener('pointercancel', up);
+
+  // ---------- size / loop ----------
+  const resize = () => {
+    cw = Math.max(1, container.clientWidth); ch = Math.max(1, container.clientHeight);
+    renderer.setSize(cw, ch, false);
+    renderer.getDrawingBufferSize(shared.uRes.value);
+    shared.uPx.value = 1.3 * renderer.getPixelRatio();
+    camera.aspect = cw / ch;
+    const vf = THREE.MathUtils.degToRad(camera.fov), t = Math.tan(vf / 2);
+    const dist = Math.max(2.25 / 2 / t, 2.0 / 2 / (t * camera.aspect));
+    camera.position.set(0, 0.78 + dist * 0.36, dist);
+    camera.lookAt(0, 0.72, 0);
+    camera.updateProjectionMatrix();
+    pose(); render();
+  };
+  const ro = new ResizeObserver(resize);
+  ro.observe(container);
+
+  let last = performance.now(), visible = true;
+  const ease = x => x < .5 ? 4 * x * x * x : 1 - Math.pow(-2 * x + 2, 3) / 2;
+  const frame = now => {
+    const dt = Math.min((now - last) / 1000, 0.1); last = now;
+    if (!dragging) { vel += (spin - vel) * Math.min(1, dt * 1.5); yaw += vel * dt; }
+    crankA += dt * 0.9;
+    if (edgeT < 1) { edgeT = Math.min(1, edgeT + dt / 1.2); shared.uEdge.value = edgeFrom + (edgeTo - edgeFrom) * ease(edgeT); }
+    const k = Math.min(1, dt * 4);
+    real.brass.color.lerp(brassGoal, k); real.plate.color.lerp(brassGoal, k);
+    real.brass.roughness += (roughGoal - real.brass.roughness) * k; real.plate.roughness = real.brass.roughness + 0.06;
+    pose();
+    render();
+  };
+  const updateLoop = () => {
+    running = visible && !document.hidden && !reduceMotion;
+    if (running) last = performance.now();
+    renderer.setAnimationLoop(running ? frame : null);
+  };
+  const io = new IntersectionObserver(([entry]) => { visible = entry.isIntersecting; updateLoop(); });
+  io.observe(container);
+  document.addEventListener('visibilitychange', updateLoop);
+
+  resize();
+  updateLoop();
+
+  return {
+    setMode, setFinish,
+    destroy() {
+      renderer.setAnimationLoop(null);
+      io.disconnect(); ro.disconnect();
+      document.removeEventListener('visibilitychange', updateLoop);
+      canvas.removeEventListener('pointerdown', down);
+      canvas.removeEventListener('pointermove', move);
+      canvas.removeEventListener('pointerup', up);
+      canvas.removeEventListener('pointercancel', up);
+      owned.forEach(o => o.dispose());
+      Object.values(real).forEach(m => m.dispose());
+      [hullMat, edgeMat, floorMat, bgMat, floorGeo, bgGeo].forEach(o => o.dispose());
+      textures.forEach(t => t.dispose()); envTex.dispose();
+      renderer.dispose();
+      canvas.remove(); labels.remove(); wipeLine.remove();
+    }
+  };
+}
+
+const fx = mount(document.querySelector('[data-fx]'), { marks: document.getElementById('marks') });
+const $ = id => document.getElementById(id);
+const press = (sel, btn) => document.querySelectorAll(sel).forEach(b => b.setAttribute('aria-pressed', String(b === btn)));
+document.querySelectorAll('[data-mode]').forEach(b => b.addEventListener('click', () => { press('[data-mode]', b); fx.setMode(+b.dataset.mode); }));
+document.querySelectorAll('[data-fin]').forEach(b => b.addEventListener('click', () => {
+  press('[data-fin]', b); const i = +b.dataset.fin;
+  $('finName').textContent = FINISHES[i][0]; $('price').textContent = '£' + FINISHES[i][3];
+  fx.setFinish(i);
+}));
+let n = 0;
+$('add').addEventListener('click', () => { $('n').textContent = ++n; $('add').textContent = 'Added to basket'; });
+</script>
+</body>
+</html>

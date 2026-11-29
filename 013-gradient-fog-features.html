@@ -1,0 +1,268 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>013 · Gradient Fog</title>
+<!--
+@title Gradient Fog
+@category Section Backgrounds
+@use Light-theme features grid of a note-taking app, a slow pastel fog drifting behind the feature cards
+@prompt Make a soft "gradient fog" background for a light-theme features grid section of a note-taking app with Three.js. Use one full-size quad with a ShaderMaterial: layered fractal value noise (fbm), warped by a second noise field and slowly advected sideways, forms banks of pastel fog in peach, lilac and mint over a warm off-white base. Keep it airy by lightening the middle where the headline sits, add a faint paper grain, and let the fog lean gently away from the pointer like breath on glass. The feature cards are real HTML with white, slightly translucent surfaces and thin borders laid out in a responsive grid, so the fog shows in the gutters and through the cards. Make it website-ready: mount it into a container element with a ResizeObserver, cap the pixel ratio, pause rendering when it is off-screen or the tab is hidden, show a still frame for prefers-reduced-motion, and return a destroy() function that cleans everything up. One HTML file, Three.js from a CDN import map, no external assets.
+@tech ShaderMaterial, fbm value noise, domain warping, paper grain, pointer push
+@stat 1 quad, 1 draw call, 5-octave fbm
+@controls Move the cursor to push the fog · Drifts on its own when idle
+-->
+<style>
+  :root { --bg: #faf6f1; --ink: #23202b; --muted: #6c6676; --line: rgba(35,32,43,.09); --accent: #6a4fd6; }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; background: var(--bg); color: var(--ink); font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+  a { color: inherit; text-decoration: none; }
+
+  .prev { background: #fff; border-bottom: 1px solid var(--line); }
+  .prev .bar { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 14px clamp(16px, 5vw, 64px); }
+  .logo { display: flex; align-items: center; gap: 9px; font-weight: 750; letter-spacing: -0.02em; font-size: 17px; }
+  .logo i { width: 20px; height: 20px; border-radius: 6px 6px 6px 2px; background: linear-gradient(135deg, #ffb59a, #b9a2ff 60%, #8fe3c8); display: block; }
+  .links { display: flex; gap: 24px; font-size: 14px; color: var(--muted); }
+  .links a[aria-current] { color: var(--ink); font-weight: 600; }
+  .btn { display: inline-flex; align-items: center; justify-content: center; padding: 10px 16px; border-radius: 10px; font-weight: 600; font-size: 14px; background: var(--ink); color: #fff; }
+  .btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+
+  .features { position: relative; isolation: isolate; overflow: hidden; padding: 84px clamp(16px, 5vw, 64px) 96px; }
+  .fx { position: absolute; inset: 0; z-index: -1; }
+  .fx canvas { display: block; width: 100%; height: 100%; }
+
+  .head { text-align: center; max-width: 660px; margin: 0 auto 52px; }
+  .eyebrow { display: inline-block; font-size: 13px; font-weight: 600; color: var(--accent); background: rgba(255,255,255,.7); border: 1px solid var(--line); padding: 5px 12px; border-radius: 999px; margin: 0 0 18px; }
+  h2 { margin: 0 0 16px; font-size: clamp(2rem, 4.4vw, 3.2rem); line-height: 1.05; letter-spacing: -0.035em; font-weight: 740; text-wrap: balance; }
+  .head p { margin: 0; color: var(--muted); font-size: 17px; line-height: 1.6; }
+
+  .grid { list-style: none; padding: 0; margin: 0 auto; max-width: 1120px; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 18px; }
+  .card { background: rgba(255,255,255,.62); border: 1px solid rgba(255,255,255,.9); box-shadow: 0 1px 0 var(--line), 0 18px 40px -28px rgba(60,40,90,.35); border-radius: 18px; padding: 24px; backdrop-filter: blur(10px); -webkit-backdrop-filter: blur(10px); }
+  .ico { width: 40px; height: 40px; border-radius: 11px; display: grid; place-items: center; margin-bottom: 18px; }
+  .ico svg { display: block; }
+  .card h3 { margin: 0 0 8px; font-size: 17px; letter-spacing: -0.01em; }
+  .card p { margin: 0; color: var(--muted); font-size: 14.5px; line-height: 1.6; }
+  .card kbd { font-family: ui-monospace, Menlo, Consolas, monospace; font-size: 12px; background: #fff; border: 1px solid var(--line); border-bottom-width: 2px; border-radius: 5px; padding: 1px 6px; color: var(--ink); }
+  .more { text-align: center; margin-top: 40px; font-size: 15px; }
+  .more a { color: var(--accent); font-weight: 600; }
+
+  @media (max-width: 900px) { .grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+  @media (max-width: 600px) { .grid { grid-template-columns: 1fr; } .links { display: none; } .features { padding-top: 60px; } }
+</style>
+</head>
+<body>
+<div class="prev">
+  <nav class="bar" aria-label="Main">
+    <a class="logo" href="#"><i></i>Quillmere</a>
+    <div class="links"><a href="#" aria-current="page">Features</a><a href="#">Templates</a><a href="#">Pricing</a><a href="#">Changelog</a></div>
+    <a class="btn" href="#">Get the app</a>
+  </nav>
+</div>
+
+<section class="features" aria-labelledby="feat-title">
+  <div class="fx" data-fx aria-hidden="true"></div>
+
+  <div class="head">
+    <p class="eyebrow">Everything in one quiet place</p>
+    <h2 id="feat-title">Notes that think the way you do</h2>
+    <p>Quillmere keeps your ideas, meeting notes and reading highlights connected, without folders to babysit or settings to fight.</p>
+  </div>
+
+  <ul class="grid">
+    <li class="card">
+      <div class="ico" style="background:#ffe4d8"><svg width="20" height="20" viewBox="0 0 20 20" fill="none" stroke="#c4532a" stroke-width="1.8" stroke-linecap="round"><circle cx="5" cy="5" r="2.5"/><circle cx="15" cy="6" r="2.5"/><circle cx="9" cy="15" r="2.5"/><path d="M7 6l5.5.4M6 7.2l2 5.5M13.6 8.2L10.6 13"/></svg></div>
+      <h3>Linked thinking</h3>
+      <p>Type <kbd>[[</kbd> to link any note. Backlinks appear on their own, so last spring's idea finds today's project.</p>
+    </li>
+    <li class="card">
+      <div class="ico" style="background:#ebe4ff"><svg width="20" height="20" viewBox="0 0 20 20" fill="none" stroke="#6a4fd6" stroke-width="1.8" stroke-linecap="round"><path d="M3 5h14M3 10h9M3 15h11"/></svg></div>
+      <h3>Daily pages</h3>
+      <p>A fresh page every morning with yesterday's open tasks carried over. Journal, plan, or just dump your head.</p>
+    </li>
+    <li class="card">
+      <div class="ico" style="background:#dcf5ec"><svg width="20" height="20" viewBox="0 0 20 20" fill="none" stroke="#1f8a66" stroke-width="1.8" stroke-linecap="round"><circle cx="9" cy="9" r="5.5"/><path d="M13.2 13.2L17 17"/></svg></div>
+      <h3>Search that forgives</h3>
+      <p>Find “that pricing thing from the offsite” even if you never wrote the word pricing. Typos welcome.</p>
+    </li>
+    <li class="card">
+      <div class="ico" style="background:#fff1cc"><svg width="20" height="20" viewBox="0 0 20 20" fill="none" stroke="#a87908" stroke-width="1.8" stroke-linecap="round"><rect x="3" y="4" width="14" height="12" rx="2"/><path d="M3 8h14M7 4v4"/></svg></div>
+      <h3>Meeting capture</h3>
+      <p>Open a calendar event and Quillmere drafts the agenda, attendees and a place for decisions and follow-ups.</p>
+    </li>
+    <li class="card">
+      <div class="ico" style="background:#e1ecff"><svg width="20" height="20" viewBox="0 0 20 20" fill="none" stroke="#2f62c9" stroke-width="1.8" stroke-linecap="round"><path d="M4 10.5l4 4 8-9"/></svg></div>
+      <h3>Offline first</h3>
+      <p>Every note lives on your device and syncs end-to-end encrypted when you're back online. Planes are fine.</p>
+    </li>
+    <li class="card">
+      <div class="ico" style="background:#ffe1ef"><svg width="20" height="20" viewBox="0 0 20 20" fill="none" stroke="#c23a7b" stroke-width="1.8" stroke-linecap="round"><path d="M6 3h8l-1 6h-6zM10 9v8M7 17h6"/></svg></div>
+      <h3>Highlights inbox</h3>
+      <p>Save quotes from articles and e-books with the browser button. They land in one inbox, ready to link.</p>
+    </li>
+  </ul>
+  <p class="more"><a href="#">See all 40+ features →</a></p>
+</section>
+
+<script type="importmap">
+{
+  "imports": {
+    "three": "https://cdn.jsdelivr.net/npm/three@0.186.1/build/three.module.js",
+    "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.186.1/examples/jsm/"
+  }
+}
+</script>
+
+<script type="module">
+import * as THREE from 'three';
+
+/**
+ * Pastel gradient fog.
+ * Usage: const fx = mount(element, { colors, base, speed }); later fx.destroy();
+ */
+function mount(container, { colors = ['#ffc2a6', '#c8b6ff', '#a9ecd4'], base = '#faf6f1', speed = 1 } = {}) {
+  const reduceMotion = matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+  const renderer = new THREE.WebGLRenderer({ antialias: false, alpha: false, powerPreference: 'high-performance' });
+  renderer.setPixelRatio(Math.min(devicePixelRatio, 1.5));
+  container.appendChild(renderer.domElement);
+
+  const scene = new THREE.Scene();
+  const camera = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
+
+  const uniforms = {
+    uTime: { value: 30 },
+    uRes: { value: new THREE.Vector2(1, 1) },
+    uPointer: { value: new THREE.Vector2(0.7, 0.4) },
+    uPush: { value: 0 },
+    uC1: { value: new THREE.Color(colors[0]) },
+    uC2: { value: new THREE.Color(colors[1]) },
+    uC3: { value: new THREE.Color(colors[2]) },
+    uBase: { value: new THREE.Color(base) }
+  };
+
+  const material = new THREE.ShaderMaterial({
+    uniforms,
+    vertexShader: `void main() { gl_Position = vec4(position.xy, 0.0, 1.0); }`,
+    fragmentShader: /* glsl */`
+      uniform float uTime, uPush;
+      uniform vec2 uRes, uPointer;
+      uniform vec3 uC1, uC2, uC3, uBase;
+
+      float hash(vec2 p) { p = fract(p * vec2(123.34, 456.21)); p += dot(p, p + 45.32); return fract(p.x * p.y); }
+      float vnoise(vec2 p) {
+        vec2 i = floor(p), f = fract(p);
+        vec2 u = f * f * (3.0 - 2.0 * f);
+        return mix(mix(hash(i), hash(i + vec2(1, 0)), u.x), mix(hash(i + vec2(0, 1)), hash(i + vec2(1, 1)), u.x), u.y);
+      }
+      float fbm(vec2 p) {
+        float v = 0.0, a = 0.5;
+        mat2 r = mat2(0.8, -0.6, 0.6, 0.8);
+        for (int i = 0; i < 5; i++) { v += a * vnoise(p); p = r * p * 2.03 + 11.7; a *= 0.5; }
+        return v;
+      }
+
+      void main() {
+        vec2 uv = gl_FragCoord.xy / uRes;
+        float aspect = uRes.x / uRes.y;
+        vec2 p = uv * vec2(aspect, 1.0) * 1.6;
+        float t = uTime * 0.035;
+
+        // pointer pushes the fog outward
+        vec2 pp = uPointer * vec2(aspect, 1.0) * 1.6;
+        vec2 d = p - pp;
+        float fall = exp(-dot(d, d) * 1.6) * uPush;
+        p += normalize(d + 1e-4) * fall * 0.35;
+
+        vec2 w = vec2(fbm(p * 0.9 + vec2(t * 1.3, -t * 0.4)), fbm(p * 0.9 + vec2(-t * 0.6, t) + 5.2));
+        float f1 = fbm(p * 0.75 + w * 1.4 + vec2(t * 2.0, 0.0));
+        float f2 = fbm(p * 1.1 - w * 1.1 + vec2(-t * 1.5, t * 0.5) + 3.1);
+        float f3 = fbm(p * 0.6 + w.yx * 0.9 + vec2(0.0, -t) + 8.4);
+
+        vec3 col = uBase;
+        col = mix(col, uC1, smoothstep(0.36, 0.70, f1) * 0.9);
+        col = mix(col, uC2, smoothstep(0.40, 0.72, f2) * 0.9);
+        col = mix(col, uC3, smoothstep(0.42, 0.74, f3) * 0.8);
+
+        // keep the headline area airy
+        float headY = 1.0 - smoothstep(0.0, 0.35, abs(uv.y - 0.86));
+        float headX = 1.0 - smoothstep(0.1, 0.42, abs(uv.x - 0.5));
+        col = mix(col, uBase, headY * headX * 0.5);
+        col = mix(col, uBase, fall * 0.35);
+
+        float g = hash(gl_FragCoord.xy + fract(uTime) * 17.0);
+        col += (g - 0.5) * 0.022;
+
+        gl_FragColor = vec4(col, 1.0);
+        #include <colorspace_fragment>
+      }
+    `
+  });
+  const quad = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), material);
+  scene.add(quad);
+
+  const target = new THREE.Vector2(0.7, 0.4);
+  let pushTarget = 0, lastMove = -1e9;
+  const onPointer = e => {
+    const r = container.getBoundingClientRect();
+    const x = (e.clientX - r.left) / r.width, y = 1 - (e.clientY - r.top) / r.height;
+    const inside = x > -0.05 && x < 1.05 && y > -0.05 && y < 1.05;
+    if (!inside) { pushTarget = 0; return; }
+    target.set(x, y);
+    pushTarget = 1;
+    lastMove = performance.now();
+    if (reduceMotion) { uniforms.uPointer.value.copy(target); uniforms.uPush.value = 1; render(); }
+  };
+  window.addEventListener('pointermove', onPointer, { passive: true });
+
+  const render = () => renderer.render(scene, camera);
+
+  const resize = () => {
+    const w = Math.max(1, container.clientWidth), h = Math.max(1, container.clientHeight);
+    renderer.setSize(w, h, false);
+    renderer.getDrawingBufferSize(uniforms.uRes.value);
+    render();
+  };
+  const ro = new ResizeObserver(resize);
+  ro.observe(container);
+
+  let last = performance.now(), visible = true;
+  const frame = now => {
+    const dt = Math.min((now - last) / 1000, 0.1); last = now;
+    uniforms.uTime.value += dt * speed;
+    if (now - lastMove > 3000) pushTarget = 0;
+    uniforms.uPointer.value.lerp(target, Math.min(1, dt * 2));
+    uniforms.uPush.value += (pushTarget - uniforms.uPush.value) * Math.min(1, dt * 1.5);
+    render();
+  };
+  const updateLoop = () => {
+    const run = visible && !document.hidden && !reduceMotion;
+    if (run) last = performance.now();
+    renderer.setAnimationLoop(run ? frame : null);
+  };
+  const io = new IntersectionObserver(([entry]) => { visible = entry.isIntersecting; updateLoop(); });
+  io.observe(container);
+  document.addEventListener('visibilitychange', updateLoop);
+
+  resize();
+  updateLoop();
+
+  return {
+    destroy() {
+      renderer.setAnimationLoop(null);
+      io.disconnect();
+      ro.disconnect();
+      document.removeEventListener('visibilitychange', updateLoop);
+      window.removeEventListener('pointermove', onPointer);
+      quad.geometry.dispose();
+      material.dispose();
+      renderer.dispose();
+      renderer.domElement.remove();
+    }
+  };
+}
+
+mount(document.querySelector('[data-fx]'));
+</script>
+</body>
+</html>

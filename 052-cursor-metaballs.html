@@ -1,0 +1,353 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>052 · Gooey Cursor</title>
+<!--
+@title Gooey Cursor
+@category Cursor Interactions
+@use Playful kids' brand landing page, a gooey product stage next to the headline where the pointer becomes a blob
+@prompt Create a playful kids' slime-brand hero: cream page, headline on the left, and a rounded card on the right where glossy candy blobs float and the pointer becomes a blob that merges with them. Use one full-screen quad and a ShaderMaterial with a signed distance field of nine circles joined by polynomial smooth-min, blending colors by the smin weight, with puffy normals from the SDF gradient, specular and rim light and a soft shadow. Blobs drift on Lissajous paths and lean toward the pointer, click or tap pulses it, and a ghost pointer wanders when idle. Make it website-ready: mount it into a container element with a ResizeObserver, cap the pixel ratio, pause rendering when it is off-screen or the tab is hidden, show a still frame for prefers-reduced-motion, and return a destroy() function that cleans everything up. One HTML file, Three.js from a CDN import map, no external assets.
+@tech ShaderMaterial SDF metaballs, polynomial smooth-min with color blending, gradient normals with specular and rim light, damped springs
+@stat 9 blobs, 1 quad, 1 draw call
+@controls Move the pointer over the card to drag the goo · Click or tap to pulse it · Wanders on its own when idle
+-->
+<style>
+  :root { --bg: #fff6ea; --ink: #23163a; --muted: #6c5f7d; --line: rgba(35,22,58,.12); --grape: #7b5cff; --orange: #ff7a1a; }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; background: var(--bg); color: var(--ink); font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+  a { color: inherit; text-decoration: none; }
+
+  .hero { min-height: 100vh; min-height: 100svh; display: grid; grid-template-rows: auto 1fr; overflow: hidden;
+    background: radial-gradient(50% 60% at 0% 100%, rgba(255,122,26,.12), transparent 70%), radial-gradient(40% 50% at 100% 0%, rgba(123,92,255,.10), transparent 70%), var(--bg); }
+
+  .nav { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 20px clamp(16px, 5vw, 64px); }
+  .logo { font-weight: 900; letter-spacing: -0.03em; font-size: 22px; display: flex; align-items: center; gap: 8px; }
+  .logo svg { display: block; }
+  .links { display: flex; gap: 26px; font-size: 15px; font-weight: 600; color: var(--muted); }
+  .links a:hover { color: var(--ink); }
+  .cart { display: inline-flex; align-items: center; gap: 8px; padding: 10px 16px; border-radius: 999px; background: #fff; border: 2px solid var(--ink); font-weight: 700; font-size: 14px; box-shadow: 3px 3px 0 var(--ink); }
+  .cart b { background: var(--orange); color: #fff; border-radius: 999px; min-width: 22px; height: 22px; display: grid; place-items: center; font-size: 12px; }
+
+  .main { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.1fr); gap: clamp(28px, 5vw, 72px); align-items: center; padding: 12px clamp(16px, 5vw, 64px) 48px; }
+  .tag { display: inline-flex; align-items: center; gap: 8px; font-weight: 700; font-size: 13px; background: #ffe24d; border: 2px solid var(--ink); padding: 6px 12px; border-radius: 999px; transform: rotate(-2deg); margin: 0 0 22px; }
+  h1 { font-size: clamp(2.7rem, 6.2vw, 5.4rem); line-height: .95; letter-spacing: -0.045em; margin: 0 0 22px; font-weight: 900; text-wrap: balance; }
+  h1 span { color: var(--grape); }
+  .sub { font-size: clamp(1.02rem, 1.4vw, 1.2rem); line-height: 1.55; color: var(--muted); max-width: 44ch; margin: 0 0 30px; }
+  .cta { display: flex; flex-wrap: wrap; gap: 14px; }
+  .btn { display: inline-flex; align-items: center; gap: 8px; padding: 15px 24px; border-radius: 16px; font-weight: 800; font-size: 16px; border: 2px solid var(--ink); transition: transform .15s ease, box-shadow .15s ease; }
+  .btn.primary { background: var(--grape); color: #fff; box-shadow: 4px 4px 0 var(--ink); }
+  .btn.ghost { background: #fff; box-shadow: 4px 4px 0 var(--ink); }
+  .btn:hover { transform: translate(-2px, -2px); box-shadow: 6px 6px 0 var(--ink); }
+  .btn:focus-visible { outline: 3px solid var(--orange); outline-offset: 3px; }
+  .facts { display: flex; flex-wrap: wrap; gap: 8px 22px; margin: 30px 0 0; padding: 0; list-style: none; font-size: 14px; font-weight: 600; color: var(--muted); }
+  .facts li::before { content: "✓ "; color: #1aa86a; font-weight: 900; }
+
+  .stage { position: relative; height: min(76svh, 640px); min-height: 360px; border-radius: 32px; overflow: hidden; border: 2px solid var(--ink); box-shadow: 8px 8px 0 var(--ink); background: #ffeedd; touch-action: pan-y; }
+  .fx { position: absolute; inset: 0; }
+  .fx canvas { display: block; width: 100%; height: 100%; }
+  .label { position: absolute; left: 18px; bottom: 18px; pointer-events: none; background: #fff; border: 2px solid var(--ink); border-radius: 14px; padding: 10px 14px; font-size: 13px; line-height: 1.35; box-shadow: 3px 3px 0 var(--ink); }
+  .label b { display: block; font-size: 15px; }
+  .try { position: absolute; right: 18px; top: 18px; pointer-events: none; font-weight: 800; font-size: 13px; background: var(--ink); color: #fff; padding: 8px 12px; border-radius: 999px; }
+
+  @media (max-width: 880px) {
+    .links { display: none; }
+    .main { grid-template-columns: 1fr; padding-top: 4px; gap: 30px; }
+    .stage { height: 46svh; min-height: 300px; border-radius: 24px; box-shadow: 5px 5px 0 var(--ink); }
+    .facts { margin-top: 22px; }
+  }
+</style>
+</head>
+<body>
+<section class="hero">
+  <nav class="nav" aria-label="Main">
+    <a class="logo" href="#"><svg width="30" height="30" viewBox="0 0 30 30" aria-hidden="true"><path d="M6 20c-3-6 2-14 9-14s12 6 9 12c-1 2 1 4 0 6-2 3-5 0-7 1-4 2-9 1-11-5z" fill="#7b5cff" stroke="#23163a" stroke-width="2"/><circle cx="12" cy="14" r="2" fill="#fff"/><circle cx="19" cy="13" r="2" fill="#fff"/></svg>Gloop Lab</a>
+    <div class="links"><a href="#">Kits</a><a href="#">Colors</a><a href="#">For schools</a><a href="#">Parents</a></div>
+    <a class="cart" href="#">Cart <b>2</b></a>
+  </nav>
+
+  <div class="main">
+    <div>
+      <p class="tag">New · Glow-in-the-dark batch</p>
+      <h1>Squish it. Stretch it. <span>Make it yours.</span></h1>
+      <p class="sub">Mix-at-home slime kits in twelve candy colors. Glue-free, borax-free, and it washes out of the couch with warm water. Promise.</p>
+      <div class="cta">
+        <a class="btn primary" href="#">Shop starter kits</a>
+        <a class="btn ghost" href="#">See all 12 colors</a>
+      </div>
+      <ul class="facts"><li>Ages 6+</li><li>Plant-based</li><li>Ships in 48 hours</li></ul>
+    </div>
+    <div class="stage">
+      <div class="fx" data-fx aria-hidden="true"></div>
+      <span class="try">Drag the goo</span>
+      <span class="label"><b>Batch #027</b>Grape Fizz + Mango Pop</span>
+    </div>
+  </div>
+</section>
+
+<script type="importmap">
+{
+  "imports": {
+    "three": "https://cdn.jsdelivr.net/npm/three@0.186.1/build/three.module.js",
+    "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.186.1/examples/jsm/"
+  }
+}
+</script>
+
+<script type="module">
+import * as THREE from 'three';
+
+const COUNT = 9;   // 8 floating blobs + the pointer blob (index 0)
+
+const fragmentShader = /* glsl */`
+  uniform vec2 uRes;
+  uniform float uPx, uK;
+  uniform vec3 uBlobs[${COUNT}];
+  uniform vec3 uCols[${COUNT}];
+  uniform vec3 uBg, uDot;
+
+  float map(vec2 p) {
+    float d = length(p - uBlobs[0].xy) - uBlobs[0].z;
+    for (int i = 1; i < ${COUNT}; i++) {
+      float di = length(p - uBlobs[i].xy) - uBlobs[i].z;
+      float h = clamp(0.5 + 0.5 * (d - di) / uK, 0.0, 1.0);
+      d = mix(d, di, h) - uK * h * (1.0 - h);
+    }
+    return d;
+  }
+  float mapCol(vec2 p, out vec3 col) {
+    float d = length(p - uBlobs[0].xy) - uBlobs[0].z; col = uCols[0];
+    for (int i = 1; i < ${COUNT}; i++) {
+      float di = length(p - uBlobs[i].xy) - uBlobs[i].z;
+      float h = clamp(0.5 + 0.5 * (d - di) / uK, 0.0, 1.0);
+      d = mix(d, di, h) - uK * h * (1.0 - h);
+      col = mix(col, uCols[i], h);
+    }
+    return d;
+  }
+
+  void main() {
+    vec2 p = gl_FragCoord.xy / uRes.y;           // units of card height
+    vec3 bg = uBg;
+    // dotted card pattern
+    vec2 g = fract(p * 18.0) - 0.5;
+    bg = mix(bg, uDot, smoothstep(0.09, 0.05, length(g)) * 0.55);
+    // soft drop shadow
+    float ds = map(p + vec2(-0.018, 0.03));
+    bg *= 1.0 - smoothstep(0.05, -0.03, ds) * 0.16;
+
+    vec3 base;
+    float d = mapCol(p, base);
+    vec2 e = vec2(0.0025, 0.0);
+    vec2 grad = vec2(map(p + e.xy) - d, map(p + e.yx) - d) / e.x;
+
+    // puffy profile: circular bevel of radius R
+    float R = 0.13;
+    float depth = clamp(-d, 0.0, R);
+    float z = sqrt(max(depth * (2.0 * R - depth), 1e-5));
+    float slope = min((R - depth) / z, 6.0);
+    vec3 n = normalize(vec3(grad * slope, 1.0));
+
+    vec3 L = normalize(vec3(-0.45, 0.65, 0.75));
+    vec3 V = vec3(0.0, 0.0, 1.0);
+    float dif = max(dot(n, L), 0.0);
+    float spec = pow(max(dot(reflect(-L, n), V), 0.0), 70.0);
+    vec3 L2 = normalize(vec3(0.6, -0.3, 0.9));
+    float spec2 = pow(max(dot(reflect(-L2, n), V), 0.0), 18.0);
+    float fres = pow(1.0 - n.z, 2.0);
+
+    vec3 col = base * (0.55 + 0.55 * dif);
+    col += base * base * 0.25 * (1.0 - dif);                  // fake subsurface fill
+    col = mix(col, base * 0.55, fres * 0.55);                   // darker rim
+    col += vec3(1.0) * spec * 0.95 + vec3(1.0) * spec2 * 0.12;
+
+    float dn = d / max(length(grad), 0.35);     // gradient-normalised distance keeps edges crisp at the necks
+    float a = smoothstep(uPx, -uPx, dn);
+    vec3 outC = mix(bg, col, a);
+    // thin ink outline for the sticker look
+    float edge = smoothstep(uPx * 2.0, uPx * 0.6, abs(dn + uPx * 1.2));
+    outC = mix(outC, vec3(0.137, 0.086, 0.227), edge * 0.85);
+
+    gl_FragColor = vec4(outC, 1.0);
+    #include <colorspace_fragment>
+  }
+`;
+
+/**
+ * Gooey SDF metaballs with a pointer blob.
+ * Usage: const fx = mount(element, { colors, pointerColor, speed }); later fx.destroy();
+ */
+function mount(container, {
+  colors = ['#ff7a1a', '#ff5fa2', '#ffd23f', '#3ddc97', '#4cc9f0', '#ff7a1a', '#ff5fa2', '#3ddc97'],
+  pointerColor = '#7b5cff',
+  speed = 1
+} = {}) {
+  const reduceMotion = matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+  const renderer = new THREE.WebGLRenderer({ antialias: false });
+  renderer.setPixelRatio(Math.min(devicePixelRatio, 1.5));
+  container.appendChild(renderer.domElement);
+
+  const scene = new THREE.Scene();
+  const camera = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
+
+  const blobs = Array.from({ length: COUNT }, () => new THREE.Vector3());
+  const cols = [new THREE.Color(pointerColor), ...colors.map(c => new THREE.Color(c))];
+  const uniforms = {
+    uRes: { value: new THREE.Vector2(1, 1) },
+    uPx: { value: 0.002 },
+    uK: { value: 0.09 },
+    uBlobs: { value: blobs },
+    uCols: { value: cols },
+    uBg: { value: new THREE.Color('#ffeedd') },
+    uDot: { value: new THREE.Color('#f3cfb0') }
+  };
+  const material = new THREE.ShaderMaterial({
+    uniforms,
+    vertexShader: `void main() { gl_Position = vec4(position.xy, 0.0, 1.0); }`,
+    fragmentShader
+  });
+  const quad = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), material);
+  scene.add(quad);
+
+  // floating blob paths (in card-height units; x is scaled by the aspect at runtime)
+  const rand = (a, b) => a + Math.random() * (b - a);
+  const floaters = Array.from({ length: COUNT - 1 }, (_, i) => ({
+    cx: 0.12 + (i % 4) * 0.25 + rand(-0.04, 0.04), cy: i < 4 ? 0.68 : 0.32,
+    ax: rand(0.08, 0.16), ay: rand(0.08, 0.16),
+    fx: rand(0.15, 0.32) * (i % 2 ? 1 : -1), fy: rand(0.17, 0.35),
+    px: rand(0, 6.28), py: rand(0, 6.28),
+    r: [0.15, 0.1, 0.12, 0.085, 0.13, 0.095, 0.11, 0.08][i],
+    ox: 0, oy: 0, vx: 0, vy: 0, x: 0, y: 0
+  }));
+
+  // pointer, relative to the container
+  const ptr = { x: 0, y: 0, inside: false, last: -1e9 };
+  const local = e => {
+    const r = container.getBoundingClientRect();
+    const x = (e.clientX - r.left) / r.height, y = (r.bottom - e.clientY) / r.height;
+    const inside = e.clientX >= r.left && e.clientX <= r.right && e.clientY >= r.top && e.clientY <= r.bottom;
+    return { x, y, inside };
+  };
+  const onMove = e => {
+    const l = local(e);
+    if (l.inside) { ptr.x = l.x; ptr.y = l.y; ptr.last = performance.now(); }
+    else if (ptr.inside) ptr.last = Math.min(ptr.last, performance.now() - 1500);   // left the card: ghost resumes soon
+    ptr.inside = l.inside;
+  };
+  let pulseV = 0, pulse = 0;
+  const onDown = e => {
+    const l = local(e);
+    if (!l.inside) return;
+    ptr.x = l.x; ptr.y = l.y; ptr.last = performance.now();
+    pulseV += 5;
+    for (const f of floaters) {
+      const dx = f.x - head.x, dy = f.y - head.y, dist = Math.hypot(dx, dy) + 0.05;
+      const k = 1.6 / (dist * 3 + 0.4);
+      f.vx += dx / dist * k; f.vy += dy / dist * k;
+    }
+    if (reduceMotion) { simulate(0.6); render(); }
+  };
+  window.addEventListener('pointermove', onMove, { passive: true });
+  window.addEventListener('pointerdown', onDown, { passive: true });
+
+  let aspect = 1, time = 6, ghostMix = 1;
+  const head = { x: 0.5, y: 0.5, vx: 0, vy: 0 };
+  const ghost = t => ({
+    x: aspect * (0.5 + 0.32 * Math.sin(t * 0.41) + 0.06 * Math.sin(t * 1.3)),
+    y: 0.5 + 0.3 * Math.sin(t * 0.63 + 0.8) + 0.05 * Math.cos(t * 1.7)
+  });
+
+  const step = (dt, now) => {
+    time += dt * speed;
+    const idle = now - ptr.last > 2000;
+    ghostMix += ((idle ? 1 : 0) - ghostMix) * Math.min(1, dt * 2.5);
+    const g = ghost(time);
+    const tx = ptr.x + (g.x - ptr.x) * ghostMix, ty = ptr.y + (g.y - ptr.y) * ghostMix;
+    head.vx += ((tx - head.x) * 90 - head.vx * 13) * dt;
+    head.vy += ((ty - head.y) * 90 - head.vy * 13) * dt;
+    head.x += head.vx * dt; head.y += head.vy * dt;
+
+    pulseV += (-pulse * 120 - pulseV * 9) * dt;
+    pulse += pulseV * dt;
+
+    for (const f of floaters) {
+      const bx = (f.cx + f.ax * Math.sin(time * f.fx + f.px)) * aspect;
+      const by = f.cy + f.ay * Math.sin(time * f.fy + f.py);
+      const dx = head.x - bx, dy = head.y - by, dist = Math.hypot(dx, dy);
+      const pull = 0.38 * Math.exp(-dist * dist / 0.05);       // lean toward the pointer blob
+      f.vx += ((dx * pull - f.ox) * 30 - f.vx * 6) * dt;
+      f.vy += ((dy * pull - f.oy) * 30 - f.vy * 6) * dt;
+      f.ox += f.vx * dt; f.oy += f.vy * dt;
+      f.x = bx + f.ox; f.y = by + f.oy;
+    }
+  };
+  const simulate = (dt, now = performance.now()) => {
+    let left = dt;
+    while (left > 1e-6) { const h = Math.min(1 / 60, left); step(h, now); left -= h; }
+  };
+
+  const render = () => {
+    const s = Math.min(1, 0.75 + aspect * 0.18);               // smaller blobs on narrow cards
+    blobs[0].set(head.x, head.y, 0.11 * s * (1 + pulse));
+    floaters.forEach((f, i) => blobs[i + 1].set(f.x, f.y, f.r * s));
+    renderer.render(scene, camera);
+  };
+
+  let first = true;
+  const resize = () => {
+    const w = Math.max(1, container.clientWidth), h = Math.max(1, container.clientHeight);
+    renderer.setSize(w, h, false);
+    renderer.getDrawingBufferSize(uniforms.uRes.value);
+    uniforms.uPx.value = 1.2 / uniforms.uRes.value.y;
+    aspect = w / h;
+    if (first) {
+      const g = ghost(time); head.x = g.x; head.y = g.y;
+      floaters.forEach(f => { f.x = f.cx * aspect; f.y = f.cy; });
+      simulate(1.5);
+      first = false;
+    }
+    render();
+  };
+  const ro = new ResizeObserver(resize);
+  ro.observe(container);
+
+  let last = performance.now(), visible = true;
+  const frame = now => {
+    const dt = Math.max(0, Math.min((now - last) / 1000, 0.1)); last = now;
+    simulate(dt, now);
+    render();
+  };
+  const updateLoop = () => {
+    const run = visible && !document.hidden && !reduceMotion;
+    if (run) last = performance.now();
+    renderer.setAnimationLoop(run ? frame : null);
+  };
+  const io = new IntersectionObserver(([entry]) => { visible = entry.isIntersecting; updateLoop(); });
+  io.observe(container);
+  document.addEventListener('visibilitychange', updateLoop);
+
+  resize();
+  updateLoop();
+
+  return {
+    destroy() {
+      renderer.setAnimationLoop(null);
+      io.disconnect();
+      ro.disconnect();
+      document.removeEventListener('visibilitychange', updateLoop);
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerdown', onDown);
+      quad.geometry.dispose();
+      material.dispose();
+      renderer.dispose();
+      renderer.domElement.remove();
+    }
+  };
+}
+
+mount(document.querySelector('[data-fx]'));
+</script>
+</body>
+</html>

@@ -1,0 +1,465 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>042 · Scroll Shatter</title>
+<!--
+@title Scroll Shatter
+@category Scroll Animations
+@use "Break the old way" product story, a sticky scene that shatters and rebuilds while the story scrolls
+@prompt Build a scroll-driven "break the old way" story section for a release-automation SaaS in Three.js. A sticky full-screen canvas shows a thick glass pane whose front is a canvas-drawn messy legacy spreadsheet. The pane is pre-fractured into about 80 radial shards: jittered rings and spokes around an impact point, clipped to the rectangle and turned into ExtrudeGeometry pieces with separate materials for the front, back and glowing lime edges. Scroll progress, read from the section's getBoundingClientRect and smoothed with a damped lerp, first opens hairline cracks with a flash of light, then blows the shards outward with quaternion slerps, then flips and reassembles them so the back faces form a clean new dashboard. RoomEnvironment reflections, drifting dust Points, and a pointer tilt finish it. Story text scrolls over the canvas on dark cards. Make it website-ready: mount it into a container element with a ResizeObserver, cap the pixel ratio, pause rendering when it is off-screen or the tab is hidden, show a still frame for prefers-reduced-motion, and return a destroy() function that cleans everything up. One HTML file, Three.js from a CDN import map, no external assets.
+@tech ExtrudeGeometry radial fracture, Sutherland–Hodgman clipping, quaternion slerp, CanvasTexture, RoomEnvironment
+@stat ~80 shards, 3 shared materials, 700 dust points
+@controls Scroll to crack, shatter and rebuild · Move the cursor to tilt the pane · Dust drifts when idle
+-->
+<style>
+  :root { --bg: #0c0d0c; --ink: #f2f3ee; --muted: #9da197; --accent: #d4ff3a; --card: rgba(14, 16, 14, .78); --line: rgba(255,255,255,.1); }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; background: var(--bg); color: var(--ink); font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+  a { color: inherit; text-decoration: none; }
+
+  .nav { position: absolute; top: 0; left: 0; right: 0; z-index: 10; display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 22px clamp(16px, 5vw, 64px); }
+  .logo { font-weight: 800; letter-spacing: -0.02em; font-size: 18px; display: flex; align-items: center; gap: 10px; }
+  .logo i { width: 22px; height: 22px; display: block; background: var(--accent); clip-path: polygon(0 0, 100% 0, 100% 62%, 62% 100%, 0 100%); }
+  .links { display: flex; gap: 26px; font-size: 14px; color: var(--muted); }
+  .links a:hover { color: var(--ink); }
+  .btn { display: inline-flex; align-items: center; justify-content: center; padding: 13px 20px; border-radius: 10px; font-weight: 650; font-size: 15px; }
+  .btn.primary { background: var(--accent); color: #111; }
+  .btn.ghost { border: 1px solid var(--line); background: rgba(255,255,255,.04); }
+  .btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+
+  .story { position: relative; }
+  .sticky { position: sticky; top: 0; height: 100vh; height: 100svh; overflow: hidden; background: radial-gradient(ellipse at 68% 45%, #1d211b 0%, #0c0d0c 62%); }
+  .fx { position: absolute; inset: 0; }
+  .fx canvas { display: block; width: 100%; height: 100%; }
+  .meter { position: absolute; left: clamp(16px, 5vw, 64px); right: clamp(16px, 5vw, 64px); bottom: 26px; display: flex; gap: 6px; }
+  .meter span { flex: 1; height: 3px; border-radius: 3px; background: rgba(255,255,255,.12); overflow: hidden; position: relative; }
+  .meter span i { position: absolute; inset: 0; background: var(--accent); transform-origin: left; transform: scaleX(0); }
+
+  .chapters { position: relative; z-index: 2; margin-top: -100vh; margin-top: -100svh; }
+  .chapter { min-height: 100vh; min-height: 100svh; display: flex; align-items: center; padding: 96px clamp(16px, 5vw, 64px); }
+  .hero-copy { max-width: 560px; }
+  .eyebrow { display: inline-flex; gap: 8px; align-items: center; font-size: 13px; font-family: ui-monospace, Menlo, Consolas, monospace; color: var(--accent); margin: 0 0 20px; letter-spacing: .02em; }
+  .eyebrow::before { content: ""; width: 8px; height: 8px; background: var(--accent); border-radius: 2px; }
+  h1 { font-size: clamp(2.5rem, 5.8vw, 4.6rem); line-height: 1; letter-spacing: -0.04em; margin: 0 0 22px; font-weight: 800; text-wrap: balance; }
+  h1 s { text-decoration-thickness: 6px; text-decoration-color: var(--accent); color: var(--muted); }
+  .sub { font-size: clamp(1rem, 1.5vw, 1.15rem); line-height: 1.6; color: var(--muted); max-width: 46ch; margin: 0 0 30px; }
+  .cta { display: flex; flex-wrap: wrap; gap: 12px; }
+
+  .card { max-width: 440px; background: var(--card); -webkit-backdrop-filter: blur(12px); backdrop-filter: blur(12px); border: 1px solid var(--line); border-radius: 18px; padding: 28px; }
+  .card .step { font-family: ui-monospace, Menlo, Consolas, monospace; font-size: 12px; color: var(--accent); letter-spacing: .08em; margin: 0 0 12px; }
+  .card h2 { font-size: clamp(1.7rem, 2.8vw, 2.3rem); line-height: 1.05; letter-spacing: -0.03em; margin: 0 0 14px; }
+  .card p { color: var(--muted); line-height: 1.6; margin: 0 0 18px; }
+  .stats { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; margin: 0; }
+  .stats div { border-top: 1px solid var(--line); padding-top: 10px; }
+  .stats dt { font-size: 26px; font-weight: 800; letter-spacing: -0.03em; }
+  .stats dd { margin: 2px 0 0; font-size: 12px; color: var(--muted); line-height: 1.4; }
+  .checks { list-style: none; margin: 0; padding: 0; display: grid; gap: 10px; }
+  .checks li { display: flex; gap: 10px; align-items: baseline; line-height: 1.5; color: var(--ink); font-size: 15px; }
+  .checks li::before { content: "✓"; color: #111; background: var(--accent); width: 18px; height: 18px; border-radius: 5px; font-size: 12px; font-weight: 800; display: inline-grid; place-items: center; flex: none; transform: translateY(2px); }
+
+  .closing { padding: 110px clamp(16px, 5vw, 64px); border-top: 1px solid var(--line); display: grid; gap: 40px; grid-template-columns: 1.2fr 1fr; align-items: center; }
+  .closing h2 { font-size: clamp(2rem, 4vw, 3.2rem); letter-spacing: -0.035em; line-height: 1.02; margin: 0 0 16px; }
+  .closing p { color: var(--muted); line-height: 1.6; margin: 0 0 26px; max-width: 48ch; }
+  blockquote { margin: 0; padding: 26px; border-radius: 18px; background: #151714; border: 1px solid var(--line); font-size: 18px; line-height: 1.55; }
+  blockquote footer { margin-top: 14px; font-size: 14px; color: var(--muted); }
+  .foot { padding: 26px clamp(16px, 5vw, 64px); border-top: 1px solid var(--line); color: var(--muted); font-size: 13px; display: flex; justify-content: space-between; flex-wrap: wrap; gap: 12px; }
+
+  @media (max-width: 760px) {
+    .links { display: none; }
+    .nav .btn { display: none; }
+    .chapter { align-items: flex-end; padding-bottom: 56px; }
+    .chapter.first { align-items: flex-end; }
+    .hero-copy { background: linear-gradient(180deg, rgba(12,13,12,0), rgba(12,13,12,.85) 18%); padding-top: 30px; }
+    .card { max-width: none; width: 100%; padding: 22px; }
+    .closing { grid-template-columns: 1fr; padding: 80px 16px; }
+  }
+</style>
+</head>
+<body>
+<nav class="nav" aria-label="Main">
+  <a class="logo" href="#"><i></i>Northdeck</a>
+  <div class="links"><a href="#">Pipelines</a><a href="#">Approvals</a><a href="#">Changelog</a><a href="#">Pricing</a></div>
+  <a class="btn ghost" href="#">Log in</a>
+</nav>
+
+<section class="story" data-scroll>
+  <div class="sticky">
+    <div class="fx" data-fx aria-hidden="true"></div>
+    <div class="meter" aria-hidden="true"><span><i></i></span><span><i></i></span><span><i></i></span><span><i></i></span></div>
+  </div>
+
+  <div class="chapters">
+    <div class="chapter first">
+      <div class="hero-copy">
+        <p class="eyebrow">release_tracker_FINAL_v12.xlsx</p>
+        <h1>Release day shouldn't run on a <s>spreadsheet</s>.</h1>
+        <p class="sub">Northdeck replaces the tracker, the checklist doc and the 2&nbsp;a.m. group call with one pipeline that ships the same way every time.</p>
+        <div class="cta"><a class="btn primary" href="#">Start shipping free</a><a class="btn ghost" href="#">Book a 20-min demo</a></div>
+      </div>
+    </div>
+    <div class="chapter"><article class="card">
+      <p class="step">01 / THE CRACKS</p>
+      <h2>It breaks at every handoff</h2>
+      <p>A typical release still crosses six tools and a dozen people. Every copy-paste between them is a place where a version number goes stale.</p>
+      <dl class="stats"><div><dt>37</dt><dd>manual steps per release</dd></div><div><dt>6</dt><dd>tools to keep in sync</dd></div><div><dt>1</dt><dd>person who knows the order</dd></div></dl>
+    </article></div>
+    <div class="chapter"><article class="card">
+      <p class="step">02 / THE BREAK</p>
+      <h2>So we took it apart</h2>
+      <p>We interviewed 140 release managers and pulled every step out of their spreadsheets: approvals, freeze windows, migrations, store submissions, rollback plans.</p>
+      <p>Then we threw away the parts that only existed because the tools didn't talk to each other.</p>
+    </article></div>
+    <div class="chapter"><article class="card">
+      <p class="step">03 / THE REBUILD</p>
+      <h2>And rebuilt it as one pipeline</h2>
+      <ul class="checks">
+        <li>Approvals live next to the build they approve</li>
+        <li>Freeze windows enforced, not remembered</li>
+        <li>One-click rollback with the exact previous config</li>
+        <li>A changelog written from merged pull requests</li>
+      </ul>
+    </article></div>
+    <div class="chapter"><article class="card">
+      <p class="step">04 / THE NEW WAY</p>
+      <h2>Ship in 11 minutes, not 11 messages</h2>
+      <p>Teams on Northdeck cut median release time from 3 hours to 11 minutes in their first month, with zero spreadsheets left to update.</p>
+      <div class="cta"><a class="btn primary" href="#">Import your tracker</a></div>
+    </article></div>
+  </div>
+</section>
+
+<section class="closing">
+  <div>
+    <h2>Retire the tracker this sprint.</h2>
+    <p>Upload your current release spreadsheet and Northdeck drafts the pipeline for you. Most teams run their first real release within a week.</p>
+    <div class="cta"><a class="btn primary" href="#">Start free for 30 days</a><a class="btn ghost" href="#">Read the migration guide</a></div>
+  </div>
+  <blockquote>"We used to lose half a day to every release. Now the pipeline is the checklist, and nobody has asked who has the spreadsheet open in months."<footer>Head of Platform, a 60-person fintech team</footer></blockquote>
+</section>
+<div class="foot"><span>© 2026 Northdeck, a fictional company</span><span>Security · Status · Docs</span></div>
+
+<script type="importmap">
+{
+  "imports": {
+    "three": "https://cdn.jsdelivr.net/npm/three@0.186.1/build/three.module.js",
+    "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.186.1/examples/jsm/"
+  }
+}
+</script>
+
+<script type="module">
+import * as THREE from 'three';
+import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
+
+/**
+ * Scroll shatter: a pane cracks, explodes and reassembles flipped as the section scrolls.
+ * Usage: const fx = mount(element, { section, accent, damping }); later fx.destroy();
+ */
+function mount(container, { section = container.closest('[data-scroll]') || document.body, accent = '#d4ff3a', damping = 4 } = {}) {
+  const reduceMotion = matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+  const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true, powerPreference: 'high-performance' });
+  renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+  renderer.toneMapping = THREE.ACESFilmicToneMapping;
+  container.appendChild(renderer.domElement);
+
+  const scene = new THREE.Scene();
+  const camera = new THREE.PerspectiveCamera(38, 1, 0.1, 100);
+  camera.position.set(0, 0, 11);
+
+  const pmrem = new THREE.PMREMGenerator(renderer);
+  const room = new RoomEnvironment();
+  const envTex = pmrem.fromScene(room, 0.04).texture;
+  scene.environment = envTex;
+  scene.add(new THREE.AmbientLight('#ffffff', 0.25));
+  const key = new THREE.DirectionalLight('#ffffff', 1.4); key.position.set(-3, 4, 6); scene.add(key);
+  const flash = new THREE.PointLight(accent, 0, 9, 1.6); scene.add(flash);
+
+  // ---- canvas textures: the old spreadsheet (front) and the new dashboard (back) ----
+  const W = 4.2, H = 2.8, DEPTH = 0.12;
+  const makeCanvas = draw => { const c = document.createElement('canvas'); c.width = 1260; c.height = 840; draw(c.getContext('2d'), c.width, c.height); const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; t.anisotropy = 4; return t; };
+  const mono = 'ui-monospace, Menlo, Consolas, monospace', sans = 'system-ui, -apple-system, "Segoe UI", Roboto, sans-serif';
+
+  const oldTex = makeCanvas((g, w, h) => {
+    g.fillStyle = '#efeadf'; g.fillRect(0, 0, w, h);
+    g.fillStyle = '#d9d2c3'; g.fillRect(0, 0, w, 64);
+    g.fillStyle = '#4a463e'; g.font = `600 26px ${sans}`; g.fillText('release_tracker_FINAL_v12 (3).xlsx', 28, 42);
+    g.fillStyle = '#b04a3a'; g.font = `600 20px ${sans}`; g.fillText('● 4 people editing', w - 230, 40);
+    const cols = [60, 330, 210, 210, 200, 250], heads = ['', 'Step', 'Owner', 'Status', 'Due', 'Notes'];
+    const rowH = 44, top = 104;
+    g.fillStyle = '#e3dccd'; g.fillRect(0, top - 34, w, 34);
+    g.font = `600 19px ${sans}`; g.fillStyle = '#5b564c';
+    let x = 0; heads.forEach((s, i) => { g.fillText(s, x + 12, top - 10); x += cols[i]; });
+    const rows = [
+      ['Code freeze', 'M. Okafor', 'done?', 'Tue', 'ask in #release'],
+      ['Bump version', 'A. Lindqvist', 'WAITING', 'Tue', 'v4.17 or 4.18??'],
+      ['Run migrations', '???', 'BLOCKED', 'Wed', 'DO NOT RUN TWICE'],
+      ['QA sign-off', 'R. Dasgupta', 'in progress', 'Wed', 'see other sheet'],
+      ['Store submit', 'M. Okafor', '', 'Thu', 'screenshots old'],
+      ['Changelog', 'nobody', 'TODO', 'Thu', 'copy from chat'],
+      ['Rollback plan', 'A. Lindqvist', 'TODO', '—', 'same as last time'],
+      ['Notify support', '', '', 'Fri', ''],
+      ['Hotfix 4.17.2', 'R. Dasgupta', 'REOPENED', 'Fri', 'why is this here'],
+      ['Tag release', '???', '', '', 'after merge?'],
+      ['Post-mortem', '', '', '', ''],
+      ['', '', '', '', ''], ['', '', '', '', ''], ['', '', '', '', ''], ['', '', '', '', '']
+    ];
+    rows.forEach((r, ri) => {
+      const y = top + ri * rowH;
+      if (r[2] === 'BLOCKED' || r[2] === 'REOPENED') { g.fillStyle = '#f2c3b8'; g.fillRect(cols[0], y, w, rowH); }
+      if (r[2] === 'WAITING' || r[2] === 'TODO') { g.fillStyle = '#f4e3a8'; g.fillRect(cols[0] + cols[1] + cols[2], y, cols[3], rowH); }
+      g.fillStyle = '#8b857a'; g.font = `500 17px ${mono}`; g.fillText(String(ri + 212), 12, y + 28);
+      g.fillStyle = '#3c3932'; g.font = `500 20px ${sans}`;
+      let cx = cols[0]; r.forEach((s, ci) => { g.fillText(s, cx + 12, y + 29); cx += cols[ci + 1]; });
+    });
+    g.strokeStyle = '#cfc7b6'; g.lineWidth = 1.5;
+    for (let ri = 0; ri <= rows.length; ri++) { g.beginPath(); g.moveTo(0, top + ri * rowH); g.lineTo(w, top + ri * rowH); g.stroke(); }
+    x = 0; cols.forEach(c => { x += c; g.beginPath(); g.moveTo(x, top - 34); g.lineTo(x, h); g.stroke(); });
+    // sticky note + error dialog
+    g.save(); g.translate(w - 330, 420); g.rotate(0.06); g.fillStyle = '#ffe36e'; g.fillRect(0, 0, 270, 190);
+    g.fillStyle = '#5a4a12'; g.font = `600 26px ${sans}`; g.fillText('DO NOT SORT', 22, 52); g.font = `500 21px ${sans}`;
+    g.fillText('formulas in col F', 22, 92); g.fillText('break if you do', 22, 124); g.fillText('(again)', 22, 156); g.restore();
+    g.fillStyle = 'rgba(0,0,0,.18)'; g.fillRect(268, 548, 520, 190);
+    g.fillStyle = '#fbfaf7'; g.fillRect(260, 540, 520, 190); g.strokeStyle = '#b8b0a0'; g.strokeRect(260, 540, 520, 190);
+    g.fillStyle = '#c0392b'; g.beginPath(); g.arc(306, 600, 20, 0, Math.PI * 2); g.fill();
+    g.fillStyle = '#fff'; g.font = `800 26px ${sans}`; g.fillText('!', 300, 609);
+    g.fillStyle = '#2c2a26'; g.font = `650 24px ${sans}`; g.fillText('Merge conflict in row 214', 344, 598);
+    g.fillStyle = '#6a655a'; g.font = `500 19px ${sans}`; g.fillText('Someone else changed this cell while', 344, 632); g.fillText('you were editing it.', 344, 658);
+    g.fillStyle = '#e1dccf'; g.fillRect(612, 678, 148, 38); g.fillStyle = '#2c2a26'; g.font = `600 19px ${sans}`; g.fillText('Overwrite', 644, 704);
+  });
+
+  const newTex = makeCanvas((g, w, h) => {
+    const grd = g.createLinearGradient(0, 0, w, h); grd.addColorStop(0, '#161a14'); grd.addColorStop(1, '#0e100d');
+    g.fillStyle = grd; g.fillRect(0, 0, w, h);
+    g.fillStyle = accent; g.beginPath(); g.moveTo(40, 34); g.lineTo(76, 34); g.lineTo(76, 56); g.lineTo(62, 70); g.lineTo(40, 70); g.closePath(); g.fill();
+    g.fillStyle = '#f2f3ee'; g.font = `700 30px ${sans}`; g.fillText('Release 4.18', 96, 62);
+    g.fillStyle = '#9da197'; g.font = `500 21px ${mono}`; g.fillText('main · 3f9c2e1 · 46 PRs', 300, 62);
+    g.fillStyle = accent; roundRect(g, w - 250, 28, 210, 46, 23); g.fill();
+    g.fillStyle = '#111'; g.font = `700 21px ${sans}`; g.fillText('● LIVE · 100%', w - 222, 58);
+    const stages = ['Build', 'Tests', 'Approval', 'Migrate', 'Canary', 'Rollout'];
+    stages.forEach((s, i) => {
+      const x = 40 + i * 198, y = 130;
+      g.fillStyle = '#1f241c'; roundRect(g, x, y, 178, 120, 16); g.fill();
+      g.strokeStyle = 'rgba(212,255,58,.45)'; g.lineWidth = 2; roundRect(g, x, y, 178, 120, 16); g.stroke();
+      g.fillStyle = accent; g.beginPath(); g.arc(x + 32, y + 36, 14, 0, Math.PI * 2); g.fill();
+      g.strokeStyle = '#111'; g.lineWidth = 4; g.beginPath(); g.moveTo(x + 25, y + 36); g.lineTo(x + 30, y + 42); g.lineTo(x + 40, y + 30); g.stroke();
+      g.fillStyle = '#f2f3ee'; g.font = `650 23px ${sans}`; g.fillText(s, x + 20, y + 84);
+      g.fillStyle = '#8f9488'; g.font = `500 18px ${mono}`; g.fillText(['1m 42s', '3m 10s', 'auto', '0m 38s', '4m 00s', '1m 12s'][i], x + 20, y + 108);
+    });
+    g.fillStyle = '#f2f3ee'; g.font = `700 64px ${sans}`; g.fillText('11m 02s', 40, 380);
+    g.fillStyle = '#9da197'; g.font = `500 22px ${sans}`; g.fillText('commit to 100% of users', 44, 418);
+    g.strokeStyle = '#2a3026'; g.lineWidth = 1.5;
+    for (let i = 0; i < 5; i++) { g.beginPath(); g.moveTo(40, 470 + i * 72); g.lineTo(760, 470 + i * 72); g.stroke(); }
+    const vals = [168, 151, 160, 122, 96, 70, 44, 31, 18, 14, 12, 11];
+    g.fillStyle = 'rgba(212,255,58,.14)'; g.beginPath(); g.moveTo(40, 758);
+    vals.forEach((v, i) => g.lineTo(40 + i * 65, 758 - v * 1.6)); g.lineTo(40 + 11 * 65, 758); g.closePath(); g.fill();
+    g.strokeStyle = accent; g.lineWidth = 5; g.beginPath(); vals.forEach((v, i) => i ? g.lineTo(40 + i * 65, 758 - v * 1.6) : g.moveTo(40, 758 - v * 1.6)); g.stroke();
+    g.fillStyle = '#8f9488'; g.font = `500 18px ${mono}`; g.fillText('median release time, last 12 weeks (min)', 40, 800);
+    const feed = [['Approved by', 'platform-leads'], ['Freeze window', 'respected'], ['Rollback', 'ready · 4.17.3'], ['Changelog', '46 entries drafted'], ['Support', 'notified']];
+    feed.forEach((f, i) => {
+      const y = 470 + i * 64;
+      g.fillStyle = '#1b1f18'; roundRect(g, 820, y, 400, 52, 12); g.fill();
+      g.fillStyle = '#9da197'; g.font = `500 19px ${sans}`; g.fillText(f[0], 840, y + 33);
+      g.fillStyle = '#f2f3ee'; g.font = `650 19px ${sans}`; g.fillText(f[1], 1000, y + 33);
+    });
+  });
+  function roundRect(g, x, y, w, h, r) { g.beginPath(); g.moveTo(x + r, y); g.arcTo(x + w, y, x + w, y + h, r); g.arcTo(x + w, y + h, x, y + h, r); g.arcTo(x, y + h, x, y, r); g.arcTo(x, y, x + w, y, r); g.closePath(); }
+
+  oldTex.repeat.set(1 / W, 1 / H); oldTex.offset.set(0.5, 0.5);
+  newTex.repeat.set(-1 / W, 1 / H); newTex.offset.set(0.5, 0.5);   // back cap: mirrored so it reads correctly once flipped
+
+  const backMat = new THREE.MeshStandardMaterial({ map: newTex, roughness: 0.32, metalness: 0.05, envMapIntensity: 0.6 });
+  const frontMat = new THREE.MeshStandardMaterial({ map: oldTex, roughness: 0.38, metalness: 0.0, envMapIntensity: 0.5 });
+  const edgeMat = new THREE.MeshStandardMaterial({ color: accent, emissive: accent, emissiveIntensity: 0.55, roughness: 0.25 });
+  const materials = [backMat, frontMat, edgeMat];
+
+  // ---- radial fracture: jittered rings × spokes around an impact point, clipped to the pane ----
+  let seed = 42;
+  const rand = () => { seed = (seed * 16807) % 2147483647; return (seed - 1) / 2147483646; };
+  const impact = new THREE.Vector2(0.55, 0.25);
+  const SPOKES = 15, RINGS = 6, MAXR = 3.6;
+  const ang = [], rad = [];
+  for (let j = 0; j < SPOKES; j++) ang.push((j + (rand() - 0.5) * 0.6) / SPOKES * Math.PI * 2);
+  for (let j = 0; j < SPOKES; j++) { rad.push([]); for (let k = 0; k <= RINGS; k++) rad[j].push(k === 0 ? 0 : k === RINGS ? MAXR : MAXR * Math.pow(k / RINGS, 1.5) * (0.85 + rand() * 0.3)); }
+  const V = (j, k) => { const jj = j % SPOKES; return new THREE.Vector2(impact.x + Math.cos(ang[jj] + (j >= SPOKES ? Math.PI * 2 : 0)) * rad[jj][k], impact.y + Math.sin(ang[jj] + (j >= SPOKES ? Math.PI * 2 : 0)) * rad[jj][k]); };
+
+  const clip = (poly, inside, cut) => {
+    const out = [];
+    for (let i = 0; i < poly.length; i++) {
+      const a = poly[i], b = poly[(i + 1) % poly.length], ia = inside(a), ib = inside(b);
+      if (ia) out.push(a);
+      if (ia !== ib) out.push(cut(a, b));
+    }
+    return out;
+  };
+  const edges = [
+    [p => p.x >= -W / 2, (a, b) => a.clone().lerp(b, (-W / 2 - a.x) / (b.x - a.x))],
+    [p => p.x <= W / 2, (a, b) => a.clone().lerp(b, (W / 2 - a.x) / (b.x - a.x))],
+    [p => p.y >= -H / 2, (a, b) => a.clone().lerp(b, (-H / 2 - a.y) / (b.y - a.y))],
+    [p => p.y <= H / 2, (a, b) => a.clone().lerp(b, (H / 2 - a.y) / (b.y - a.y))]
+  ];
+
+  const pane = new THREE.Group();
+  scene.add(pane);
+  const shards = [];
+  const extrude = { depth: DEPTH, bevelEnabled: false, curveSegments: 1 };
+  for (let j = 0; j < SPOKES; j++) for (let k = 0; k < RINGS; k++) {
+    let poly = k === 0 ? [V(j, 0), V(j, 1), V(j + 1, 1)] : [V(j, k), V(j, k + 1), V(j + 1, k + 1), V(j + 1, k)];
+    for (const [inside, cut] of edges) { poly = clip(poly, inside, cut); if (poly.length < 3) break; }
+    if (poly.length < 3) continue;
+    let area = 0, cx = 0, cy = 0;
+    for (let i = 0; i < poly.length; i++) { const a = poly[i], b = poly[(i + 1) % poly.length], c = a.x * b.y - b.x * a.y; area += c; cx += (a.x + b.x) * c; cy += (a.y + b.y) * c; }
+    area *= 0.5; if (Math.abs(area) < 0.004) continue;
+    cx /= 6 * area; cy /= 6 * area;
+    const geo = new THREE.ExtrudeGeometry(new THREE.Shape(poly), extrude);
+    const [lids, sides] = geo.groups, half = lids.count / 2;
+    geo.clearGroups();
+    geo.addGroup(lids.start, half, 0);          // bottom cap (z = 0): the new dashboard
+    geo.addGroup(lids.start + half, half, 1);   // top cap (z = depth): the old spreadsheet
+    geo.addGroup(sides.start, sides.count, 2);  // side walls: glowing edges
+    geo.translate(-cx, -cy, -DEPTH / 2);
+    const mesh = new THREE.Mesh(geo, materials);
+    const dir = new THREE.Vector2(cx - impact.x, cy - impact.y);
+    const dist = dir.length(); dir.normalize();
+    const crackGap = 0.035 + 0.02 * rand();
+    shards.push({
+      mesh, cx, cy,
+      crack: new THREE.Vector3(dir.x * crackGap, dir.y * crackGap, (rand() - 0.5) * 0.04),
+      blast: new THREE.Vector3(cx + dir.x * (0.35 + rand() * 0.9) * (0.5 + dist * 0.3), cy + dir.y * (0.35 + rand() * 0.8) * (0.5 + dist * 0.28), 0.4 + rand() * 2.4 - dist * 0.3),
+      qBlast: new THREE.Quaternion().setFromEuler(new THREE.Euler((rand() - 0.5) * 4, (rand() - 0.5) * 4 + Math.PI * 0.5, (rand() - 0.5) * 3)),
+      delay: Math.min(1, dist / 3.4) * 0.35
+    });
+    pane.add(mesh);
+  }
+  const qId = new THREE.Quaternion(), qFlip = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), Math.PI), qTmp = new THREE.Quaternion();
+
+  // ---- dust ----
+  const DUST = 700, dpos = new Float32Array(DUST * 3);
+  for (let i = 0; i < DUST; i++) { dpos[i * 3] = (rand() - 0.5) * 22; dpos[i * 3 + 1] = (rand() - 0.5) * 13; dpos[i * 3 + 2] = (rand() - 0.5) * 8 - 2; }
+  const dustGeo = new THREE.BufferGeometry(); dustGeo.setAttribute('position', new THREE.BufferAttribute(dpos, 3));
+  const dustMat = new THREE.PointsMaterial({ color: '#c9d4a8', size: 0.028, transparent: true, opacity: 0.55, depthWrite: false });
+  const dust = new THREE.Points(dustGeo, dustMat); scene.add(dust);
+
+  // ---- scroll ----
+  let target = 0, progress = 0, time = 0;
+  const readScroll = () => {
+    const r = section.getBoundingClientRect();
+    const vh = document.documentElement.clientHeight || innerHeight;
+    target = THREE.MathUtils.clamp(-r.top / Math.max(1, r.height - vh), 0, 1);
+  };
+  const tilt = new THREE.Vector2(), tiltTarget = new THREE.Vector2();
+  const onPointer = e => {
+    const r = container.getBoundingClientRect();
+    tiltTarget.set(((e.clientX - r.left) / r.width) * 2 - 1, ((e.clientY - r.top) / r.height) * 2 - 1);
+  };
+  window.addEventListener('pointermove', onPointer, { passive: true });
+
+  const ss = (a, b, x) => THREE.MathUtils.smoothstep(x, a, b);
+  const layout = { x: 0, y: 0, s: 1 };
+  const tmp = new THREE.Vector3();
+  const update = () => {
+    const p = progress;
+    const crack = ss(0.12, 0.26, p);
+    const blastRaw = ss(0.28, 0.5, p);
+    const rebuild = ss(0.58, 0.84, p);
+    for (const sh of shards) {
+      const b = THREE.MathUtils.clamp(blastRaw - sh.delay * (1 - blastRaw), 0, 1);
+      const be = 1 - Math.pow(1 - b, 3);
+      tmp.set(sh.cx, sh.cy, 0).addScaledVector(sh.crack, crack * (1 - be));
+      tmp.lerp(sh.blast, be);
+      const re = rebuild * rebuild * (3 - 2 * rebuild);
+      sh.mesh.position.set(THREE.MathUtils.lerp(tmp.x, -sh.cx, re), THREE.MathUtils.lerp(tmp.y, sh.cy, re), THREE.MathUtils.lerp(tmp.z, 0, re));
+      qTmp.copy(qId).slerp(sh.qBlast, be);
+      sh.mesh.quaternion.copy(qTmp).slerp(qFlip, re);
+      if (!reduceMotion && be > 0 && re < 1) {
+        const f = be * (1 - re);
+        sh.mesh.rotateX(Math.sin(time * 0.6 + sh.cx * 3) * 0.12 * f);
+        sh.mesh.position.y += Math.sin(time * 0.8 + sh.cy * 5) * 0.06 * f;
+      }
+    }
+    flash.position.set(impact.x * (1 - rebuild * 2), impact.y, 0.9);
+    flash.intensity = 30 * Math.sin(Math.PI * ss(0.12, 0.4, p)) * (1 - rebuild);
+    edgeMat.emissiveIntensity = 0.45 + 1.1 * crack * (1 - rebuild * 0.6);
+    const idle = reduceMotion ? 0 : 1;
+    pane.position.set(layout.x, layout.y + Math.sin(time * 0.7) * 0.05 * idle, 0);
+    pane.scale.setScalar(layout.s);
+    pane.rotation.set(tilt.y * 0.18 - 0.06, -0.32 + tilt.x * 0.3 + Math.sin(time * 0.35) * 0.04 * idle, 0.02);
+    dust.rotation.y = time * 0.01; dust.position.y = Math.sin(time * 0.1) * 0.3;
+  };
+
+  const render = () => renderer.render(scene, camera);
+  const resize = () => {
+    const w = Math.max(1, container.clientWidth), h = Math.max(1, container.clientHeight);
+    renderer.setSize(w, h, false);
+    camera.aspect = w / h; camera.updateProjectionMatrix();
+    const visH = 2 * camera.position.z * Math.tan(THREE.MathUtils.degToRad(camera.fov / 2)), visW = visH * camera.aspect;
+    if (camera.aspect < 0.9) { layout.s = Math.min(1.1, (visW * 0.82) / W); layout.x = 0; layout.y = visH * 0.2; }
+    else { layout.s = Math.min(1.25, (visW * 0.44) / W); layout.x = visW * 0.2; layout.y = 0.05; }
+    readScroll(); if (reduceMotion) progress = target;
+    update(); render();
+  };
+  const ro = new ResizeObserver(resize); ro.observe(container);
+
+  let raf = 0;
+  const onScroll = () => {
+    readScroll();
+    if (reduceMotion && !raf) raf = requestAnimationFrame(() => { raf = 0; progress = target; update(); render(); });
+  };
+  window.addEventListener('scroll', onScroll, { passive: true });
+
+  let last = performance.now(), visible = true;
+  const frame = now => {
+    const dt = Math.min((now - last) / 1000, 0.1); last = now;
+    time += dt;
+    progress += (target - progress) * (1 - Math.exp(-dt * damping));
+    tilt.lerp(tiltTarget, 1 - Math.exp(-dt * 3));
+    update(); render();
+  };
+  const updateLoop = () => {
+    const run = visible && !document.hidden && !reduceMotion;
+    if (run) last = performance.now();
+    renderer.setAnimationLoop(run ? frame : null);
+  };
+  const io = new IntersectionObserver(([entry]) => { visible = entry.isIntersecting; updateLoop(); });
+  io.observe(container);
+  document.addEventListener('visibilitychange', updateLoop);
+
+  readScroll(); progress = target;
+  resize();
+  updateLoop();
+
+  return {
+    destroy() {
+      renderer.setAnimationLoop(null);
+      cancelAnimationFrame(raf);
+      io.disconnect(); ro.disconnect();
+      document.removeEventListener('visibilitychange', updateLoop);
+      window.removeEventListener('scroll', onScroll);
+      window.removeEventListener('pointermove', onPointer);
+      shards.forEach(s => s.mesh.geometry.dispose());
+      materials.forEach(m => m.dispose());
+      oldTex.dispose(); newTex.dispose();
+      dustGeo.dispose(); dustMat.dispose();
+      envTex.dispose(); pmrem.dispose(); room.traverse(o => { if (o.isMesh) { o.geometry.dispose(); o.material.dispose(); } });
+      renderer.dispose();
+      renderer.domElement.remove();
+    }
+  };
+}
+
+mount(document.querySelector('[data-fx]'));
+
+// HTML chapter meter (page chrome)
+const story = document.querySelector('.story'), bars = [...document.querySelectorAll('.meter i')];
+const syncMeter = () => {
+  const r = story.getBoundingClientRect();
+  const p = Math.min(1, Math.max(0, -r.top / Math.max(1, r.height - innerHeight)));
+  bars.forEach((b, i) => { b.style.transform = `scaleX(${Math.min(1, Math.max(0, p * 4 - i))})`; });
+};
+addEventListener('scroll', syncMeter, { passive: true });
+syncMeter();
+</script>
+</body>
+</html>

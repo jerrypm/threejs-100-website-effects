@@ -1,0 +1,504 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>021 · Watch Turntable</title>
+<!--
+@title Watch Turntable
+@category Product Showcase
+@use Smartwatch product page, the hero product block with band color swatches and add-to-bag
+@prompt Build the hero block of a smartwatch product page in Three.js on dark graphite: the watch turns on a brushed-metal turntable beside the name, price, band swatches, size buttons and Add to bag. Model it from a RoundedBoxGeometry case, crown and button, a glass front with a CanvasTexture watch face and a looped band built as a custom strip geometry. Use RoomEnvironment through PMREMGenerator, a shadow-casting key light and a canvas contact shadow. Dragging the canvas spins the turntable with inertia (touch-action: pan-y); swatches recolor band, case and face rings; size buttons scale the watch and update the price. Make it website-ready: mount it into a container element with a ResizeObserver, cap the pixel ratio, pause rendering when it is off-screen or the tab is hidden, show a still frame for prefers-reduced-motion, and return a destroy() function that cleans everything up. One HTML file, Three.js from a CDN import map, no external assets.
+@tech RoundedBoxGeometry, custom band strip BufferGeometry, CanvasTexture watch face, RoomEnvironment PMREM, PCF shadows with inertial drag
+@stat 14 meshes, about 13k triangles, 1 shadow-casting light
+@controls Drag the model to spin the turntable · Band swatches recolor the watch · 40 / 44 mm buttons resize it and update the price
+-->
+<style>
+  :root { --bg: #0c0e11; --panel: #14171c; --ink: #eef0f3; --muted: #9aa1ab; --line: rgba(255,255,255,.12); --accent: #ff7a59; }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; background: var(--bg); color: var(--ink); font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+  a { color: inherit; text-decoration: none; }
+  button { font: inherit; color: inherit; }
+  .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+
+  .nav { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 18px clamp(16px, 4vw, 48px); border-bottom: 1px solid var(--line); }
+  .logo { font-weight: 800; letter-spacing: .14em; font-size: 14px; text-transform: uppercase; display: flex; align-items: center; gap: 10px; }
+  .logo i { width: 18px; height: 18px; border-radius: 50%; border: 3px solid var(--accent); display: block; }
+  .links { display: flex; gap: 28px; font-size: 14px; color: var(--muted); }
+  .bag { font-size: 14px; color: var(--muted); display: flex; gap: 8px; align-items: center; }
+  .bag b { background: var(--accent); color: #1a0d08; font-size: 11px; border-radius: 999px; padding: 2px 7px; }
+
+  .product { display: grid; grid-template-columns: minmax(0, 1.15fr) minmax(0, .85fr); min-height: calc(100svh - 61px); }
+  .stage { position: relative; min-height: 520px; background: radial-gradient(70% 60% at 50% 58%, #232831 0%, #14171c 55%, var(--bg) 100%); overflow: hidden; }
+  .fx { position: absolute; inset: 0; }
+  .fx canvas { display: block; width: 100%; height: 100%; touch-action: pan-y; cursor: grab; }
+  .fx canvas:active { cursor: grabbing; }
+  .hint { position: absolute; left: 50%; bottom: 22px; transform: translateX(-50%); font-size: 12px; color: var(--muted); display: flex; gap: 8px; align-items: center; letter-spacing: .04em; pointer-events: none; white-space: nowrap; }
+  .hint svg { width: 16px; height: 16px; }
+  .badge { position: absolute; top: 22px; left: 22px; font-size: 12px; border: 1px solid var(--line); border-radius: 999px; padding: 6px 12px; color: var(--muted); background: rgba(255,255,255,.03); }
+
+  .info { padding: clamp(28px, 5vw, 64px) clamp(16px, 4vw, 56px); display: flex; flex-direction: column; justify-content: center; max-width: 560px; }
+  .eyebrow { font-size: 12px; letter-spacing: .16em; text-transform: uppercase; color: var(--accent); font-weight: 700; margin: 0 0 12px; }
+  h1 { font-size: clamp(2.4rem, 4.6vw, 3.6rem); line-height: 1; letter-spacing: -0.035em; margin: 0 0 14px; font-weight: 760; }
+  .desc { color: var(--muted); line-height: 1.6; margin: 0 0 22px; font-size: 16px; max-width: 46ch; }
+  .price { display: flex; align-items: baseline; gap: 12px; margin: 0 0 26px; }
+  .price strong { font-size: 28px; font-weight: 700; letter-spacing: -0.02em; }
+  .price span { color: var(--muted); font-size: 14px; }
+
+  .opt { margin: 0 0 22px; }
+  .opt-label { font-size: 13px; color: var(--muted); margin: 0 0 10px; }
+  .opt-label b { color: var(--ink); font-weight: 600; }
+  .swatches { display: flex; gap: 12px; flex-wrap: wrap; }
+  .swatch { width: 38px; height: 38px; border-radius: 50%; border: 0; padding: 0; background: var(--c); cursor: pointer; box-shadow: inset 0 0 0 1px rgba(255,255,255,.18); position: relative; }
+  .swatch[aria-pressed="true"]::after { content: ""; position: absolute; inset: -5px; border-radius: 50%; border: 2px solid var(--ink); }
+  .sizes { display: flex; gap: 10px; }
+  .size { flex: 1; max-width: 170px; border: 1px solid var(--line); background: transparent; border-radius: 12px; padding: 12px 14px; text-align: left; cursor: pointer; }
+  .size small { display: block; color: var(--muted); font-size: 12px; margin-top: 2px; }
+  .size[aria-pressed="true"] { border-color: var(--ink); background: rgba(255,255,255,.05); }
+  .swatch:focus-visible, .size:focus-visible, .btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+
+  .actions { display: flex; gap: 12px; flex-wrap: wrap; margin: 6px 0 18px; }
+  .btn { display: inline-flex; align-items: center; justify-content: center; gap: 8px; padding: 15px 24px; border-radius: 999px; font-weight: 650; font-size: 15px; border: 0; cursor: pointer; }
+  .btn.primary { background: var(--accent); color: #1a0d08; min-width: 200px; }
+  .btn.ghost { border: 1px solid var(--line); background: transparent; }
+  .ship { font-size: 13px; color: var(--muted); margin: 0 0 22px; }
+  .specs { display: grid; grid-template-columns: repeat(3, 1fr); gap: 1px; background: var(--line); border: 1px solid var(--line); border-radius: 14px; overflow: hidden; }
+  .specs div { background: var(--bg); padding: 12px 14px; }
+  .specs b { display: block; font-size: 15px; }
+  .specs span { font-size: 12px; color: var(--muted); }
+
+  @media (max-width: 860px) {
+    .links { display: none; }
+    .product { grid-template-columns: 1fr; }
+    .stage { min-height: 0; height: 54svh; }
+    .info { max-width: none; padding-top: 24px; }
+  }
+</style>
+</head>
+<body>
+<nav class="nav" aria-label="Main">
+  <a class="logo" href="#"><i></i>Tidewell</a>
+  <div class="links"><a href="#">Watches</a><a href="#">Bands</a><a href="#">Health</a><a href="#">Support</a></div>
+  <a class="bag" href="#">Bag <b id="bagCount">0</b></a>
+</nav>
+
+<main class="product">
+  <div class="stage">
+    <div class="fx" data-fx></div>
+    <span class="badge">New · ships in 2–3 days</span>
+    <p class="hint"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M4 12h16M7 9l-3 3 3 3M17 9l3 3-3 3"/></svg>Drag to rotate</p>
+  </div>
+
+  <section class="info" aria-labelledby="pname">
+    <p class="eyebrow">Tidewell Pulse 2</p>
+    <h1 id="pname">Two weeks.<br>One charge.</h1>
+    <p class="desc">Dual-band GPS, a 1.9″ always-on display and sleep coaching that tells you what to change tonight, not just what went wrong last night.</p>
+    <p class="price"><strong id="price">€329</strong><span id="monthly">or €27.42/mo for 12 months</span></p>
+
+    <div class="opt">
+      <p class="opt-label">Band · <b id="bandName">Midnight Sport Loop</b></p>
+      <div class="swatches" role="group" aria-label="Band color">
+        <button class="swatch" style="--c:#1f2635" data-band="0" aria-pressed="true"><span class="sr-only">Midnight</span></button>
+        <button class="swatch" style="--c:#9fb39a" data-band="1" aria-pressed="false"><span class="sr-only">Sage</span></button>
+        <button class="swatch" style="--c:#ff7f61" data-band="2" aria-pressed="false"><span class="sr-only">Coral</span></button>
+        <button class="swatch" style="--c:#dfe5ec" data-band="3" aria-pressed="false"><span class="sr-only">Glacier</span></button>
+      </div>
+    </div>
+
+    <div class="opt">
+      <p class="opt-label">Case size</p>
+      <div class="sizes" role="group" aria-label="Case size">
+        <button class="size" data-size="40" aria-pressed="false">40 mm<small>Fits 130–200 mm wrists</small></button>
+        <button class="size" data-size="44" aria-pressed="true">44 mm<small>Fits 140–220 mm wrists</small></button>
+      </div>
+    </div>
+
+    <div class="actions">
+      <button class="btn primary" id="add">Add to bag</button>
+      <a class="btn ghost" href="#">Compare models</a>
+    </div>
+    <p class="ship">Free delivery · 30-day returns · 2-year warranty</p>
+    <div class="specs">
+      <div><b>14 days</b><span>Battery</span></div>
+      <div><b>5 ATM</b><span>Swim-proof</span></div>
+      <div><b>38 g</b><span>Weight</span></div>
+    </div>
+  </section>
+</main>
+
+<script type="importmap">
+{
+  "imports": {
+    "three": "https://cdn.jsdelivr.net/npm/three@0.186.1/build/three.module.js",
+    "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.186.1/examples/jsm/"
+  }
+}
+</script>
+
+<script type="module">
+import * as THREE from 'three';
+import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
+import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
+
+const BANDS = [
+  { name: 'Midnight Sport Loop', band: '#1f2635', case: '#3a3e45', ring: '#ff7a59' },
+  { name: 'Sage Sport Loop', band: '#9fb39a', case: '#d6d8db', ring: '#b6e36b' },
+  { name: 'Coral Sport Loop', band: '#ff7f61', case: '#ead8c8', ring: '#ff9a6b' },
+  { name: 'Glacier Sport Loop', band: '#dfe5ec', case: '#c9cdd3', ring: '#6fc8ff' }
+];
+
+/**
+ * Smartwatch on a turntable.
+ * Usage: const fx = mount(el, { band: 0, spin: 0.35 }); fx.setBand(i); fx.setSize(40|44); fx.destroy();
+ */
+function mount(container, { band = 0, spin = 0.35 } = {}) {
+  const reduceMotion = matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+  const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
+  renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+  renderer.toneMapping = THREE.NeutralToneMapping;
+  renderer.toneMappingExposure = 1.05;
+  renderer.shadowMap.enabled = true;
+  renderer.shadowMap.type = THREE.PCFShadowMap;
+  container.appendChild(renderer.domElement);
+  const canvas = renderer.domElement;
+
+  const scene = new THREE.Scene();
+  const pmrem = new THREE.PMREMGenerator(renderer);
+  const room = new RoomEnvironment();
+  const envTex = pmrem.fromScene(room, 0.04).texture;
+  scene.environment = envTex;
+  scene.environmentIntensity = 0.85;
+  room.dispose(); pmrem.dispose();
+
+  const camera = new THREE.PerspectiveCamera(26, 1, 0.1, 50);
+  const lookAt = new THREE.Vector3(0, 0.62, 0);
+
+  const key = new THREE.DirectionalLight(0xffffff, 2.2);
+  key.position.set(2.5, 5, 3);
+  key.castShadow = true;
+  key.shadow.mapSize.set(1024, 1024);
+  key.shadow.camera.left = -1.8; key.shadow.camera.right = 1.8;
+  key.shadow.camera.top = 1.8; key.shadow.camera.bottom = -1.8;
+  key.shadow.camera.near = 1; key.shadow.camera.far = 12;
+  key.shadow.radius = 5; key.shadow.bias = -0.0008; key.shadow.normalBias = 0.02;
+  scene.add(key);
+  const rim = new THREE.DirectionalLight(0xffd2c2, 1.4);
+  rim.position.set(-3, 2, -3);
+  scene.add(rim);
+
+  // ---------- canvas helpers ----------
+  const canvasTex = (w, h, draw, srgb = true) => {
+    const c = document.createElement('canvas'); c.width = w; c.height = h;
+    draw(c.getContext('2d'), w, h);
+    const t = new THREE.CanvasTexture(c);
+    if (srgb) t.colorSpace = THREE.SRGBColorSpace;
+    t.anisotropy = 4;
+    return t;
+  };
+  const rr = (g, x, y, w, h, r) => { g.beginPath(); g.roundRect(x, y, w, h, r); };
+
+  // watch face (redrawn when the band changes, ring color follows)
+  const faceCanvas = document.createElement('canvas'); faceCanvas.width = 480; faceCanvas.height = 580;
+  const faceTex = new THREE.CanvasTexture(faceCanvas); faceTex.colorSpace = THREE.SRGBColorSpace; faceTex.anisotropy = 4;
+  const drawFace = ring => {
+    const g = faceCanvas.getContext('2d'), W = 480, H = 580;
+    g.clearRect(0, 0, W, H);
+    rr(g, 0, 0, W, H, 92); g.fillStyle = '#000'; g.fill();
+    g.save(); rr(g, 0, 0, W, H, 92); g.clip();
+    const grd = g.createRadialGradient(W * .5, H * .1, 10, W * .5, H * .1, W);
+    grd.addColorStop(0, 'rgba(255,255,255,.07)'); grd.addColorStop(1, 'rgba(255,255,255,0)');
+    g.fillStyle = grd; g.fillRect(0, 0, W, H);
+    g.fillStyle = '#9aa1ab'; g.font = '600 30px system-ui, sans-serif'; g.textAlign = 'left';
+    g.fillText('TUE 14', 46, 82);
+    g.fillStyle = ring; g.textAlign = 'right'; g.fillText('♥ 64', W - 46, 82);
+    g.fillStyle = '#fff'; g.textAlign = 'center';
+    g.font = '700 150px system-ui, sans-serif'; g.fillText('10:09', W / 2, 250);
+    // activity rings
+    const cx = 150, cy = 420;
+    [[78, 0.82], [56, 0.64], [34, 0.9]].forEach(([r, p], i) => {
+      g.lineWidth = 17; g.lineCap = 'round';
+      g.strokeStyle = 'rgba(255,255,255,.12)'; g.beginPath(); g.arc(cx, cy, r, 0, Math.PI * 2); g.stroke();
+      g.strokeStyle = i === 0 ? ring : i === 1 ? '#ffffff' : '#7d8794';
+      g.beginPath(); g.arc(cx, cy, r, -Math.PI / 2, -Math.PI / 2 + p * Math.PI * 2); g.stroke();
+    });
+    g.textAlign = 'left'; g.fillStyle = '#fff'; g.font = '700 44px system-ui, sans-serif'; g.fillText('8,412', 262, 410);
+    g.fillStyle = '#9aa1ab'; g.font = '500 26px system-ui, sans-serif'; g.fillText('steps today', 262, 448);
+    g.fillStyle = ring; g.font = '600 26px system-ui, sans-serif'; g.fillText('82% of goal', 262, 486);
+    g.restore();
+    faceTex.needsUpdate = true;
+  };
+
+  const bandTex = canvasTex(1024, 128, (g, w, h) => {
+    g.fillStyle = '#fff'; g.fillRect(0, 0, w, h);
+    for (let x = 0; x < w; x += 6) { g.fillStyle = x % 12 ? 'rgba(0,0,0,.05)' : 'rgba(0,0,0,.11)'; g.fillRect(x, 0, 2, h); }
+    // edge darkening
+    const e = g.createLinearGradient(0, 0, 0, h);
+    e.addColorStop(0, 'rgba(0,0,0,.18)'); e.addColorStop(.12, 'rgba(0,0,0,0)'); e.addColorStop(.88, 'rgba(0,0,0,0)'); e.addColorStop(1, 'rgba(0,0,0,.18)');
+    g.fillStyle = e; g.fillRect(0, 0, w, h);
+    // adjustment holes on the tail
+    for (let i = 0; i < 7; i++) { g.fillStyle = 'rgba(0,0,0,.55)'; g.beginPath(); g.ellipse(560 + i * 34, h / 2, 7, 9, 0, 0, Math.PI * 2); g.fill(); }
+  });
+
+  const platterTex = canvasTex(512, 512, (g, w, h) => {
+    g.fillStyle = '#7f858d'; g.fillRect(0, 0, w, h);
+    for (let r = 4; r < 256; r += 2) {
+      g.strokeStyle = `rgba(${Math.random() < .5 ? '255,255,255' : '0,0,0'},${0.04 + Math.random() * 0.06})`;
+      g.lineWidth = 1; g.beginPath(); g.arc(w / 2, h / 2, r, 0, Math.PI * 2); g.stroke();
+    }
+  });
+
+  const blob = (soft = 0.5) => canvasTex(256, 256, (g, w, h) => {
+    const grd = g.createRadialGradient(w / 2, h / 2, 0, w / 2, h / 2, w / 2);
+    grd.addColorStop(0, 'rgba(0,0,0,.75)'); grd.addColorStop(soft, 'rgba(0,0,0,.28)'); grd.addColorStop(1, 'rgba(0,0,0,0)');
+    g.fillStyle = grd; g.fillRect(0, 0, w, h);
+  });
+
+  // ---------- band geometry: box-section strip following a curve in the YZ plane ----------
+  function bandGeometry(pointAt, segs, width, thick) {
+    const pos = [], nor = [], uv = [], idx = [];
+    const P = [], N = [];
+    const c = new THREE.Vector3();
+    for (let i = 0; i <= segs; i++) { const p = pointAt(i / segs); P.push(p); c.add(p); }
+    c.divideScalar(segs + 1);
+    for (let i = 0; i <= segs; i++) {
+      const a = P[Math.max(0, i - 1)], b = P[Math.min(segs, i + 1)];
+      const t = b.clone().sub(a).normalize();
+      const n = new THREE.Vector3(0, -t.z, t.y);
+      if (n.dot(P[i].clone().sub(c)) < 0) n.negate();
+      N.push(n);
+    }
+    const hw = width / 2, ht = thick / 2;
+    // faces: [offset along n, x0, x1, normal fn]
+    const faces = [
+      { a: i => new THREE.Vector3(-hw, 0, 0).add(P[i]).addScaledVector(N[i], ht), b: i => new THREE.Vector3(hw, 0, 0).add(P[i]).addScaledVector(N[i], ht), n: i => N[i] },
+      { a: i => new THREE.Vector3(hw, 0, 0).add(P[i]).addScaledVector(N[i], -ht), b: i => new THREE.Vector3(-hw, 0, 0).add(P[i]).addScaledVector(N[i], -ht), n: i => N[i].clone().negate() },
+      { a: i => new THREE.Vector3(hw, 0, 0).add(P[i]).addScaledVector(N[i], ht), b: i => new THREE.Vector3(hw, 0, 0).add(P[i]).addScaledVector(N[i], -ht), n: () => new THREE.Vector3(1, 0, 0) },
+      { a: i => new THREE.Vector3(-hw, 0, 0).add(P[i]).addScaledVector(N[i], -ht), b: i => new THREE.Vector3(-hw, 0, 0).add(P[i]).addScaledVector(N[i], ht), n: () => new THREE.Vector3(-1, 0, 0) }
+    ];
+    for (const f of faces) {
+      const base = pos.length / 3;
+      for (let i = 0; i <= segs; i++) {
+        const A = f.a(i), B = f.b(i), n = f.n(i);
+        pos.push(A.x, A.y, A.z, B.x, B.y, B.z);
+        nor.push(n.x, n.y, n.z, n.x, n.y, n.z);
+        uv.push(i / segs, 0, i / segs, 1);
+      }
+      // winding check on the first quad
+      const A0 = f.a(0), B0 = f.b(0), A1 = f.a(1);
+      const flip = B0.clone().sub(A0).cross(A1.clone().sub(A0)).dot(f.n(0)) < 0;
+      for (let i = 0; i < segs; i++) {
+        const a = base + i * 2, b = a + 1, c2 = a + 2, d = a + 3;
+        if (flip) idx.push(a, c2, b, b, c2, d); else idx.push(a, b, c2, b, d, c2);
+      }
+    }
+    const g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+    g.setAttribute('normal', new THREE.Float32BufferAttribute(nor, 3));
+    g.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
+    g.setIndex(idx);
+    return g;
+  }
+
+  // ---------- watch ----------
+  const W = 0.98, H = 1.16, D = 0.28;
+  const caseMat = new THREE.MeshPhysicalMaterial({ color: BANDS[band].case, metalness: 1, roughness: 0.3, clearcoat: 0.3, clearcoatRoughness: 0.2 });
+  const glassMat = new THREE.MeshPhysicalMaterial({ color: 0x050507, metalness: 0, roughness: 0.05, clearcoat: 1, clearcoatRoughness: 0.02 });
+  // black diffuse + emissive face: the canvas alpha gives the screen its rounded corners
+  const screenMat = new THREE.MeshStandardMaterial({ color: 0x000000, map: faceTex, emissive: 0xffffff, emissiveMap: faceTex, roughness: 0.06, metalness: 0, transparent: true });
+  const bandMat = new THREE.MeshPhysicalMaterial({ color: BANDS[band].band, map: bandTex, roughness: 0.62, metalness: 0, sheen: 0.18, sheenRoughness: 0.7, sheenColor: new THREE.Color(0xffffff) });
+  const crownMat = new THREE.MeshPhysicalMaterial({ color: BANDS[band].case, metalness: 1, roughness: 0.22 });
+  const accentMat = new THREE.MeshStandardMaterial({ color: '#ff7a59', roughness: 0.4, emissive: '#ff7a59', emissiveIntensity: 0.25 });
+
+  const watch = new THREE.Group();
+  const meshes = [];
+  const add = (geo, mat, parent = watch) => { const m = new THREE.Mesh(geo, mat); m.castShadow = true; m.receiveShadow = true; parent.add(m); meshes.push(m); return m; };
+
+  add(new RoundedBoxGeometry(W, H, D, 8, 0.19), caseMat);
+  const glass = add(new RoundedBoxGeometry(W - 0.06, H - 0.06, 0.03, 6, 0.16), glassMat);
+  glass.position.z = D / 2 - 0.004;
+  const screen = add(new THREE.PlaneGeometry(W - 0.14, H - 0.14), screenMat);
+  screen.position.z = D / 2 + 0.0125; screen.castShadow = false;
+  const crown = add(new THREE.CylinderGeometry(0.075, 0.075, 0.1, 40), crownMat);
+  crown.rotation.z = Math.PI / 2; crown.position.set(W / 2 + 0.03, 0.2, -0.01);
+  const crownCap = add(new THREE.CylinderGeometry(0.045, 0.045, 0.012, 32), accentMat);
+  crownCap.rotation.z = Math.PI / 2; crownCap.position.set(W / 2 + 0.083, 0.2, -0.01);
+  const button = add(new RoundedBoxGeometry(0.05, 0.26, 0.09, 3, 0.022), crownMat);
+  button.position.set(W / 2 + 0.008, -0.16, -0.01);
+  // health sensor dome on the back (a spherical cap pointing -Z)
+  const sensor = add(new THREE.SphereGeometry(0.34, 40, 8, 0, Math.PI * 2, 0, 0.5), glassMat);
+  sensor.rotation.x = -Math.PI / 2; sensor.position.z = -D / 2 + 0.3;
+
+  // band loop: ellipse behind the case, ends tucked inside the lugs
+  const ry = 0.86, rz = 0.68, cz = -0.5;
+  const phi0 = 0.64, phi1 = Math.PI * 2 - 0.64;
+  const bandGeo = bandGeometry(s => {
+    const phi = phi0 + (phi1 - phi0) * s;
+    return new THREE.Vector3(0, ry * Math.sin(phi), cz + rz * Math.cos(phi));
+  }, 160, 0.8, 0.065);
+  add(bandGeo, bandMat);
+  // keeper loop
+  const keeper = add(new RoundedBoxGeometry(0.86, 0.12, 0.14, 3, 0.04), bandMat);
+  keeper.position.set(0, -0.26, cz - rz + 0.01);
+  watch.rotation.x = -0.1;
+
+  const table = new THREE.Group();
+  scene.add(table);
+  table.add(watch);
+  // rest the band on the platter
+  watch.updateMatrixWorld(true);
+  const box = new THREE.Box3().setFromObject(watch);
+  watch.position.y = -box.min.y + 0.001;
+  watch.position.z = -(box.min.z + box.max.z) / 2;
+  lookAt.y = (box.max.y - box.min.y) * 0.47;
+
+  // ---------- turntable ----------
+  const platterTop = new THREE.MeshPhysicalMaterial({ color: 0x8a9099, map: platterTex, metalness: 0.85, roughness: 0.32 });
+  const platterSide = new THREE.MeshPhysicalMaterial({ color: 0x23272d, metalness: 0.7, roughness: 0.4 });
+  const platter = new THREE.Mesh(new THREE.CylinderGeometry(1.36, 1.4, 0.12, 128, 1), [platterSide, platterTop, platterSide]);
+  platter.position.y = -0.06; platter.receiveShadow = true;
+  table.add(platter);
+  const ringMat = new THREE.MeshBasicMaterial({ color: '#ff7a59', toneMapped: false });
+  const ring = new THREE.Mesh(new THREE.TorusGeometry(1.388, 0.01, 8, 200), ringMat);
+  ring.rotation.x = Math.PI / 2; ring.position.y = -0.1;
+  scene.add(ring);
+  const base = new THREE.Mesh(new THREE.CylinderGeometry(1.26, 1.3, 0.08, 96), platterSide);
+  base.position.y = -0.16;
+  scene.add(base);
+
+  const shadowTex = blob(0.45), floorTex = blob(0.55);
+  const contactMat = new THREE.MeshBasicMaterial({ map: shadowTex, transparent: true, depthWrite: false, opacity: 0.8 });
+  const contact = new THREE.Mesh(new THREE.PlaneGeometry(1, 1), contactMat);
+  contact.rotation.x = -Math.PI / 2; contact.position.set(0, 0.003, 0); contact.scale.set(1.2, 1.4, 1);
+  table.add(contact);
+  const floorMat = new THREE.MeshBasicMaterial({ map: floorTex, transparent: true, depthWrite: false, opacity: 0.9 });
+  const floor = new THREE.Mesh(new THREE.PlaneGeometry(5, 5), floorMat);
+  floor.rotation.x = -Math.PI / 2; floor.position.y = -0.2;
+  scene.add(floor);
+
+  // ---------- state ----------
+  let angle = -0.55, vel = 0, targetScale = 1, scale = 1;
+  const colA = { band: new THREE.Color(), case: new THREE.Color() };
+  const target = { band: new THREE.Color(BANDS[band].band), case: new THREE.Color(BANDS[band].case) };
+  drawFace(BANDS[band].ring);
+
+  const render = () => renderer.render(scene, camera);
+  let running = false;
+  const invalidate = () => { if (!running) { applyState(); render(); } };
+  const applyState = () => {
+    table.rotation.y = angle;
+    watch.scale.setScalar(scale);
+  };
+
+  const setBand = i => {
+    const b = BANDS[i];
+    target.band.set(b.band); target.case.set(b.case);
+    drawFace(b.ring);
+    if (reduceMotion) { bandMat.color.copy(target.band); caseMat.color.copy(target.case); crownMat.color.copy(target.case); }
+    invalidate();
+  };
+  const setSize = mm => { targetScale = mm === 40 ? 0.9 : 1; if (reduceMotion) scale = targetScale; invalidate(); };
+
+  // ---------- drag to spin (pointer captured on the canvas only) ----------
+  let dragging = false, lastX = 0, lastT = 0;
+  const down = e => { dragging = true; lastX = e.clientX; lastT = performance.now(); vel = 0; canvas.setPointerCapture(e.pointerId); };
+  const move = e => {
+    if (!dragging) return;
+    const now = performance.now(), dx = e.clientX - lastX;
+    angle += dx * 0.012;
+    vel = dx * 0.012 / Math.max(0.016, (now - lastT) / 1000);
+    lastX = e.clientX; lastT = now;
+    invalidate();
+  };
+  const up = e => { dragging = false; if (canvas.hasPointerCapture(e.pointerId)) canvas.releasePointerCapture(e.pointerId); };
+  canvas.addEventListener('pointerdown', down);
+  canvas.addEventListener('pointermove', move);
+  canvas.addEventListener('pointerup', up);
+  canvas.addEventListener('pointercancel', up);
+
+  // ---------- size / loop ----------
+  const resize = () => {
+    const w = Math.max(1, container.clientWidth), h = Math.max(1, container.clientHeight);
+    renderer.setSize(w, h, false);
+    camera.aspect = w / h;
+    const vf = THREE.MathUtils.degToRad(camera.fov);
+    const hf = 2 * Math.atan(Math.tan(vf / 2) * camera.aspect);
+    const dist = 1.72 / Math.sin(Math.min(vf, hf) / 2);
+    camera.position.set(0, lookAt.y + dist * 0.3, dist);
+    camera.lookAt(lookAt.x, lookAt.y - 0.05, lookAt.z);
+    camera.updateProjectionMatrix();
+    applyState(); render();
+  };
+  const ro = new ResizeObserver(resize);
+  ro.observe(container);
+
+  let last = performance.now(), visible = true;
+  const frame = now => {
+    const dt = Math.min((now - last) / 1000, 0.1); last = now;
+    if (!dragging) {
+      vel += (spin - vel) * Math.min(1, dt * 1.6);
+      angle += vel * dt;
+    }
+    scale += (targetScale - scale) * Math.min(1, dt * 6);
+    const k = Math.min(1, dt * 5);
+    bandMat.color.lerp(target.band, k); caseMat.color.lerp(target.case, k); crownMat.color.lerp(target.case, k);
+    applyState();
+    render();
+  };
+  const updateLoop = () => {
+    running = visible && !document.hidden && !reduceMotion;
+    if (running) last = performance.now();
+    renderer.setAnimationLoop(running ? frame : null);
+  };
+  const io = new IntersectionObserver(([entry]) => { visible = entry.isIntersecting; updateLoop(); });
+  io.observe(container);
+  document.addEventListener('visibilitychange', updateLoop);
+
+  bandMat.color.copy(target.band); caseMat.color.copy(target.case); crownMat.color.copy(target.case);
+  resize();
+  updateLoop();
+
+  return {
+    setBand, setSize,
+    destroy() {
+      renderer.setAnimationLoop(null);
+      io.disconnect(); ro.disconnect();
+      document.removeEventListener('visibilitychange', updateLoop);
+      canvas.removeEventListener('pointerdown', down);
+      canvas.removeEventListener('pointermove', move);
+      canvas.removeEventListener('pointerup', up);
+      canvas.removeEventListener('pointercancel', up);
+      const mats = new Set();
+      scene.traverse(o => {
+        if (o.geometry) o.geometry.dispose();
+        if (o.material) [].concat(o.material).forEach(m => mats.add(m));
+      });
+      mats.forEach(m => m.dispose());
+      [faceTex, bandTex, platterTex, shadowTex, floorTex, envTex].forEach(t => t.dispose());
+      renderer.dispose();
+      canvas.remove();
+    }
+  };
+}
+
+const fx = mount(document.querySelector('[data-fx]'));
+
+const $ = id => document.getElementById(id);
+const PRICES = { 40: ['€299', 'or €24.92/mo for 12 months'], 44: ['€329', 'or €27.42/mo for 12 months'] };
+document.querySelectorAll('.swatch').forEach(b => b.addEventListener('click', () => {
+  document.querySelectorAll('.swatch').forEach(o => o.setAttribute('aria-pressed', String(o === b)));
+  const i = +b.dataset.band;
+  $('bandName').textContent = BANDS[i].name;
+  fx.setBand(i);
+}));
+document.querySelectorAll('.size').forEach(b => b.addEventListener('click', () => {
+  document.querySelectorAll('.size').forEach(o => o.setAttribute('aria-pressed', String(o === b)));
+  const mm = +b.dataset.size;
+  $('price').textContent = PRICES[mm][0]; $('monthly').textContent = PRICES[mm][1];
+  fx.setSize(mm);
+}));
+let count = 0;
+$('add').addEventListener('click', () => { $('bagCount').textContent = ++count; $('add').textContent = 'Added — view bag'; });
+</script>
+</body>
+</html>

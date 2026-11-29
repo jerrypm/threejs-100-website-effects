@@ -1,0 +1,331 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>088 · Liquid Button</title>
+<!--
+@title Liquid Button
+@category UI & Micro-interactions
+@use Call-to-action buttons on a sparkling-drink product page, filled with liquid that rises and sloshes
+@prompt Create a liquid-filled call-to-action button for a sparkling water product page with Three.js. A button-sized canvas inside each HTML button, behind its label, renders one full-size quad with a ShaderMaterial: a liquid surface made of a fill level, a tilt and travelling sine waves, a bulge under the pointer, a meniscus highlight, a gradient body and procedural rising bubbles. Springs drive the level (low when idle, nearly full on hover or focus, overflowing on click), the slosh tilt (kicked by horizontal pointer speed) and the wave amplitude. Clicking adds to the cart, swaps the label, updates an aria-live message and drains back after two seconds. Make it website-ready: mount it into a container element with a ResizeObserver, cap the pixel ratio, pause rendering when it is off-screen or the tab is hidden, show a still frame for prefers-reduced-motion, and return a destroy() function that cleans everything up. One HTML file, Three.js from a CDN import map, no external assets.
+@tech ShaderMaterial liquid surface, spring-driven slosh, procedural bubbles, pointer-velocity coupling
+@stat 2 button canvases, 1 quad each, 1 draw call per button
+@controls Hover, focus or sweep across a button to make the liquid rise and slosh · Click or tap to fill it and add to cart
+-->
+<style>
+  :root { --bg: #e4f2ea; --ink: #0f2a22; --muted: #4f6a60; --line: rgba(15,42,34,.14); --teal: #0d8f78; --card: #f4faf6; }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; background: var(--bg); color: var(--ink); font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+  a { color: inherit; text-decoration: none; }
+  .sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0; }
+
+  .page { min-height: 100vh; min-height: 100svh; display: grid; grid-template-rows: auto 1fr; overflow: hidden;
+    background: radial-gradient(ellipse 50% 60% at 78% 50%, #f6fff9 0%, rgba(246,255,249,0) 70%), var(--bg); }
+  .nav { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 22px clamp(16px, 5vw, 64px); }
+  .logo { font-family: ui-serif, Georgia, serif; font-style: italic; font-weight: 700; font-size: 26px; letter-spacing: -0.02em; }
+  .links { display: flex; gap: 26px; font-size: 14px; color: var(--muted); }
+  .links a:hover { color: var(--ink); }
+  .cart { display: inline-flex; align-items: center; gap: 8px; font-size: 14px; font-weight: 600; border: 1px solid var(--line); border-radius: 999px; padding: 8px 14px; background: var(--card); }
+  .cart b { display: inline-grid; place-items: center; min-width: 22px; height: 22px; border-radius: 999px; background: var(--ink); color: #fff; font-size: 12px; padding: 0 6px; transition: transform .25s; }
+  .cart b.bump { transform: scale(1.25); }
+  a:focus-visible { outline: 2px solid var(--teal); outline-offset: 3px; }
+
+  .hero { display: grid; grid-template-columns: minmax(0, 1.1fr) minmax(0, .9fr); gap: clamp(24px, 5vw, 72px); align-items: center; padding: 8px clamp(16px, 5vw, 64px) 48px; }
+  .eyebrow { display: inline-flex; gap: 8px; align-items: center; font-size: 13px; font-weight: 650; color: var(--teal); margin: 0 0 18px; }
+  .eyebrow span { background: var(--ink); color: #dff7ec; border-radius: 999px; padding: 3px 9px; font-size: 12px; }
+  h1 { font-family: ui-serif, Georgia, serif; font-weight: 600; font-size: clamp(2.5rem, 5.6vw, 4.6rem); line-height: 1.0; letter-spacing: -0.03em; margin: 0 0 20px; text-wrap: balance; }
+  .sub { font-size: clamp(1rem, 1.4vw, 1.15rem); line-height: 1.6; color: var(--muted); max-width: 46ch; margin: 0 0 30px; }
+  .ctas { display: flex; flex-wrap: wrap; gap: 14px; align-items: center; }
+
+  .liquid-btn { position: relative; isolation: isolate; display: inline-flex; align-items: center; justify-content: center; gap: 10px; min-width: 250px; height: 62px; padding: 0 28px; border: 0; border-radius: 18px; cursor: pointer; overflow: hidden; font: inherit; font-size: 16px; font-weight: 700; letter-spacing: -0.005em; color: #fff; background: #0f2a22; box-shadow: 0 14px 30px -14px rgba(13,80,62,.65), inset 0 0 0 1px rgba(255,255,255,.08); touch-action: manipulation; -webkit-tap-highlight-color: transparent; transition: transform .15s; }
+  .liquid-btn:active { transform: scale(.98); }
+  .liquid-btn:focus-visible { outline: 3px solid var(--teal); outline-offset: 3px; }
+  .liquid-btn.alt { color: #3b0f22; background: #fff4ec; min-width: 220px; box-shadow: 0 14px 30px -16px rgba(140,40,80,.45), inset 0 0 0 1px rgba(59,15,34,.12); }
+  .liquid-btn.alt:focus-visible { outline-color: #c2386c; }
+  .lq-fx { position: absolute; inset: 0; z-index: -1; pointer-events: none; }
+  .lq-fx canvas { display: block; width: 100%; height: 100%; }
+  .lq-label { text-shadow: 0 1px 2px rgba(0,0,0,.25); white-space: nowrap; }
+  .alt .lq-label { text-shadow: none; }
+  .lq-label small { font-weight: 600; opacity: .8; margin-left: 4px; }
+  .note { font-size: 13px; color: var(--muted); margin: 18px 0 0; }
+  .status { min-height: 1.4em; font-size: 14px; font-weight: 600; color: var(--teal); margin: 10px 0 0; }
+  .flavours { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 30px; }
+  .flavours span { font-size: 13px; padding: 7px 12px; border-radius: 999px; border: 1px solid var(--line); background: var(--card); }
+
+  /* CSS product illustration */
+  .can-wrap { position: relative; justify-self: center; width: min(100%, 360px); aspect-ratio: 3 / 4; display: grid; place-items: center; }
+  .can-wrap::before { content: ""; position: absolute; width: 78%; aspect-ratio: 1; border-radius: 50%; background: radial-gradient(circle at 40% 35%, #c9f2dc, #9fdcc0 60%, #86cdb0); }
+  .can { position: relative; width: 44%; height: 78%; border-radius: 22px / 14px; background: linear-gradient(90deg, #0b6e5c 0%, #15a184 22%, #7fe0c2 40%, #13977c 62%, #0a5f4f 100%); box-shadow: 0 30px 40px -20px rgba(10,60,48,.6); }
+  .can::before, .can::after { content: ""; position: absolute; left: 4%; right: 4%; height: 7%; border-radius: 50%; background: linear-gradient(90deg, #9aa8a3, #eef3f1 40%, #a7b4af); }
+  .can::before { top: -3%; } .can::after { bottom: -3%; }
+  .can-label { position: absolute; left: 0; right: 0; top: 30%; text-align: center; color: #f2fff8; }
+  .can-label b { display: block; font-family: ui-serif, Georgia, serif; font-style: italic; font-size: clamp(24px, 3.4vw, 36px); }
+  .can-label span { font-size: 11px; letter-spacing: .14em; text-transform: uppercase; opacity: .9; }
+  .yuzu { position: absolute; width: 22%; aspect-ratio: 1; border-radius: 50%; right: 8%; bottom: 16%; background: radial-gradient(circle at 35% 35%, #fff6a8, #f5d43b 60%, #d9b21c); box-shadow: 0 14px 20px -10px rgba(100,80,0,.5); }
+  .cuke { position: absolute; width: 20%; aspect-ratio: 1; border-radius: 50%; left: 8%; bottom: 22%; background: radial-gradient(circle, #eaf7d8 0 45%, #a8d27a 46% 70%, #3f7d2a 72%); box-shadow: 0 14px 20px -10px rgba(30,80,20,.5); }
+
+  @media (max-width: 820px) {
+    .links { display: none; }
+    .hero { grid-template-columns: 1fr; gap: 8px; padding-top: 0; }
+    .can-wrap { order: -1; width: 200px; aspect-ratio: 1; }
+    .can { height: 82%; width: 40%; }
+    .liquid-btn, .liquid-btn.alt { width: 100%; min-width: 0; }
+    .flavours { margin-top: 20px; }
+  }
+</style>
+</head>
+<body>
+<div class="page">
+  <header class="nav">
+    <a class="logo" href="#">Brisa</a>
+    <nav class="links" aria-label="Main"><a href="#">Flavours</a><a href="#">Subscriptions</a><a href="#">Our water</a><a href="#">Stockists</a></nav>
+    <a class="cart" href="#" aria-label="Cart">Cart <b id="cartCount">0</b></a>
+  </header>
+
+  <main class="hero">
+    <div>
+      <p class="eyebrow"><span>New</span>Spring batch, bottled in Asturias</p>
+      <h1>Yuzu, cucumber and a lot of bubbles.</h1>
+      <p class="sub">Brisa is spring water with real fruit and nothing else: no sugar, no sweeteners, no "natural flavours". Twelve calories a can and a fizz that lasts until the last sip.</p>
+      <div class="ctas">
+        <button class="liquid-btn" id="buy" type="button">
+          <span class="lq-fx" data-fx aria-hidden="true"></span>
+          <span class="lq-label" data-label="Add 12-pack to cart" data-done="Added to cart">Add 12-pack to cart<small>$28</small></span>
+        </button>
+        <button class="liquid-btn alt" id="sub" type="button">
+          <span class="lq-fx" data-fx-alt aria-hidden="true"></span>
+          <span class="lq-label" data-label="Subscribe &amp; save 15%" data-done="Subscription added">Subscribe &amp; save 15%</span>
+        </button>
+      </div>
+      <p class="status" id="status" aria-live="polite"></p>
+      <p class="note">Free delivery over $40 · Pause or cancel a subscription any time</p>
+      <div class="flavours" aria-label="Other flavours"><span>Blood orange &amp; thyme</span><span>Pear &amp; elderflower</span><span>Plain, very fizzy</span></div>
+    </div>
+    <div class="can-wrap" aria-hidden="true">
+      <div class="cuke"></div>
+      <div class="can"><div class="can-label"><b>Brisa</b><span>Yuzu · Cucumber</span></div></div>
+      <div class="yuzu"></div>
+    </div>
+  </main>
+</div>
+
+<script type="importmap">
+{
+  "imports": {
+    "three": "https://cdn.jsdelivr.net/npm/three@0.186.1/build/three.module.js",
+    "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.186.1/examples/jsm/"
+  }
+}
+</script>
+
+<script type="module">
+import * as THREE from 'three';
+
+/**
+ * Liquid fill for a button. The canvas sits behind the label; events come from `trigger`.
+ * Usage: const fx = mount(el, { trigger: button, colors: [top, bottom], empty, idleLevel }); fx.fill(); fx.drain(); fx.destroy();
+ */
+function mount(container, { trigger = container, colors = ['#22c7a2', '#0a6f5b'], empty = '#0f2a22', meniscus = '#7debcf', idleLevel = 0.34 } = {}) {
+  const reduceMotion = matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+  const renderer = new THREE.WebGLRenderer({ antialias: false, alpha: false });
+  renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+  container.appendChild(renderer.domElement);
+
+  const scene = new THREE.Scene();
+  const camera = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
+  const uniforms = {
+    uTime: { value: 3 }, uRes: { value: new THREE.Vector2(1, 1) },
+    uLevel: { value: idleLevel }, uTilt: { value: 0 }, uWave: { value: 0.02 },
+    uPointer: { value: 0.5 }, uBulge: { value: 0 },
+    uTop: { value: new THREE.Color(colors[0]) }, uBottom: { value: new THREE.Color(colors[1]) },
+    uEmpty: { value: new THREE.Color(empty) }, uMeniscus: { value: new THREE.Color(meniscus) }
+  };
+  const material = new THREE.ShaderMaterial({
+    uniforms,
+    vertexShader: `void main() { gl_Position = vec4(position.xy, 0.0, 1.0); }`,
+    fragmentShader: /* glsl */`
+      uniform float uTime, uLevel, uTilt, uWave, uPointer, uBulge;
+      uniform vec2 uRes;
+      uniform vec3 uTop, uBottom, uEmpty, uMeniscus;
+      float hash(float n) { return fract(sin(n) * 43758.5453); }
+      float surface(float x) {
+        float t = uTime;
+        float w = sin(x * 7.0 + t * 4.2) * 0.55 + sin(x * 13.0 - t * 6.1) * 0.3 + sin(x * 23.0 + t * 9.0) * 0.15;
+        float b = exp(-pow((x - uPointer) * 4.5, 2.0));
+        return uLevel + uTilt * (x - 0.5) + uWave * w + uBulge * b;
+      }
+      void main() {
+        vec2 uv = gl_FragCoord.xy / uRes;
+        float px = 1.0 / uRes.y;
+        float s = surface(uv.x);
+        float d = uv.y - s;                                  // < 0 inside the liquid
+        float inside = smoothstep(px * 1.2, -px * 1.2, d);
+
+        // empty part: dark glass with a soft vertical sheen
+        vec3 col = uEmpty * (0.92 + 0.12 * uv.y);
+
+        // liquid body
+        float depth = clamp(-d / max(s, 0.05), 0.0, 1.0);
+        vec3 liquid = mix(uTop, uBottom, smoothstep(0.0, 1.0, depth * 0.9 + (1.0 - uv.y) * 0.25));
+        // bubbles rising inside the liquid only
+        float aspect = uRes.x / uRes.y;
+        for (int i = 0; i < 14; i++) {
+          float fi = float(i);
+          float speed = 0.18 + hash(fi * 3.1) * 0.35;
+          float by = fract(hash(fi * 7.7) + uTime * speed);
+          float bx = hash(fi * 1.3) + sin(uTime * 2.0 + fi) * 0.01;
+          float r = (1.4 + hash(fi * 5.3) * 2.4) * px;
+          vec2 dv = vec2((uv.x - bx) * aspect, uv.y - by * (s - 0.04));
+          float ring = smoothstep(r + px, r, length(dv)) - smoothstep(r, r - px * 1.2, length(dv)) * 0.6;
+          liquid += ring * 0.35 * step(by * s, s - 0.03);
+        }
+        // meniscus highlight just below the surface
+        float men = smoothstep(px * 5.0, 0.0, abs(d + px * 2.0));
+        liquid = mix(liquid, uMeniscus, men * 0.45);
+        col = mix(col, liquid, inside);
+        // gloss band across the top of the button
+        col += vec3(1.0) * smoothstep(0.78, 1.0, uv.y) * 0.06;
+        col *= 1.0 - 0.18 * pow(abs(uv.x - 0.5) * 2.0, 6.0);
+        gl_FragColor = vec4(col, 1.0);
+        #include <colorspace_fragment>
+      }
+    `
+  });
+  const quad = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), material);
+  scene.add(quad);
+
+  // Springs
+  let level = idleLevel, levelV = 0, levelTarget = idleLevel;
+  let tilt = 0, tiltV = 0, wave = 0.02, bulge = 0, bulgeTarget = 0;
+  let hover = false, held = false, filled = false, lastX = null, lastT = 0;
+  const pointerX = { v: 0.5, target: 0.5 };
+  const updateTarget = () => {
+    levelTarget = filled ? 1.06 : (hover || held) ? 0.86 : idleLevel;
+    bulgeTarget = hover && !filled ? 0.05 : 0;
+  };
+  const kick = (amt) => { tiltV += amt; wave = Math.min(0.09, wave + Math.abs(amt) * 0.02); };
+
+  const onEnter = e => { hover = true; updateTarget(); kick((Math.random() < 0.5 ? -1 : 1) * 0.6); if (reduceMotion) still(); };
+  const onLeave = () => { hover = false; lastX = null; updateTarget(); kick(0.5); if (reduceMotion) still(); };
+  const onMove = e => {
+    const r = trigger.getBoundingClientRect();
+    const x = (e.clientX - r.left) / r.width;
+    pointerX.target = THREE.MathUtils.clamp(x, 0, 1);
+    const now = performance.now();
+    if (lastX !== null) {
+      const dtm = Math.max(16, now - lastT) / 1000;
+      const vx = (x - lastX) / dtm;                          // button widths per second
+      tiltV -= THREE.MathUtils.clamp(vx, -6, 6) * 0.45;
+      wave = Math.min(0.09, wave + Math.abs(vx) * 0.004);
+    }
+    lastX = x; lastT = now;
+  };
+  const onDown = e => { held = true; onMove(e); updateTarget(); kick((pointerX.target - 0.5) * 3 || 0.8); };
+  const onUp = () => { held = false; updateTarget(); };
+  const onFocus = () => { if (trigger.matches(':focus-visible')) { hover = true; updateTarget(); kick(0.7); if (reduceMotion) still(); } };
+  const onBlur = () => { hover = false; updateTarget(); if (reduceMotion) still(); };
+  trigger.addEventListener('pointerenter', onEnter);
+  trigger.addEventListener('pointerleave', onLeave);
+  trigger.addEventListener('pointermove', onMove);
+  trigger.addEventListener('pointerdown', onDown);
+  window.addEventListener('pointerup', onUp);
+  window.addEventListener('pointercancel', onUp);
+  trigger.addEventListener('focus', onFocus);
+  trigger.addEventListener('blur', onBlur);
+
+  const sync = () => {
+    uniforms.uLevel.value = level; uniforms.uTilt.value = tilt; uniforms.uWave.value = wave;
+    uniforms.uBulge.value = bulge; uniforms.uPointer.value = pointerX.v;
+  };
+  const render = () => { sync(); renderer.render(scene, camera); };
+  const still = () => { level = levelTarget; tilt = 0; wave = 0.012; bulge = 0; render(); };
+
+  const resize = () => {
+    const w = Math.max(1, container.clientWidth), h = Math.max(1, container.clientHeight);
+    renderer.setSize(w, h, false);
+    renderer.getDrawingBufferSize(uniforms.uRes.value);
+    render();
+  };
+  const ro = new ResizeObserver(resize);
+  ro.observe(container);
+
+  let last = performance.now(), visible = true;
+  const step = dt => {
+    uniforms.uTime.value += dt;
+    levelV += ((levelTarget - level) * 38 - levelV * 7) * dt; level += levelV * dt;
+    tiltV += (-tilt * 60 - tiltV * 2.6) * dt; tilt += tiltV * dt;
+    tilt = THREE.MathUtils.clamp(tilt, -0.7, 0.7);
+    wave += (0.014 - wave) * Math.min(1, dt * 1.2);
+    bulge += (bulgeTarget - bulge) * Math.min(1, dt * 6);
+    pointerX.v += (pointerX.target - pointerX.v) * Math.min(1, dt * 8);
+  };
+  const frame = now => {
+    const dt = Math.min(Math.max((now - last) / 1000, 0), 0.05); last = now;
+    step(dt / 2); step(dt / 2);
+    render();
+  };
+  const updateLoop = () => {
+    const run = visible && !document.hidden && !reduceMotion;
+    if (run) last = performance.now();
+    renderer.setAnimationLoop(run ? frame : null);
+  };
+  const io = new IntersectionObserver(([entry]) => { visible = entry.isIntersecting; updateLoop(); });
+  io.observe(container);
+  document.addEventListener('visibilitychange', updateLoop);
+
+  tilt = 0.12;                    // start with a gentle rock so the first frame shows a liquid surface
+  resize();
+  updateLoop();
+
+  return {
+    fill() { filled = true; updateTarget(); kick(1.4); if (reduceMotion) still(); },
+    drain() { filled = false; updateTarget(); kick(-0.8); if (reduceMotion) still(); },
+    destroy() {
+      renderer.setAnimationLoop(null);
+      io.disconnect();
+      ro.disconnect();
+      document.removeEventListener('visibilitychange', updateLoop);
+      trigger.removeEventListener('pointerenter', onEnter);
+      trigger.removeEventListener('pointerleave', onLeave);
+      trigger.removeEventListener('pointermove', onMove);
+      trigger.removeEventListener('pointerdown', onDown);
+      window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onUp);
+      trigger.removeEventListener('focus', onFocus);
+      trigger.removeEventListener('blur', onBlur);
+      quad.geometry.dispose();
+      material.dispose();
+      renderer.dispose();
+      renderer.domElement.remove();
+    }
+  };
+}
+
+// Wiring: two buttons, two color options
+const status = document.getElementById('status');
+const cartCount = document.getElementById('cartCount');
+let cart = 0;
+function wire(btn, fx, message) {
+  const label = btn.querySelector('.lq-label');
+  const original = label.innerHTML;
+  let timer = 0;
+  btn.addEventListener('click', () => {
+    clearTimeout(timer);
+    fx.fill();
+    cart += 1;
+    cartCount.textContent = cart;
+    cartCount.classList.add('bump'); setTimeout(() => cartCount.classList.remove('bump'), 250);
+    label.textContent = label.dataset.done;
+    status.textContent = message(cart);
+    timer = setTimeout(() => { label.innerHTML = original; fx.drain(); }, 2200);
+  });
+}
+const buy = document.getElementById('buy');
+const sub = document.getElementById('sub');
+wire(buy, mount(document.querySelector('[data-fx]'), { trigger: buy }), n => `12-pack of Yuzu & Cucumber added. ${n} item${n > 1 ? 's' : ''} in your cart.`);
+wire(sub, mount(document.querySelector('[data-fx-alt]'), { trigger: sub, colors: ['#ffb5c9', '#ff7fa6'], empty: '#fff4ec', meniscus: '#ffe3ec', idleLevel: 0.22 }), n => `Monthly subscription added at 15% off. ${n} item${n > 1 ? 's' : ''} in your cart.`);
+</script>
+</body>
+</html>

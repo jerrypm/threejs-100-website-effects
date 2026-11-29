@@ -1,0 +1,370 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>043 · Scroll Morph</title>
+<!--
+@title Scroll Morph
+@category Scroll Animations
+@use Three-step feature story, a sticky 3D shape beside the copy that morphs into a new form for each step
+@prompt Create a three-step feature story section for a team knowledge app in Three.js, on a warm off-white page. The left column holds a hero block and three feature steps, each one screen tall; the right column is a sticky canvas with a single glossy shape. Build one parametric grid and fill four morph targets with the same (u, v) layout: a sphere, a superquadric rounded cube, a torus and a 2,3 torus knot, all written as a generalized tube so the vertices line up and the morphs stay clean. Drive morphTargetInfluences from scroll progress taken from the section's getBoundingClientRect, smoothed with a damped lerp, holding each form while its step is centered. Use MeshPhysicalMaterial with clearcoat and RoomEnvironment reflections, shift the color per step, and add a soft canvas-texture contact shadow. The shape spins slowly when idle and follows the cursor. Make it website-ready: mount it into a container element with a ResizeObserver, cap the pixel ratio, pause rendering when it is off-screen or the tab is hidden, show a still frame for prefers-reduced-motion, and return a destroy() function that cleans everything up. One HTML file, Three.js from a CDN import map, no external assets.
+@tech Morph targets on a shared parametric grid, superquadric and torus-knot surfaces, MeshPhysicalMaterial clearcoat, RoomEnvironment, damped scroll progress
+@stat 1 mesh, 18,785 vertices × 4 morph targets, 2 draw calls
+@controls Scroll through the steps to morph the shape · Move the cursor to turn it · Spins slowly when idle
+-->
+<style>
+  :root { --bg: #f3efe7; --ink: #17161c; --muted: #66636e; --line: rgba(23,22,28,.12); --tint: #ffd9c7; --accent: #ff7a4d; }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; background: var(--bg); color: var(--ink); font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+  a { color: inherit; text-decoration: none; }
+  body { overflow-x: clip; }
+
+  .nav { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 20px clamp(16px, 5vw, 64px); position: absolute; top: 0; left: 0; right: 0; z-index: 10; }
+  .logo { font-weight: 800; letter-spacing: -0.02em; font-size: 18px; display: flex; align-items: center; gap: 10px; }
+  .logo i { width: 22px; height: 22px; border-radius: 50% 50% 50% 6px; background: var(--ink); display: block; }
+  .links { display: flex; gap: 26px; font-size: 14px; color: var(--muted); }
+  .btn { display: inline-flex; align-items: center; justify-content: center; padding: 13px 20px; border-radius: 12px; font-weight: 650; font-size: 15px; transition: background .4s; }
+  .btn.primary { background: var(--ink); color: #fff; }
+  .btn.ghost { border: 1px solid var(--line); background: rgba(255,255,255,.5); }
+  .btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+
+  .story { position: relative; display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.05fr); }
+  .stage { grid-column: 2; grid-row: 1; position: sticky; top: 0; height: 100vh; height: 100svh; overflow: hidden; }
+  .stage .halo { position: absolute; inset: 10% 6%; border-radius: 50%; background: radial-gradient(closest-side, var(--tint), rgba(255,255,255,0)); transition: background .6s; }
+  .fx { position: absolute; inset: 0; }
+  .fx canvas { display: block; width: 100%; height: 100%; }
+  .stage .label { position: absolute; left: 50%; bottom: 7%; transform: translateX(-50%); font-family: ui-monospace, Menlo, Consolas, monospace; font-size: 12px; letter-spacing: .1em; color: var(--muted); white-space: nowrap; }
+
+  .steps { grid-column: 1; grid-row: 1; padding: 0 clamp(16px, 5vw, 64px); }
+  .step { min-height: 100vh; min-height: 100svh; display: flex; flex-direction: column; justify-content: center; max-width: 520px; padding: 90px 0 60px; }
+  .eyebrow { font-size: 13px; font-weight: 650; color: var(--muted); margin: 0 0 18px; display: flex; align-items: center; gap: 10px; }
+  .eyebrow b { background: var(--ink); color: #fff; padding: 4px 10px; border-radius: 999px; font-weight: 650; }
+  h1 { font-size: clamp(2.5rem, 5.2vw, 4.4rem); line-height: 1.02; letter-spacing: -0.04em; margin: 0 0 22px; font-weight: 780; text-wrap: balance; }
+  .sub { font-size: clamp(1rem, 1.4vw, 1.15rem); line-height: 1.6; color: var(--muted); margin: 0 0 30px; max-width: 46ch; }
+  .cta { display: flex; flex-wrap: wrap; gap: 12px; }
+  .num { font-family: ui-monospace, Menlo, Consolas, monospace; font-size: 13px; color: var(--muted); margin: 0 0 14px; display: flex; align-items: center; gap: 12px; }
+  .num::after { content: ""; height: 1px; width: 60px; background: var(--line); }
+  .step h2 { font-size: clamp(2rem, 3.8vw, 3.1rem); line-height: 1.04; letter-spacing: -0.035em; margin: 0 0 16px; text-wrap: balance; }
+  .step p.body { font-size: 1.06rem; line-height: 1.65; color: var(--muted); margin: 0 0 24px; }
+  .bullets { list-style: none; padding: 0; margin: 0; display: grid; gap: 12px; }
+  .bullets li { display: grid; grid-template-columns: 34px 1fr; gap: 12px; align-items: start; font-size: 15px; line-height: 1.5; }
+  .bullets li span { width: 34px; height: 34px; border-radius: 10px; background: #fff; border: 1px solid var(--line); display: grid; place-items: center; font-size: 15px; }
+  .bullets b { display: block; }
+  .bullets em { font-style: normal; color: var(--muted); }
+
+  .end { padding: 100px clamp(16px, 5vw, 64px); background: var(--ink); color: #fff; display: grid; gap: 30px; grid-template-columns: repeat(auto-fit, minmax(min(100%, 300px), 1fr)); align-items: end; }
+  .end h2 { font-size: clamp(2rem, 4vw, 3.2rem); letter-spacing: -0.035em; line-height: 1.02; margin: 0; }
+  .end p { color: #b9b6c2; line-height: 1.6; margin: 0 0 22px; }
+  .end .btn.primary { background: #fff; color: var(--ink); }
+  .end small { display: block; margin-top: 16px; color: #8d8a96; }
+
+  @media (max-width: 820px) {
+    .links { display: none; }
+    .story { display: block; }
+    .stage { height: 100vh; height: 100svh; z-index: 0; }
+    .stage .halo { inset: 2% -10% 46%; }
+    .stage .label { display: none; }
+    .steps { position: relative; z-index: 1; margin-top: -100vh; margin-top: -100svh; padding: 0 16px; }
+    .step { justify-content: flex-end; padding: 0 0 36px; max-width: none; }
+    .step > * { position: relative; }
+    .step .panel { background: rgba(243,239,231,.9); -webkit-backdrop-filter: blur(10px); backdrop-filter: blur(10px); border: 1px solid rgba(255,255,255,.7); border-radius: 20px; padding: 22px; }
+    .step .bullets { display: none; }
+    .step p.body { margin: 0; }
+    .step.first .panel { background: linear-gradient(180deg, rgba(243,239,231,0), rgba(243,239,231,.92) 22%); border: 0; padding: 40px 0 0; -webkit-backdrop-filter: none; backdrop-filter: none; }
+  }
+</style>
+</head>
+<body>
+<nav class="nav" aria-label="Main">
+  <a class="logo" href="#"><i></i>Mossnote</a>
+  <div class="links"><a href="#">Product</a><a href="#">Templates</a><a href="#">Security</a><a href="#">Pricing</a></div>
+  <a class="btn primary" href="#">Try it free</a>
+</nav>
+
+<section class="story" data-scroll>
+  <div class="stage">
+    <div class="halo" aria-hidden="true"></div>
+    <div class="fx" data-fx aria-hidden="true"></div>
+    <p class="label" aria-hidden="true">capture → connect → ship</p>
+  </div>
+
+  <div class="steps">
+    <div class="step first"><div class="panel">
+      <p class="eyebrow"><b>New</b> Mossnote 3.0 for teams</p>
+      <h1>Everything your team knows, in one shape.</h1>
+      <p class="sub">Notes, decisions and docs usually end up scattered across five apps. Mossnote pulls them into one place that grows with every meeting.</p>
+      <div class="cta"><a class="btn primary" href="#">Start free</a><a class="btn ghost" href="#">See how it works</a></div>
+    </div></div>
+
+    <div class="step"><div class="panel">
+      <p class="num">01 · Capture</p>
+      <h2>Drop anything in. It keeps its edges.</h2>
+      <p class="body">Paste a link, forward an email or record a call. Mossnote files it as a tidy block with the source, the author and the date attached.</p>
+      <ul class="bullets">
+        <li><span>✉︎</span><div><b>Forward to your inbox address</b><em>Threads arrive as clean, quotable notes.</em></div></li>
+        <li><span>◉</span><div><b>One-tap meeting capture</b><em>Transcripts with decisions pulled out.</em></div></li>
+      </ul>
+    </div></div>
+
+    <div class="step"><div class="panel">
+      <p class="num">02 · Connect</p>
+      <h2>Ideas link up on their own.</h2>
+      <p class="body">Every block knows what it relates to. Open a decision and you see the meeting it came from, the doc it changed and who signed off.</p>
+      <ul class="bullets">
+        <li><span>↺</span><div><b>Automatic backlinks</b><em>Mentions become two-way links as you type.</em></div></li>
+        <li><span>⌘</span><div><b>Search that reads context</b><em>Ask "why did we drop the beta?" and get the note.</em></div></li>
+      </ul>
+    </div></div>
+
+    <div class="step"><div class="panel">
+      <p class="num">03 · Ship</p>
+      <h2>Turn a tangle of notes into a plan.</h2>
+      <p class="body">Select a cluster of related blocks and Mossnote drafts a brief, a spec or a changelog with every line linked back to where it came from.</p>
+      <ul class="bullets">
+        <li><span>▤</span><div><b>Briefs in one click</b><em>Edit the draft, keep the citations.</em></div></li>
+        <li><span>⇪</span><div><b>Publish anywhere</b><em>Share a read-only page or export to Markdown.</em></div></li>
+      </ul>
+    </div></div>
+  </div>
+</section>
+
+<section class="end">
+  <h2>Give your team a memory.</h2>
+  <div>
+    <p>Free for up to 10 people. Import from your current notes app in about four minutes, with links and attachments intact.</p>
+    <div class="cta"><a class="btn primary" href="#">Create a workspace</a></div>
+    <small>© 2026 Mossnote, a fictional company · SOC 2 Type II · Data stored in the EU</small>
+  </div>
+</section>
+
+<script type="importmap">
+{
+  "imports": {
+    "three": "https://cdn.jsdelivr.net/npm/three@0.186.1/build/three.module.js",
+    "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.186.1/examples/jsm/"
+  }
+}
+</script>
+
+<script type="module">
+import * as THREE from 'three';
+import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
+
+/**
+ * Scroll morph: one parametric mesh morphs sphere → rounded cube → torus → torus knot with scroll.
+ * Usage: const fx = mount(element, { section, colors, damping }); later fx.destroy();
+ */
+function mount(container, { section = container.closest('[data-scroll]') || document.body, colors = ['#ff7a4d', '#21b38f', '#6a5cff', '#f2a516'], damping = 4.5 } = {}) {
+  const reduceMotion = matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+  const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true, powerPreference: 'high-performance' });
+  renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+  renderer.toneMapping = THREE.ACESFilmicToneMapping;
+  renderer.toneMappingExposure = 1.05;
+  container.appendChild(renderer.domElement);
+
+  const scene = new THREE.Scene();
+  const camera = new THREE.PerspectiveCamera(34, 1, 0.1, 50);
+  camera.position.set(0, 0.25, 9);
+  camera.lookAt(0, 0, 0);
+
+  const pmrem = new THREE.PMREMGenerator(renderer);
+  const room = new RoomEnvironment();
+  const envTex = pmrem.fromScene(room, 0.03).texture;
+  scene.environment = envTex;
+  const key = new THREE.DirectionalLight('#ffffff', 1.6); key.position.set(3, 5, 4); scene.add(key);
+
+  // ---- one (u, v) grid, four surfaces written as a generalized tube ----
+  const TU = 288, TV = 64;           // segments around the path / around the tube
+  const count = (TU + 1) * (TV + 1);
+  const TAU = Math.PI * 2;
+  const sp = (x, e) => Math.sign(x) * Math.pow(Math.abs(x), e);
+
+  const knot = (u, out) => {          // 2,3 torus knot centre line
+    const p = 2, q = 3, t = u * p, qt = (q / p) * t, r = 1.05;
+    const cs = Math.cos(qt);
+    return out.set(r * (2 + cs) * 0.5 * Math.cos(t), r * (2 + cs) * 0.5 * Math.sin(t), r * Math.sin(qt) * 0.5);
+  };
+
+  const C = new THREE.Vector3(), C2 = new THREE.Vector3(), T = new THREE.Vector3(), N = new THREE.Vector3(), B = new THREE.Vector3();
+  const pos = new THREE.Vector3(), nrm = new THREE.Vector3(), ref = new THREE.Vector3();
+  const pu1 = new THREE.Vector3(), pu2 = new THREE.Vector3(), pv1 = new THREE.Vector3(), pv2 = new THREE.Vector3(), du = new THREE.Vector3(), dv = new THREE.Vector3();
+
+  // Sphere and cube use the torus layout: the outer half of each tube ring (cos v > 0) traces the
+  // visible profile, the inner half collapses onto the axis, so morphing into the torus opens cleanly.
+  const shapes = {
+    sphere(u, v, out) { const c = Math.max(0, Math.cos(v)), r = 1.28; return out.set(c * Math.cos(u) * r, c * Math.sin(u) * r, Math.sin(v) * r); },
+    cube(u, v, out) { const e = 0.22, s = 1.02, c = sp(Math.max(0, Math.cos(v)), e); return out.set(c * sp(Math.cos(u), e) * s, c * sp(Math.sin(u), e) * s, sp(Math.sin(v), e) * s); },
+    torus(u, v, out) { const R = 1.05, r = 0.46; return out.set((R + r * Math.cos(v)) * Math.cos(u), (R + r * Math.cos(v)) * Math.sin(u), r * Math.sin(v)); },
+    knot(u, v, out) {
+      knot(u, C); knot(u + 0.002, C2);
+      T.subVectors(C2, C).normalize();
+      N.copy(C).add(C2).normalize();
+      B.crossVectors(N, T).normalize();
+      N.crossVectors(T, B).normalize();
+      const r = 0.27;
+      return out.copy(C).addScaledVector(N, r * Math.cos(v)).addScaledVector(B, r * Math.sin(v));
+    }
+  };
+  // outward reference direction (tube normal) used to orient numerically computed normals
+  const refDir = (name, u, v, out) => {
+    if (name === 'knot') { shapes.knot(u, v, out); return out.sub(C).normalize(); }
+    return out.set(Math.cos(v) * Math.cos(u), Math.cos(v) * Math.sin(u), Math.sin(v));
+  };
+
+  const build = name => {
+    const P = new Float32Array(count * 3), Nn = new Float32Array(count * 3), f = shapes[name], e = 1e-3;
+    for (let j = 0; j <= TV; j++) for (let i = 0; i <= TU; i++) {
+      const u = (i / TU) * TAU, v = (j / TV) * TAU, k = (j * (TU + 1) + i) * 3;
+      f(u, v, pos);
+      f(u + e, v, pu2); f(u - e, v, pu1); f(u, v + e, pv2); f(u, v - e, pv1);
+      du.subVectors(pu2, pu1); dv.subVectors(pv2, pv1);
+      nrm.crossVectors(du, dv);
+      refDir(name, u, v, ref);
+      if (nrm.lengthSq() < 1e-14) nrm.copy(ref); else { nrm.normalize(); if (nrm.dot(ref) < 0) nrm.negate(); }
+      P[k] = pos.x; P[k + 1] = pos.y; P[k + 2] = pos.z;
+      Nn[k] = nrm.x; Nn[k + 1] = nrm.y; Nn[k + 2] = nrm.z;
+    }
+    return { P, N: Nn };
+  };
+  const forms = ['sphere', 'cube', 'torus', 'knot'].map(build);
+
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.BufferAttribute(forms[0].P, 3));
+  geo.setAttribute('normal', new THREE.BufferAttribute(forms[0].N, 3));
+  const index = [];
+  for (let j = 1; j <= TV; j++) for (let i = 1; i <= TU; i++) {
+    const a = (TU + 1) * j + i - 1, b = (TU + 1) * (j - 1) + i - 1, c = (TU + 1) * (j - 1) + i, d = (TU + 1) * j + i;
+    index.push(a, b, d, b, c, d);
+  }
+  geo.setIndex(index);
+  geo.morphAttributes.position = forms.slice(1).map(f => new THREE.BufferAttribute(f.P, 3));
+  geo.morphAttributes.normal = forms.slice(1).map(f => new THREE.BufferAttribute(f.N, 3));
+  geo.computeBoundingSphere(); geo.boundingSphere.radius = 2.2;
+
+  const palette = colors.map(c => new THREE.Color(c));
+  const mat = new THREE.MeshPhysicalMaterial({ color: palette[0], roughness: 0.28, metalness: 0.05, clearcoat: 1, clearcoatRoughness: 0.12, sheen: 0.4, sheenRoughness: 0.5, sheenColor: new THREE.Color('#ffffff'), envMapIntensity: 1.1 });
+  const mesh = new THREE.Mesh(geo, mat);
+  mesh.morphTargetInfluences = [0, 0, 0];
+  const holder = new THREE.Group();
+  holder.add(mesh);
+  scene.add(holder);
+
+  // soft contact shadow
+  const sc = document.createElement('canvas'); sc.width = sc.height = 256;
+  const sg = sc.getContext('2d'), grad = sg.createRadialGradient(128, 128, 0, 128, 128, 128);
+  grad.addColorStop(0, 'rgba(40,30,20,.42)'); grad.addColorStop(0.5, 'rgba(40,30,20,.14)'); grad.addColorStop(1, 'rgba(40,30,20,0)');
+  sg.fillStyle = grad; sg.fillRect(0, 0, 256, 256);
+  const shadowTex = new THREE.CanvasTexture(sc);
+  const shadowMat = new THREE.MeshBasicMaterial({ map: shadowTex, transparent: true, depthWrite: false });
+  const shadow = new THREE.Mesh(new THREE.PlaneGeometry(4.2, 4.2), shadowMat);
+  shadow.rotation.x = -Math.PI / 2; shadow.position.y = -2.05;
+  scene.add(shadow);
+
+  // ---- scroll & pointer ----
+  let target = 0, progress = 0, time = 0, spin = 0;
+  const readScroll = () => {
+    const r = section.getBoundingClientRect();
+    const vh = document.documentElement.clientHeight || innerHeight;
+    target = THREE.MathUtils.clamp(-r.top / Math.max(1, r.height - vh), 0, 1);
+  };
+  const turn = new THREE.Vector2(), turnTarget = new THREE.Vector2();
+  const onPointer = e => {
+    const r = container.getBoundingClientRect();
+    turnTarget.set(THREE.MathUtils.clamp(((e.clientX - r.left) / r.width) * 2 - 1, -1.5, 1.5), THREE.MathUtils.clamp(((e.clientY - r.top) / r.height) * 2 - 1, -1.5, 1.5));
+  };
+  window.addEventListener('pointermove', onPointer, { passive: true });
+
+  const col = new THREE.Color();
+  const update = () => {
+    const s = progress * 3, i = Math.min(2, Math.floor(s)), f = THREE.MathUtils.smoothstep(s - i, 0.22, 0.78);
+    const w = [0, 0, 0, 0]; w[i] = 1 - f; w[i + 1] = f;
+    mesh.morphTargetInfluences[0] = w[1]; mesh.morphTargetInfluences[1] = w[2]; mesh.morphTargetInfluences[2] = w[3];
+    col.copy(palette[i]).lerp(palette[i + 1], f); mat.color.copy(col);
+    const squash = Math.sin(f * Math.PI);                     // a little squash-and-stretch mid-morph
+    mesh.scale.set(1 + squash * 0.06, 1 - squash * 0.05, 1 + squash * 0.06);
+    holder.rotation.set(-0.35 + progress * 1.4 + turn.y * 0.35, spin + progress * Math.PI * 2 + turn.x * 0.6, 0.15 + progress * 0.4);
+    holder.position.y = reduceMotion ? 0 : Math.sin(time * 0.9) * 0.08;
+    shadow.scale.setScalar(1 - holder.position.y * 0.6);
+    shadowMat.opacity = 0.9 - holder.position.y;
+  };
+
+  const layout = () => {
+    const a = camera.aspect;
+    if (a < 0.62) { camera.setViewOffset(1000, 1000 / a, 0, (1000 / a) * 0.24, 1000, 1000 / a); camera.position.z = 8.2 / Math.min(1, a * 1.25); }
+    else { camera.clearViewOffset(); camera.position.z = a < 1 ? 10.2 : 9.2; }
+    camera.updateProjectionMatrix();
+  };
+
+  const render = () => renderer.render(scene, camera);
+  const resize = () => {
+    const w = Math.max(1, container.clientWidth), h = Math.max(1, container.clientHeight);
+    renderer.setSize(w, h, false);
+    camera.aspect = w / h; layout();
+    readScroll(); if (reduceMotion) progress = target;
+    update(); render();
+  };
+  const ro = new ResizeObserver(resize); ro.observe(container);
+
+  let raf = 0;
+  const onScroll = () => {
+    readScroll();
+    if (reduceMotion && !raf) raf = requestAnimationFrame(() => { raf = 0; progress = target; update(); render(); });
+  };
+  window.addEventListener('scroll', onScroll, { passive: true });
+
+  let last = performance.now(), visible = true;
+  const frame = now => {
+    const dt = Math.min((now - last) / 1000, 0.1); last = now;
+    time += dt; spin += dt * 0.22;
+    progress += (target - progress) * (1 - Math.exp(-dt * damping));
+    turn.lerp(turnTarget, 1 - Math.exp(-dt * 3));
+    update(); render();
+  };
+  const updateLoop = () => {
+    const run = visible && !document.hidden && !reduceMotion;
+    if (run) last = performance.now();
+    renderer.setAnimationLoop(run ? frame : null);
+  };
+  const io = new IntersectionObserver(([entry]) => { visible = entry.isIntersecting; updateLoop(); });
+  io.observe(container);
+  document.addEventListener('visibilitychange', updateLoop);
+
+  readScroll(); progress = target;
+  resize();
+  updateLoop();
+
+  return {
+    destroy() {
+      renderer.setAnimationLoop(null);
+      cancelAnimationFrame(raf);
+      io.disconnect(); ro.disconnect();
+      document.removeEventListener('visibilitychange', updateLoop);
+      window.removeEventListener('scroll', onScroll);
+      window.removeEventListener('pointermove', onPointer);
+      geo.dispose(); mat.dispose();
+      shadow.geometry.dispose(); shadowMat.dispose(); shadowTex.dispose();
+      envTex.dispose(); pmrem.dispose(); room.traverse(o => { if (o.isMesh) { o.geometry.dispose(); o.material.dispose(); } });
+      renderer.dispose();
+      renderer.domElement.remove();
+    }
+  };
+}
+
+mount(document.querySelector('[data-fx]'));
+
+// Page chrome: tint the halo behind the shape to match the active step
+const story = document.querySelector('.story'), root = document.documentElement;
+const tints = ['#ffd9c7', '#c9f0e2', '#dcd8ff', '#ffe7b3'], accents = ['#ff7a4d', '#21b38f', '#6a5cff', '#f2a516'];
+const syncTint = () => {
+  const r = story.getBoundingClientRect();
+  const p = Math.min(1, Math.max(0, -r.top / Math.max(1, r.height - innerHeight)));
+  const k = Math.round(p * 3);
+  root.style.setProperty('--tint', tints[k]); root.style.setProperty('--accent', accents[k]);
+};
+addEventListener('scroll', syncTint, { passive: true });
+syncTint();
+</script>
+</body>
+</html>

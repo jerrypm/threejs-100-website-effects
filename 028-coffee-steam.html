@@ -1,0 +1,428 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>028 · Coffee Steam</title>
+<!--
+@title Coffee Steam
+@category Product Showcase
+@use Coffee roaster shop, the featured-coffee product block with bag options, price and basket button
+@prompt Build the featured-coffee block of a roaster's shop in Three.js: a dark full-bleed section with copy, coffee and size buttons and add-to-basket beside a 3D still life. Model a glazed LatheGeometry cup with a TubeGeometry handle on a saucer, a stand-up pouch from two bulged planes with a CanvasTexture label, instanced beans and a walnut board, lit by RoomEnvironment and a warm shadow-casting key light. Steam is three camera-facing planes with a ridged-fbm ShaderMaterial scrolled upward, bent in the vertex shader and blended additively; the pointer stirs it. Buttons redraw the label, tint the coffee and resize the bag. Make it website-ready: mount it into a container element with a ResizeObserver, cap the pixel ratio, pause rendering when it is off-screen or the tab is hidden, show a still frame for prefers-reduced-motion, and return a destroy() function that cleans everything up. One HTML file, Three.js from a CDN import map, no external assets.
+@tech Ridged fbm steam ShaderMaterial on billboards, LatheGeometry and TubeGeometry cup, bulged-plane pouch with CanvasTexture label, InstancedMesh beans, camera view offset
+@stat 13 meshes, 26 bean instances, 3 steam planes, about 17k triangles
+@controls Move the pointer to stir the steam · Coffee buttons swap the bag label and the brew · Size buttons resize the bag and update the price
+-->
+<style>
+  :root { --bg: #17110d; --ink: #f5ece2; --muted: #b8a797; --line: rgba(245,236,226,.14); --accent: #e7a564; }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; background: var(--bg); color: var(--ink); font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+  a { color: inherit; text-decoration: none; }
+  button { font: inherit; color: inherit; }
+
+  .block { position: relative; min-height: 100svh; display: grid; grid-template-rows: auto 1fr; overflow: hidden; isolation: isolate; background: radial-gradient(60% 70% at 72% 52%, #3a2a1f 0%, #221811 45%, var(--bg) 85%); }
+  .fx { position: absolute; inset: 0; z-index: -2; }
+  .fx canvas { display: block; width: 100%; height: 100%; pointer-events: none; }
+  .block::before { content: ""; position: absolute; inset: 0; z-index: -1; background: linear-gradient(90deg, rgba(23,17,13,.92) 0%, rgba(23,17,13,.7) 30%, rgba(23,17,13,0) 52%); pointer-events: none; }
+
+  .nav { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 20px clamp(16px, 5vw, 64px); }
+  .logo { font-weight: 800; letter-spacing: .12em; text-transform: uppercase; font-size: 14px; display: flex; gap: 10px; align-items: center; }
+  .logo i { width: 12px; height: 18px; border-radius: 50%; background: var(--accent); display: block; transform: rotate(25deg); box-shadow: inset -3px 0 0 #6b3d1d; }
+  .links { display: flex; gap: 26px; font-size: 14px; color: var(--muted); }
+  .basket { font-size: 14px; }
+
+  .copy { align-self: center; padding: 12px clamp(16px, 5vw, 64px) 56px; max-width: 600px; }
+  .eyebrow { font-size: 12px; letter-spacing: .16em; text-transform: uppercase; color: var(--accent); font-weight: 700; margin: 0 0 14px; }
+  h1 { font-family: ui-serif, Georgia, serif; font-weight: 500; font-size: clamp(2.6rem, 5.6vw, 4.6rem); line-height: .98; letter-spacing: -0.02em; margin: 0 0 12px; }
+  .origin { color: var(--muted); margin: 0 0 18px; font-size: 15px; }
+  .notes { display: flex; flex-wrap: wrap; gap: 8px; margin: 0 0 26px; padding: 0; list-style: none; }
+  .notes li { font-size: 13px; border: 1px solid var(--line); padding: 6px 12px; border-radius: 999px; background: rgba(245,236,226,.04); }
+  .opt { margin: 0 0 18px; }
+  .opt p { font-size: 13px; color: var(--muted); margin: 0 0 9px; }
+  .row { display: flex; flex-wrap: wrap; gap: 8px; }
+  .row button { border: 1px solid var(--line); background: rgba(23,17,13,.5); padding: 10px 14px; border-radius: 12px; font-size: 14px; cursor: pointer; display: flex; gap: 8px; align-items: center; }
+  .row button i { width: 10px; height: 10px; border-radius: 50%; background: var(--c); display: block; }
+  .row button[aria-pressed="true"] { border-color: var(--ink); background: rgba(245,236,226,.1); }
+  .buy { display: flex; flex-wrap: wrap; align-items: center; gap: 14px; margin: 24px 0 14px; }
+  .buy .add { border: 0; background: var(--accent); color: #23140a; font-weight: 700; font-size: 15px; padding: 16px 24px; border-radius: 14px; cursor: pointer; }
+  .buy .sub { font-size: 14px; color: var(--muted); }
+  .buy .sub b { color: var(--ink); }
+  .meta { font-size: 13px; color: var(--muted); margin: 0; }
+  .row button:focus-visible, .add:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+
+  @media (max-width: 860px) {
+    .links { display: none; }
+    .nav { order: -1; }
+    .block { display: flex; flex-direction: column; min-height: 0; background: radial-gradient(90% 40% at 50% 28%, #3a2a1f 0%, #221811 50%, var(--bg) 90%); }
+    .fx { position: relative; z-index: 0; height: 54svh; min-height: 340px; }
+    .block::before { display: none; }
+    .copy { padding-top: 0; position: relative; }
+  }
+</style>
+</head>
+<body>
+<section class="block" aria-labelledby="cname">
+  <div class="fx" data-fx role="img" aria-label="A steaming cup of coffee next to a bag of the selected coffee"></div>
+  <nav class="nav" aria-label="Main">
+    <a class="logo" href="#"><i></i>Kiln Street</a>
+    <div class="links"><a href="#">Coffee</a><a href="#">Subscriptions</a><a href="#">Brew guides</a><a href="#">Wholesale</a></div>
+    <a class="basket" href="#">Basket (<span id="n">0</span>)</a>
+  </nav>
+
+  <div class="copy">
+    <p class="eyebrow" id="eyebrow">Coffee of the month · Light roast</p>
+    <h1 id="cname">Guji Highlands</h1>
+    <p class="origin" id="origin">Ethiopia · Washed · grown at 2,100 m by the Hambela cooperative</p>
+    <ul class="notes" id="notes"><li>Bergamot</li><li>White peach</li><li>Black tea</li></ul>
+
+    <div class="opt">
+      <p>Coffee</p>
+      <div class="row" role="group" aria-label="Coffee">
+        <button data-coffee="0" aria-pressed="true" style="--c:#e9a15c"><i></i>Guji Highlands</button>
+        <button data-coffee="1" aria-pressed="false" style="--c:#d0503f"><i></i>Huila Red Honey</button>
+        <button data-coffee="2" aria-pressed="false" style="--c:#6f7fb8"><i></i>Kerinci Night</button>
+      </div>
+    </div>
+    <div class="opt">
+      <p>Bag size</p>
+      <div class="row" role="group" aria-label="Bag size">
+        <button data-size="0" aria-pressed="true">250 g</button>
+        <button data-size="1" aria-pressed="false">1 kg</button>
+      </div>
+    </div>
+    <div class="buy">
+      <button class="add" id="add">Add to basket · <span id="price">€16.50</span></button>
+      <span class="sub">or <b>subscribe</b> and save 10%</span>
+    </div>
+    <p class="meta">Roasted every Tuesday · ships within 48 hours</p>
+  </div>
+</section>
+
+<script type="importmap">
+{
+  "imports": {
+    "three": "https://cdn.jsdelivr.net/npm/three@0.186.1/build/three.module.js",
+    "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.186.1/examples/jsm/"
+  }
+}
+</script>
+
+<script type="module">
+import * as THREE from 'three';
+import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
+import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
+
+const COFFEES = [
+  { name: 'Guji Highlands', country: 'ETHIOPIA', roast: 'Light roast', dots: 1, notes: ['Bergamot', 'White peach', 'Black tea'], color: '#e9a15c', brew: '#4a2213', origin: 'Ethiopia · Washed · grown at 2,100 m by the Hambela cooperative', price: [16.5, 54] },
+  { name: 'Huila Red Honey', country: 'COLOMBIA', roast: 'Medium roast', dots: 2, notes: ['Red apple', 'Panela', 'Cacao nib'], color: '#d0503f', brew: '#381a0d', origin: 'Colombia · Red honey process · from four farms around La Plata', price: [15, 49] },
+  { name: 'Kerinci Night', country: 'SUMATRA', roast: 'Dark roast', dots: 3, notes: ['Dark chocolate', 'Cedar', 'Molasses'], color: '#5b6aa6', brew: '#1f0f07', origin: 'Indonesia · Wet-hulled · from the slopes of Mount Kerinci', price: [14.5, 47] }
+];
+
+/**
+ * Cup with rising steam beside a coffee bag.
+ * Usage: const fx = mount(el, { coffee: 0, steam: 1 }); fx.setCoffee(i); fx.setSize(0|1); fx.destroy();
+ */
+function mount(container, { coffee = 0, steam = 1, wind = 1 } = {}) {
+  const reduceMotion = matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+  const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
+  renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+  renderer.toneMapping = THREE.NeutralToneMapping;
+  renderer.shadowMap.enabled = true;
+  renderer.shadowMap.type = THREE.PCFShadowMap;
+  container.appendChild(renderer.domElement);
+
+  const scene = new THREE.Scene();
+  const pmrem = new THREE.PMREMGenerator(renderer);
+  const room = new RoomEnvironment();
+  const envTex = pmrem.fromScene(room, 0.04).texture;
+  scene.environment = envTex;
+  scene.environmentIntensity = 0.45;
+  room.dispose(); pmrem.dispose();
+
+  const key = new THREE.DirectionalLight(0xffd7a8, 3);
+  key.position.set(-2.2, 3.2, 2);
+  key.castShadow = true;
+  key.shadow.mapSize.set(1024, 1024);
+  Object.assign(key.shadow.camera, { left: -2, right: 2, top: 2, bottom: -2, near: 0.5, far: 9 });
+  key.shadow.radius = 5; key.shadow.bias = -0.0006; key.shadow.normalBias = 0.02;
+  scene.add(key);
+  const rim = new THREE.DirectionalLight(0xffb27a, 2.2); rim.position.set(2.5, 1.5, -2.5); scene.add(rim);
+
+  const camera = new THREE.PerspectiveCamera(30, 1, 0.1, 40);
+
+  // ---------- textures ----------
+  const textures = [];
+  const tex = (w, h, draw, srgb = true) => {
+    const c = document.createElement('canvas'); c.width = w; c.height = h;
+    draw(c.getContext('2d'), w, h);
+    const t = new THREE.CanvasTexture(c);
+    if (srgb) t.colorSpace = THREE.SRGBColorSpace;
+    t.anisotropy = 8; textures.push(t); return t;
+  };
+  const kraft = (g, w, h) => {
+    g.fillStyle = '#b8895a'; g.fillRect(0, 0, w, h);
+    for (let i = 0; i < 2600; i++) { g.fillStyle = `rgba(${Math.random() < .5 ? '90,55,25' : '230,200,160'},${Math.random() * 0.12})`; g.fillRect(Math.random() * w, Math.random() * h, 1 + Math.random() * 6, 1); }
+  };
+  const kraftTex = tex(256, 256, kraft);
+  const labelCanvas = document.createElement('canvas'); labelCanvas.width = 512; labelCanvas.height = 720;
+  const labelTex = new THREE.CanvasTexture(labelCanvas); labelTex.colorSpace = THREE.SRGBColorSpace; labelTex.anisotropy = 8;
+  const drawLabel = (c, big) => {
+    const g = labelCanvas.getContext('2d'), W = 512, H = 720;
+    kraft(g, W, H);
+    g.fillStyle = 'rgba(60,35,15,.25)'; g.fillRect(0, 34, W, 2);       // crimp shadow line
+    g.textAlign = 'center'; g.fillStyle = '#2a1a10';
+    g.font = '800 30px system-ui, sans-serif'; g.letterSpacing = '10px'; g.fillText('KILN STREET', W / 2 + 5, 104); g.letterSpacing = '0px';
+    g.font = '500 18px system-ui, sans-serif'; g.fillText('ROASTERS · EST. 2014', W / 2, 132);
+    // color band
+    g.fillStyle = c.color; g.beginPath(); g.roundRect(46, 176, W - 92, 330, 22); g.fill();
+    g.fillStyle = 'rgba(255,255,255,.18)'; g.beginPath(); g.arc(W - 80, 210, 120, 0, 7); g.fill();
+    g.fillStyle = '#1d120b'; g.font = '700 22px system-ui, sans-serif'; g.letterSpacing = '6px'; g.fillText(c.country, W / 2 + 3, 234); g.letterSpacing = '0px';
+    g.font = '500 66px Georgia, "Times New Roman", serif';
+    const words = c.name.split(' ');
+    g.fillText(words[0], W / 2, 318); g.fillText(words.slice(1).join(' '), W / 2, 384);
+    g.font = '500 21px system-ui, sans-serif'; g.fillText(c.notes.join(' · '), W / 2, 440);
+    // roast dots
+    for (let i = 0; i < 3; i++) { g.beginPath(); g.arc(W / 2 - 34 + i * 34, 474, 9, 0, 7); g.fillStyle = i < c.dots ? '#1d120b' : 'rgba(29,18,11,.25)'; g.fill(); }
+    g.fillStyle = '#2a1a10'; g.font = '700 30px system-ui, sans-serif'; g.fillText(big ? '1 kg' : '250 g', W / 2, 590);
+    g.font = '500 18px system-ui, sans-serif'; g.fillText('WHOLE BEAN · ' + c.roast.toUpperCase(), W / 2, 624);
+    labelTex.needsUpdate = true;
+  };
+  textures.push(labelTex);
+  const woodTex = tex(512, 256, (g, w, h) => {
+    g.fillStyle = '#4a2f1e'; g.fillRect(0, 0, w, h);
+    for (let i = 0; i < 70; i++) {
+      const y0 = Math.random() * h, a = 2 + Math.random() * 6;
+      g.strokeStyle = `rgba(${Math.random() < .5 ? '25,12,6' : '120,80,50'},${0.15 + Math.random() * 0.2})`; g.lineWidth = 0.8 + Math.random() * 2.4;
+      g.beginPath(); for (let x = 0; x <= w; x += 8) { const y = y0 + Math.sin(x * 0.01 + i) * a; x ? g.lineTo(x, y) : g.moveTo(x, y); } g.stroke();
+    }
+  });
+  const coffeeTex = tex(256, 256, (g, w, h) => {
+    const grd = g.createRadialGradient(w / 2, h / 2, w * 0.3, w / 2, h / 2, w / 2);
+    grd.addColorStop(0, '#ffffff'); grd.addColorStop(0.86, '#ffffff'); grd.addColorStop(0.96, '#e8c09a'); grd.addColorStop(1, '#c8916a');
+    g.fillStyle = grd; g.fillRect(0, 0, w, h);
+  });
+
+  // ---------- materials ----------
+  const glaze = new THREE.MeshPhysicalMaterial({ color: '#efe5d7', roughness: 0.32, clearcoat: 1, clearcoatRoughness: 0.08 });
+  const coffeeMat = new THREE.MeshPhysicalMaterial({ color: COFFEES[coffee].brew, map: coffeeTex, roughness: 0.04, clearcoat: 1 });
+  const bagFront = new THREE.MeshPhysicalMaterial({ map: labelTex, roughness: 0.82, sheen: 0.3, sheenColor: new THREE.Color('#ffe6c8'), side: THREE.DoubleSide });
+  const bagBack = new THREE.MeshPhysicalMaterial({ map: kraftTex, roughness: 0.85, side: THREE.DoubleSide });
+  const boardMat = new THREE.MeshPhysicalMaterial({ map: woodTex, roughness: 0.45, clearcoat: 0.4 });
+  const beanMat = new THREE.MeshPhysicalMaterial({ color: '#3b1f10', roughness: 0.35, clearcoat: 0.8 });
+
+  const geos = [];
+  const G = g => (geos.push(g), g);
+  const lathe = pts => G(new THREE.LatheGeometry(pts.map(([r, y]) => new THREE.Vector2(r, y)), 72));
+  const shadowy = m => { m.castShadow = true; m.receiveShadow = true; return m; };
+
+  const still = new THREE.Group(); scene.add(still);
+  const board = shadowy(new THREE.Mesh(G(new RoundedBoxGeometry(2.4, 0.08, 1.4, 3, 0.03)), boardMat));
+  board.position.set(0.15, -0.04, 0.02); board.castShadow = false;
+  still.add(board);
+
+  // cup + saucer
+  const cup = new THREE.Group(); cup.position.set(-0.3, 0, 0.18); still.add(cup);
+  cup.add(shadowy(new THREE.Mesh(lathe([[0, 0], [0.3, 0], [0.32, 0.01], [0.3, 0.02], [0.42, 0.05], [0.56, 0.085], [0.585, 0.095], [0.57, 0.105], [0.42, 0.075], [0.25, 0.048], [0, 0.044]]), glaze)));
+  const cupBody = new THREE.Group(); cupBody.position.y = 0.046; cup.add(cupBody);
+  cupBody.add(shadowy(new THREE.Mesh(lathe([[0, 0], [0.17, 0], [0.19, 0.015], [0.18, 0.03], [0.22, 0.06], [0.3, 0.17], [0.345, 0.32], [0.36, 0.44], [0.362, 0.48], [0.355, 0.495], [0.342, 0.49], [0.335, 0.44], [0.32, 0.32], [0.28, 0.19], [0.2, 0.09], [0, 0.07]]), glaze)));
+  const surface = new THREE.Mesh(G(new THREE.CircleGeometry(0.334, 64)), coffeeMat);
+  surface.rotation.x = -Math.PI / 2; surface.position.y = 0.43; cupBody.add(surface);
+  const handleCurve = new THREE.CatmullRomCurve3([[0.33, 0.38], [0.45, 0.39], [0.52, 0.31], [0.47, 0.19], [0.36, 0.15], [0.28, 0.17]].map(([x, y]) => new THREE.Vector3(x, y, 0)));
+  const handleGeo = G(new THREE.TubeGeometry(handleCurve, 48, 0.032, 14, false)); handleGeo.scale(1, 1, 1.25);
+  const handle = shadowy(new THREE.Mesh(handleGeo, glaze)); handle.rotation.y = -0.5; cupBody.add(handle);
+
+  // stand-up pouch: two bulged panels that meet at the side seams, a bottom gusset and a crimped top seal
+  const BW = 0.9, BH = 1.25, BD = 0.36;
+  const panel = () => {
+    const g = new THREE.PlaneGeometry(BW, BH, 28, 36), p = g.attributes.position;
+    for (let i = 0; i < p.count; i++) {
+      const u = p.getX(i) / BW + 0.5, v = p.getY(i) / BH + 0.5;
+      const f = THREE.MathUtils.lerp(1, 0.05, THREE.MathUtils.smoothstep(v, 0.5, 0.97));
+      p.setZ(i, BD / 2 * Math.pow(Math.sin(Math.PI * u), 0.55) * f);
+      p.setX(i, p.getX(i) * (1 - 0.04 * (1 - v)));
+    }
+    g.computeVertexNormals(); g.translate(0, BH / 2, 0);
+    return G(g);
+  };
+  const bag = new THREE.Group(); bag.position.set(0.72, 0, -0.28); bag.rotation.y = -0.38; still.add(bag);
+  const front = shadowy(new THREE.Mesh(panel(), bagFront));
+  const backGeo = panel(); backGeo.rotateY(Math.PI);
+  const backM = shadowy(new THREE.Mesh(backGeo, bagBack));
+  const gusset = new THREE.Mesh(G(new THREE.CircleGeometry(0.5, 40)), bagBack);
+  gusset.rotation.x = Math.PI / 2; gusset.scale.set(BW * 0.96, BD, 1); gusset.position.y = 0.002;
+  const seal = shadowy(new THREE.Mesh(G(new RoundedBoxGeometry(BW * 0.99, 0.08, 0.022, 2, 0.008)), bagBack));
+  seal.position.y = BH - 0.04;
+  bag.add(front, backM, gusset, seal);
+
+  // beans
+  const beanGeo = G(new THREE.SphereGeometry(1, 14, 10));
+  const BEANS = 26;
+  const beans = new THREE.InstancedMesh(beanGeo, beanMat, BEANS);
+  beans.castShadow = true; beans.receiveShadow = true;
+  {
+    const m = new THREE.Matrix4(), q = new THREE.Quaternion(), e = new THREE.Euler(), s = new THREE.Vector3(0.052, 0.032, 0.038), pos = new THREE.Vector3();
+    let seed = 11; const rnd = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
+    for (let i = 0; i < BEANS; i++) {
+      const a = rnd() * Math.PI * 2, r = 0.15 + rnd() * 0.35;
+      pos.set(0.15 + Math.cos(a) * r * 1.6, 0.03, 0.42 + Math.sin(a) * r * 0.5);
+      if (i > 18) pos.set(-0.95 + rnd() * 0.35, 0.03, -0.25 + rnd() * 0.4);
+      e.set(0, rnd() * Math.PI * 2, (rnd() - 0.5) * 0.3); q.setFromEuler(e);
+      beans.setMatrixAt(i, m.compose(pos, q, s));
+    }
+  }
+  still.add(beans);
+
+  // ---------- steam ----------
+  const steamGeo = G(new THREE.PlaneGeometry(0.75, 1.9, 1, 32)); steamGeo.translate(0, 0.95, 0);
+  const steamU = { uTime: { value: 6 }, uWind: { value: 0 }, uStrength: { value: steam } };
+  const steamMats = [], steams = [];
+  for (let i = 0; i < 3; i++) {
+    const m = new THREE.ShaderMaterial({
+      uniforms: { ...steamU, uSeed: { value: i * 3.7 + 1.3 } },
+      // pure additive color that leaves the canvas alpha alone, so the glow also works over the transparent page background
+      transparent: true, depthWrite: false, side: THREE.DoubleSide,
+      blending: THREE.CustomBlending, blendSrc: THREE.OneFactor, blendDst: THREE.OneFactor, blendSrcAlpha: THREE.ZeroFactor, blendDstAlpha: THREE.OneFactor,
+      vertexShader: /* glsl */`
+        uniform float uTime, uWind, uSeed; varying vec2 vUv;
+        void main() {
+          vUv = uv;
+          vec3 p = position;
+          float y = uv.y;
+          p.x += uWind * pow(y, 1.6) * 0.45 + sin(y * 3.2 + uTime * 0.7 + uSeed) * 0.05 * y;
+          p.z += cos(y * 2.6 + uTime * 0.5 + uSeed) * 0.04 * y;
+          gl_Position = projectionMatrix * modelViewMatrix * vec4(p, 1.0);
+        }`,
+      fragmentShader: /* glsl */`
+        uniform float uTime, uSeed, uStrength; varying vec2 vUv;
+        float hash(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
+        float noise(vec2 p) { vec2 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f);
+          return mix(mix(hash(i), hash(i + vec2(1, 0)), f.x), mix(hash(i + vec2(0, 1)), hash(i + vec2(1, 1)), f.x), f.y); }
+        float fbm(vec2 p) { float a = 0.5, s = 0.0; for (int i = 0; i < 4; i++) { s += a * noise(p); p *= 2.03; a *= 0.5; } return s; }
+        void main() {
+          float t = uTime * 0.32;
+          vec2 uv = vUv;
+          // the wisp wanders sideways as it rises
+          float cx = 0.5 + (fbm(vec2(uv.y * 1.7 - t * 0.6, uSeed)) - 0.5) * 0.55 * uv.y;
+          float w = mix(0.07, 0.36, smoothstep(0.0, 1.0, uv.y));
+          float col = smoothstep(w, 0.0, abs(uv.x - cx));
+          vec2 q = vec2((uv.x - cx) * 3.0, uv.y * 2.4 - t * 1.4) + uSeed;
+          float warp = fbm(q * 1.3 + vec2(0.0, t * 0.4));
+          float n = fbm(q + vec2(warp * 1.6, 0.0));
+          float ridge = 1.0 - abs(n * 2.0 - 1.0);           // thin filaments
+          float a = col * pow(ridge, 3.0) * smoothstep(0.0, 0.1, uv.y) * smoothstep(1.0, 0.35, uv.y);
+          a *= 0.55 + 0.45 * smoothstep(0.3, 0.7, fbm(q * 0.6 - t * 0.2));
+          gl_FragColor = vec4(vec3(1.0, 0.95, 0.9) * a * 0.42 * uStrength, 1.0);
+          #include <colorspace_fragment>
+        }`
+    });
+    steamMats.push(m);
+    const s = new THREE.Mesh(steamGeo, m);
+    s.position.set(cup.position.x + (i - 1) * 0.06, 0.5, cup.position.z + (i - 1) * 0.04);
+    s.scale.set(1 - i * 0.12, 1 - i * 0.08, 1);
+    s.renderOrder = 5;
+    steams.push(s); scene.add(s);
+  }
+
+  // ---------- state ----------
+  let big = 0, bagScale = 1, bagGoal = 1;
+  const brewGoal = new THREE.Color(COFFEES[coffee].brew);
+  let current = coffee;
+  drawLabel(COFFEES[coffee], false);
+  const setCoffee = i => { current = i; drawLabel(COFFEES[i], big); brewGoal.set(COFFEES[i].brew); if (!running) { coffeeMat.color.copy(brewGoal); render(); } };
+  const setSize = s => { big = s; bagGoal = s ? 1.22 : 1; drawLabel(COFFEES[current], big); if (!running) { bagScale = bagGoal; pose(); render(); } };
+
+  // pointer stirs the steam: horizontal pointer speed pushes the wisps, then they settle
+  let windTarget = 0, lastPX = null;
+  const onPointer = e => {
+    const r = container.getBoundingClientRect();
+    if (e.clientY < r.top || e.clientY > r.bottom) { lastPX = null; return; }
+    if (lastPX !== null) windTarget = THREE.MathUtils.clamp(windTarget + (e.clientX - lastPX) / r.width * 6 * wind, -1.4, 1.4);
+    lastPX = e.clientX;
+    if (reduceMotion) { steamU.uWind.value = windTarget * 0.5; render(); }
+  };
+  window.addEventListener('pointermove', onPointer, { passive: true });
+
+  const pose = () => { bag.scale.setScalar(bagScale); };
+  const render = () => renderer.render(scene, camera);
+  let running = false;
+
+  const resize = () => {
+    const w = Math.max(1, container.clientWidth), h = Math.max(1, container.clientHeight);
+    renderer.setSize(w, h, false);
+    camera.aspect = w / h;
+    const wide = w > 860;
+    const vf = THREE.MathUtils.degToRad(camera.fov), t = Math.tan(vf / 2);
+    const subjectW = 2.5, subjectH = 2.55;
+    const usableW = wide ? 0.52 : 1;                       // on wide layouts the still life lives in the right half
+    const dist = Math.max(subjectH / 2 / t, subjectW / 2 / (t * camera.aspect * usableW));
+    camera.position.set(0.1, 1.15 + dist * 0.28, dist);
+    camera.lookAt(0.1, 0.62, 0);
+    if (wide) camera.setViewOffset(w, h, -w * 0.2, 0, w, h); else camera.clearViewOffset();
+    camera.updateProjectionMatrix();
+    // steam planes face the camera
+    steams.forEach((s, i) => { s.rotation.y = Math.atan2(camera.position.x - s.position.x, camera.position.z - s.position.z) + (i - 1) * 0.5; });
+    pose(); render();
+  };
+  const ro = new ResizeObserver(resize);
+  ro.observe(container);
+
+  let last = performance.now(), visible = true;
+  const frame = now => {
+    const dt = Math.min((now - last) / 1000, 0.1); last = now;
+    steamU.uTime.value += dt;
+    windTarget *= Math.exp(-dt * 1.2);
+    steamU.uWind.value += (windTarget - steamU.uWind.value) * Math.min(1, dt * 3);
+    bagScale += (bagGoal - bagScale) * Math.min(1, dt * 6);
+    coffeeMat.color.lerp(brewGoal, Math.min(1, dt * 4));
+    pose();
+    render();
+  };
+  const updateLoop = () => {
+    running = visible && !document.hidden && !reduceMotion;
+    if (running) last = performance.now();
+    renderer.setAnimationLoop(running ? frame : null);
+  };
+  const io = new IntersectionObserver(([entry]) => { visible = entry.isIntersecting; updateLoop(); });
+  io.observe(container);
+  document.addEventListener('visibilitychange', updateLoop);
+
+  resize();
+  updateLoop();
+
+  return {
+    setCoffee, setSize,
+    destroy() {
+      renderer.setAnimationLoop(null);
+      io.disconnect(); ro.disconnect();
+      document.removeEventListener('visibilitychange', updateLoop);
+      window.removeEventListener('pointermove', onPointer);
+      geos.forEach(g => g.dispose());
+      [glaze, coffeeMat, bagFront, bagBack, boardMat, beanMat, ...steamMats].forEach(m => m.dispose());
+      beans.dispose();
+      textures.forEach(t => t.dispose()); envTex.dispose();
+      renderer.dispose();
+      renderer.domElement.remove();
+    }
+  };
+}
+
+const fx = mount(document.querySelector('[data-fx]'));
+const $ = id => document.getElementById(id);
+let coffee = 0, size = 0;
+const fmt = v => '€' + v.toFixed(2);
+const update = () => {
+  const c = COFFEES[coffee];
+  $('cname').textContent = c.name; $('origin').textContent = c.origin;
+  $('eyebrow').textContent = (coffee === 0 ? 'Coffee of the month · ' : 'Single origin · ') + c.roast;
+  $('notes').innerHTML = ''; c.notes.forEach(t => { const li = document.createElement('li'); li.textContent = t; $('notes').appendChild(li); });
+  $('price').textContent = fmt(c.price[size]);
+};
+const press = (sel, btn) => document.querySelectorAll(sel).forEach(b => b.setAttribute('aria-pressed', String(b === btn)));
+document.querySelectorAll('[data-coffee]').forEach(b => b.addEventListener('click', () => { press('[data-coffee]', b); coffee = +b.dataset.coffee; update(); fx.setCoffee(coffee); }));
+document.querySelectorAll('[data-size]').forEach(b => b.addEventListener('click', () => { press('[data-size]', b); size = +b.dataset.size; update(); fx.setSize(size); }));
+let n = 0;
+$('add').addEventListener('click', () => { $('n').textContent = ++n; });
+</script>
+</body>
+</html>

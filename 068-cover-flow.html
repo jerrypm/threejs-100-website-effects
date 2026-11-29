@@ -1,0 +1,421 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>068 · Cover Flow</title>
+<!--
+@title Cover Flow
+@category Cards & Galleries
+@use Independent record label "new releases" section, album covers in a cover-flow carousel with a release panel
+@prompt Build a "new releases" section for an independent record label in Three.js as a classic cover-flow: twelve album covers in a row, the centre one facing the viewer, the others turned and stacked toward the edges with faded mirror reflections on a glossy floor, drawn in painter's order. Paint each cover on a 2D canvas with its own design language and invented artists (stand-ins for the real artwork). Transforms are a smooth function of each cover's offset from an eased scroll value. Drag with inertia (touch-action: pan-y), trackpad, arrow keys, a click or HTML prev/next buttons; an HTML panel shows artist, tracklist and buy links. Make it website-ready: mount it into a container element with a ResizeObserver, cap the pixel ratio, pause rendering when it is off-screen or the tab is hidden, show a still frame for prefers-reduced-motion, and return a destroy() function that cleans everything up. One HTML file, Three.js from a CDN import map, no external assets.
+@tech Offset-driven cover-flow transforms, mirrored reflection meshes with gradient fade, CanvasTexture album art, inertia scrolling, Raycaster picking
+@stat 12 covers + 12 reflections, 24 draw calls, 96 vertices
+@controls Drag or swipe sideways · Click a cover to centre it · Prev/next buttons, arrow keys and trackpad scroll
+-->
+<style>
+  :root { --bg: #0a0a0b; --ink: #f4f4f2; --muted: #8f8f8a; --accent: #ffd400; --line: rgba(255,255,255,.12); --panel: #141416; }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; background: var(--bg); color: var(--ink); font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+  a { color: inherit; text-decoration: none; }
+  button { font: inherit; color: inherit; }
+
+  .nav { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 20px clamp(16px, 4vw, 48px); }
+  .logo { font-weight: 900; font-size: 20px; letter-spacing: -0.04em; display: flex; align-items: center; gap: 10px; }
+  .logo i { width: 26px; height: 26px; border-radius: 50%; background: radial-gradient(circle, var(--bg) 0 18%, var(--accent) 19% 34%, var(--bg) 35% 40%, var(--accent) 41%); display: block; }
+  .links { display: flex; gap: 26px; font-size: 14px; color: var(--muted); }
+  .links a:hover, .links a[aria-current] { color: var(--ink); }
+  .shop { background: var(--accent); color: #111; padding: 10px 16px; border-radius: 999px; font-weight: 700; font-size: 14px; }
+
+  .releases { padding-bottom: 56px; }
+  .head { display: flex; justify-content: space-between; align-items: flex-end; gap: 16px 32px; padding: 20px clamp(16px, 4vw, 48px) 0; flex-wrap: wrap; }
+  .eyebrow { font-family: ui-monospace, Menlo, Consolas, monospace; font-size: 13px; color: var(--accent); margin: 0 0 12px; }
+  h1 { font-size: clamp(2.3rem, 6vw, 4.6rem); line-height: .95; letter-spacing: -0.05em; margin: 0; font-weight: 850; }
+  .head p { margin: 0; color: var(--muted); max-width: 38ch; line-height: 1.55; }
+
+  .stage { position: relative; height: clamp(320px, 38vw, 470px); touch-action: pan-y; cursor: grab; outline: none; margin-top: 8px; }
+  .stage:active { cursor: grabbing; }
+  .stage canvas { display: block; width: 100%; height: 100%; }
+  .stage:focus-visible { box-shadow: inset 0 0 0 2px var(--accent); }
+
+  .panel { display: grid; grid-template-columns: auto minmax(0, 1fr) minmax(0, 1.2fr) auto; gap: 20px 36px; align-items: start; margin: 0 clamp(16px, 4vw, 48px); padding: 24px 0 0; border-top: 1px solid var(--line); }
+  .arrows { display: flex; gap: 8px; }
+  .arrows button { width: 50px; height: 50px; border-radius: 50%; border: 1px solid var(--line); background: var(--panel); cursor: pointer; display: grid; place-items: center; }
+  .arrows button:hover { border-color: rgba(255,255,255,.35); }
+  .arrows svg { width: 18px; height: 18px; stroke: currentColor; fill: none; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+  .rel small { font-family: ui-monospace, Menlo, Consolas, monospace; color: var(--muted); font-size: 12px; }
+  .rel h2 { margin: 6px 0 4px; font-size: clamp(1.4rem, 2.6vw, 2rem); letter-spacing: -0.03em; line-height: 1.05; }
+  .rel p { margin: 0; color: var(--muted); }
+  .tracks { margin: 0; padding: 0; list-style: none; columns: 2; column-gap: 28px; font-size: 14px; color: #c9c9c4; counter-reset: t; }
+  .tracks li { break-inside: avoid; padding: 4px 0; counter-increment: t; display: flex; gap: 10px; }
+  .tracks li::before { content: counter(t, decimal-leading-zero); font-family: ui-monospace, Menlo, Consolas, monospace; color: var(--muted); font-size: 12px; padding-top: 2px; }
+  .buy { display: flex; flex-direction: column; gap: 8px; min-width: 170px; }
+  .buy a { display: flex; justify-content: space-between; gap: 16px; padding: 11px 14px; border-radius: 10px; border: 1px solid var(--line); font-size: 14px; font-weight: 600; }
+  .buy a:first-child { background: var(--ink); color: var(--bg); border-color: var(--ink); }
+  .buy a span { font-family: ui-monospace, Menlo, Consolas, monospace; font-weight: 500; }
+  a:focus-visible, button:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+
+  @media (max-width: 980px) { .panel { grid-template-columns: auto 1fr; } .tracks { grid-column: 1 / -1; } .buy { grid-column: 1 / -1; flex-direction: row; flex-wrap: wrap; } .buy a { flex: 1 1 160px; } }
+  @media (max-width: 640px) { .links { display: none; } .stage { height: 330px; } .panel { grid-template-columns: 1fr; } .arrows { order: 2; } .tracks { columns: 1; } }
+</style>
+</head>
+<body>
+<nav class="nav" aria-label="Main">
+  <a class="logo" href="#"><i></i>Lowtide Records</a>
+  <div class="links"><a href="#" aria-current="page">Releases</a><a href="#">Artists</a><a href="#">Radio</a><a href="#">Events</a></div>
+  <a class="shop" href="#">Shop vinyl</a>
+</nav>
+
+<section class="releases" aria-labelledby="rel-title">
+  <div class="head">
+    <div>
+      <p class="eyebrow">// new &amp; upcoming · autumn 2026</p>
+      <h1 id="rel-title">Fresh off the press.</h1>
+    </div>
+    <p>Twelve records from the Lowtide roster this season, pressed on recycled vinyl in runs of 500. Drag through the crate.</p>
+  </div>
+
+  <div class="stage" data-fx tabindex="0" role="group" aria-roledescription="carousel" aria-label="Album covers. Use left and right arrow keys to browse."></div>
+
+  <div class="panel">
+    <div class="arrows">
+      <button type="button" id="prev" aria-label="Previous record"><svg viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7"/></svg></button>
+      <button type="button" id="next" aria-label="Next record"><svg viewBox="0 0 24 24"><path d="M9 5l7 7-7 7"/></svg></button>
+    </div>
+    <div class="rel" aria-live="polite">
+      <small id="cat">LT-061 · LP · Out 14 Nov</small>
+      <h2 id="title">Glass Orchard</h2>
+      <p id="artist">Moth Parade</p>
+    </div>
+    <ol class="tracks" id="tracks" aria-label="Tracklist"></ol>
+    <div class="buy">
+      <a href="#" id="buy-lp">Vinyl LP <span id="price">€ 27</span></a>
+      <a href="#">Digital album <span>€ 9</span></a>
+    </div>
+  </div>
+</section>
+
+<script type="importmap">
+{
+  "imports": {
+    "three": "https://cdn.jsdelivr.net/npm/three@0.186.1/build/three.module.js",
+    "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.186.1/examples/jsm/"
+  }
+}
+</script>
+
+<script type="module">
+import * as THREE from 'three';
+
+/* ---------- Releases (invented) and the cover-art generator (stand-ins for real artwork) ---------- */
+const RELEASES = [
+  { artist: 'Moth Parade', title: 'Glass Orchard', fmt: 'LP', date: 'Out 14 Nov', price: '€ 27', style: 'swiss', tracks: ['Orchard Light', 'Pale Engine', 'Two Rooms', 'Saltwater', 'Glass Orchard', 'Afterhours'] },
+  { artist: 'Ines Varo', title: 'Soft Machinery', fmt: 'LP', date: 'Out now', price: '€ 25', style: 'riso', tracks: ['Intro (Hum)', 'Soft Machinery', 'Lilac', 'Low Sun', 'Weather Report', 'Coda'] },
+  { artist: 'The Night Ferry', title: 'Westbound', fmt: '2×LP', date: 'Out now', price: '€ 34', style: 'sunset', tracks: ['Harbour Lights', 'Westbound', 'Fog Signal', 'Sleeper Car', 'Long Way Home', 'Lanterns'] },
+  { artist: 'KOTO/9', title: 'Interference', fmt: '12″ EP', date: 'Out 28 Nov', price: '€ 15', style: 'opart', tracks: ['Interference', 'Phase Lock', 'Carrier', 'Interference (Dub)'] },
+  { artist: 'Juniper Hale', title: 'Kitchen Tapes', fmt: 'LP', date: 'Out now', price: '€ 24', style: 'collage', tracks: ['Morning Kettle', 'Ghost Notes', 'Fig Tree', 'Open Window', 'Rain Song', 'Goodnight'] },
+  { artist: 'BRUTE FORCE CHOIR', title: 'Concrete Hymns', fmt: 'LP', date: 'Out 5 Dec', price: '€ 26', style: 'brutal', tracks: ['Hymn I', 'Pylon', 'Hymn II', 'Overpass', 'Hymn III', 'Ring Road'] },
+  { artist: 'Sabine Achterberg', title: 'Tidal Studies', fmt: 'LP', date: 'Out now', price: '€ 25', style: 'waves', tracks: ['Study No. 1', 'Study No. 2', 'Neap', 'Spring Tide', 'Study No. 5', 'Ebb'] },
+  { artist: 'Velvet Static', title: 'Dial Tone Love', fmt: '7″', date: 'Out now', price: '€ 9', style: 'pop', tracks: ['Dial Tone Love', 'Busy Signal'] },
+  { artist: 'Okun & The Lanterns', title: 'Far Field', fmt: 'LP', date: 'Out 12 Dec', price: '€ 27', style: 'field', tracks: ['Far Field', 'Barley', 'Seed Song', 'Harvest Moon', 'Cold Frame', 'Hedgerow'] },
+  { artist: 'Pilot Season', title: 'Altitude', fmt: 'LP', date: 'Out now', price: '€ 25', style: 'grid', tracks: ['Takeoff', 'Altitude', 'Cabin Pressure', 'Jet Stream', 'Holding Pattern', 'Descent'] },
+  { artist: 'Noor Al-Rami', title: 'Lantern Garden', fmt: 'LP', date: 'Out now', price: '€ 26', style: 'arabesque', tracks: ['Courtyard', 'Lantern Garden', 'Jasmine Hour', 'Fountain', 'Night Market', 'Return'] },
+  { artist: 'Dead Air Society', title: 'Signal / Noise', fmt: 'Cassette', date: 'Out 19 Dec', price: '€ 10', style: 'noise', tracks: ['Signal', 'Noise', 'Signal (Reprise)', 'White Room'] }
+];
+function rng(seed) { let a = seed >>> 0; return () => { a = (a + 0x6D2B79F5) | 0; let t = Math.imul(a ^ (a >>> 15), 1 | a); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; }; }
+const SANS = 'system-ui, -apple-system, "Segoe UI", Roboto, sans-serif', SERIF = 'ui-serif, Georgia, serif', MONO = 'ui-monospace, Menlo, Consolas, monospace';
+
+function paintCover(i, S = 512) {
+  const R = RELEASES[i], r = rng(51 + i * 89);
+  const c = document.createElement('canvas'); c.width = c.height = S;
+  const g = c.getContext('2d');
+  const txt = (t, x, y, font, col, align = 'left') => { g.font = font; g.fillStyle = col; g.textAlign = align; g.fillText(t, x, y); g.textAlign = 'left'; };
+  switch (R.style) {
+    case 'swiss':
+      g.fillStyle = '#ece8df'; g.fillRect(0, 0, S, S);
+      g.fillStyle = '#e63b2e'; g.beginPath(); g.arc(S * .62, S * .42, S * .26, 0, 7); g.fill();
+      g.fillStyle = '#1b1b1b'; g.fillRect(S * .08, S * .1, S * .06, S * .62); g.fillRect(S * .08, S * .66, S * .5, S * .06);
+      g.fillStyle = '#2b59c3'; g.fillRect(S * .7, S * .62, S * .2, S * .2);
+      txt(R.artist.toLowerCase(), S * .08, S * .84, `700 ${S * .06}px ${SANS}`, '#1b1b1b');
+      txt(R.title.toLowerCase(), S * .08, S * .91, `400 ${S * .05}px ${SANS}`, '#1b1b1b'); break;
+    case 'riso': {
+      g.fillStyle = '#f4ead8'; g.fillRect(0, 0, S, S);
+      g.globalCompositeOperation = 'multiply';
+      for (let y = 0; y < S; y += 9) for (let x = 0; x < S; x += 9) { const d = Math.hypot(x - S * .4, y - S * .45) / S; const rad = Math.max(0, 4.4 - d * 9); g.fillStyle = '#ff5ea8'; g.beginPath(); g.arc(x, y, rad, 0, 7); g.fill(); }
+      for (let y = 4; y < S; y += 9) for (let x = 4; x < S; x += 9) { const d = Math.hypot(x - S * .62, y - S * .58) / S; const rad = Math.max(0, 4.2 - d * 8); g.fillStyle = '#2bb3b1'; g.beginPath(); g.arc(x, y, rad, 0, 7); g.fill(); }
+      g.globalCompositeOperation = 'source-over';
+      txt(R.title.toUpperCase(), S * .06, S * .12, `900 ${S * .085}px ${SANS}`, '#3a2d6a');
+      txt(R.artist, S * .06, S * .93, `500 ${S * .045}px ${MONO}`, '#3a2d6a'); break; }
+    case 'sunset': {
+      const lg = g.createLinearGradient(0, 0, 0, S); lg.addColorStop(0, '#1b1446'); lg.addColorStop(.45, '#c0397a'); lg.addColorStop(.7, '#ff9e57'); lg.addColorStop(1, '#ffd88a'); g.fillStyle = lg; g.fillRect(0, 0, S, S);
+      g.fillStyle = '#ffe9b3'; g.beginPath(); g.arc(S * .5, S * .62, S * .2, Math.PI, 0); g.fill();
+      g.fillStyle = '#1b1446'; for (let k = 0; k < 6; k++) g.fillRect(0, S * (.64 + k * .06), S, S * (.012 + k * .006));
+      g.fillStyle = 'rgba(27,20,70,.92)'; g.fillRect(0, S * .82, S, S * .18);
+      txt(R.title.toUpperCase(), S * .5, S * .92, `300 ${S * .07}px ${SANS}`, '#ffe9b3', 'center');
+      txt(R.artist.toUpperCase(), S * .5, S * .2, `600 ${S * .035}px ${MONO}`, 'rgba(255,233,179,.8)', 'center'); break; }
+    case 'opart':
+      g.fillStyle = '#0d0d0d'; g.fillRect(0, 0, S, S);
+      for (let k = 30; k > 0; k--) { g.fillStyle = k % 2 ? '#f2f2f2' : '#0d0d0d'; g.beginPath(); g.ellipse(S * .5 + Math.sin(k * .3) * S * .05, S * .5, k * S * .018, k * S * .018, 0, 0, 7); g.fill(); }
+      g.globalCompositeOperation = 'difference'; g.fillStyle = '#ffd400'; g.fillRect(0, S * .44, S, S * .12); g.globalCompositeOperation = 'source-over';
+      txt('KOTO/9', S * .06, S * .1, `800 ${S * .055}px ${MONO}`, '#ffd400');
+      txt('INTERFERENCE', S * .94, S * .95, `800 ${S * .045}px ${MONO}`, '#ffd400', 'right'); break;
+    case 'collage':
+      g.fillStyle = '#e7dccb'; g.fillRect(0, 0, S, S);
+      [['#6a8f6b', .1, .12, .5, .4, -.08], ['#d9734e', .42, .34, .46, .36, .1], ['#2f3b58', .16, .5, .36, .3, .05], ['#f0c869', .55, .08, .3, .22, -.15]].forEach(([col, x, y, w, h, rot]) => { g.save(); g.translate(S * (x + w / 2), S * (y + h / 2)); g.rotate(rot); g.fillStyle = 'rgba(0,0,0,.18)'; g.fillRect(-S * w / 2 + 6, -S * h / 2 + 8, S * w, S * h); g.fillStyle = col; g.fillRect(-S * w / 2, -S * h / 2, S * w, S * h); g.restore(); });
+      g.fillStyle = '#f7f2e8'; g.beginPath(); g.arc(S * .64, S * .5, S * .1, 0, 7); g.fill();
+      g.save(); g.translate(S * .1, S * .88); g.rotate(-.04); g.fillStyle = '#f7f2e8'; g.fillRect(-8, -S * .07, S * .62, S * .1); txt(R.title, 4, 0, `italic 600 ${S * .06}px ${SERIF}`, '#2f3b58'); g.restore(); break;
+    case 'brutal':
+      g.fillStyle = '#bdbab3'; g.fillRect(0, 0, S, S);
+      g.fillStyle = '#121212'; ['BRUTE', 'FORCE', 'CHOIR'].forEach((w, k) => { g.font = `900 ${S * .2}px ${SANS}`; g.fillText(w, S * .03, S * (.22 + k * .2)); });
+      g.fillStyle = '#ff3b1f'; g.fillRect(S * .03, S * .7, S * .94, S * .05);
+      txt('CONCRETE HYMNS — LT-066', S * .03, S * .9, `600 ${S * .04}px ${MONO}`, '#121212'); break;
+    case 'waves':
+      g.fillStyle = '#e9eef0'; g.fillRect(0, 0, S, S);
+      for (let k = 0; k < 22; k++) { g.strokeStyle = k % 4 === 0 ? '#1f5f8b' : '#7fa7c0'; g.lineWidth = k % 4 === 0 ? 3 : 1.5; g.beginPath(); for (let x = 0; x <= S; x += 4) g.lineTo(x, S * (.18 + k * .03) + Math.sin(x / S * Math.PI * 2 * (1 + k * .08) + k * .4) * S * .03 * (1 + k * .05)); g.stroke(); }
+      txt('Sabine Achterberg', S * .07, S * .1, `400 ${S * .045}px ${SERIF}`, '#1f3a4d');
+      txt('Tidal Studies', S * .07, S * .93, `italic 400 ${S * .075}px ${SERIF}`, '#1f3a4d'); break;
+    case 'pop':
+      g.fillStyle = '#ff4f7b'; g.fillRect(0, 0, S, S);
+      g.fillStyle = '#ffe14d'; for (let y = 0; y < S; y += 22) for (let x = (y / 22 % 2) * 11; x < S; x += 22) { g.beginPath(); g.arc(x, y, 5, 0, 7); g.fill(); }
+      g.fillStyle = '#1d1d1d'; g.beginPath(); g.roundRect(S * .26, S * .24, S * .48, S * .52, S * .08); g.fill();
+      g.fillStyle = '#ffffff'; g.beginPath(); g.roundRect(S * .32, S * .3, S * .36, S * .16, S * .03); g.fill();
+      for (let k = 0; k < 9; k++) { g.fillStyle = '#ffe14d'; g.beginPath(); g.arc(S * (.38 + (k % 3) * .12), S * (.54 + Math.floor(k / 3) * .065), S * .022, 0, 7); g.fill(); }
+      txt('VELVET STATIC', S * .5, S * .14, `900 ${S * .07}px ${SANS}`, '#1d1d1d', 'center');
+      txt('dial tone love', S * .5, S * .9, `italic 700 ${S * .06}px ${SERIF}`, '#1d1d1d', 'center'); break;
+    case 'field': {
+      const lg = g.createLinearGradient(0, 0, 0, S); lg.addColorStop(0, '#f3e1b6'); lg.addColorStop(1, '#e7c37c'); g.fillStyle = lg; g.fillRect(0, 0, S, S);
+      g.fillStyle = '#f9f1dc'; g.beginPath(); g.arc(S * .7, S * .28, S * .1, 0, 7); g.fill();
+      for (let k = 0; k < 7; k++) { g.fillStyle = ['#c79a3e', '#b48632', '#9c7328', '#7d5c20', '#5e461a', '#463415', '#2f2410'][k]; g.beginPath(); g.moveTo(0, S); for (let x = 0; x <= S; x += 8) g.lineTo(x, S * (.45 + k * .08) + Math.sin(x / S * 4 + k) * S * .02); g.lineTo(S, S); g.fill(); }
+      txt('Okun & The Lanterns', S * .07, S * .12, `600 ${S * .045}px ${SANS}`, '#463415');
+      txt('FAR FIELD', S * .07, S * .2, `900 ${S * .085}px ${SANS}`, '#463415'); break; }
+    case 'grid':
+      g.fillStyle = '#0f2a3d'; g.fillRect(0, 0, S, S);
+      g.strokeStyle = 'rgba(160,210,255,.25)'; g.lineWidth = 1; for (let k = 0; k <= 16; k++) { g.beginPath(); g.moveTo(k * S / 16, 0); g.lineTo(k * S / 16, S); g.stroke(); g.beginPath(); g.moveTo(0, k * S / 16); g.lineTo(S, k * S / 16); g.stroke(); }
+      g.strokeStyle = '#ff8a3d'; g.lineWidth = 6; g.beginPath(); g.moveTo(S * .1, S * .8); g.bezierCurveTo(S * .4, S * .78, S * .5, S * .3, S * .9, S * .22); g.stroke();
+      g.fillStyle = '#ffffff'; g.save(); g.translate(S * .9, S * .22); g.rotate(-.35); g.beginPath(); g.moveTo(14, 0); g.lineTo(-12, -9); g.lineTo(-12, 9); g.fill(); g.restore();
+      txt('PILOT SEASON', S * .07, S * .1, `700 ${S * .045}px ${MONO}`, '#a0d2ff');
+      txt('ALTITUDE', S * .07, S * .94, `800 ${S * .1}px ${SANS}`, '#ffffff'); break;
+    case 'arabesque':
+      g.fillStyle = '#0f3b3a'; g.fillRect(0, 0, S, S);
+      g.strokeStyle = '#d8b46a'; g.lineWidth = 2.5;
+      for (let y = -1; y < 5; y++) for (let x = -1; x < 5; x++) { const cx = x * S / 4 + (y % 2 ? S / 8 : 0), cy = y * S / 4; g.beginPath(); for (let k = 0; k < 8; k++) { const a = k / 8 * Math.PI * 2; const rr = k % 2 ? S * .05 : S * .1; g.lineTo(cx + Math.cos(a) * rr, cy + Math.sin(a) * rr); } g.closePath(); g.stroke(); }
+      g.fillStyle = 'rgba(15,59,58,.9)'; g.fillRect(S * .1, S * .36, S * .8, S * .28);
+      txt('Lantern Garden', S * .5, S * .5, `italic 500 ${S * .075}px ${SERIF}`, '#f2d796', 'center');
+      txt('NOOR AL-RAMI', S * .5, S * .58, `600 ${S * .035}px ${SANS}`, '#d8b46a', 'center'); break;
+    case 'noise':
+      g.fillStyle = '#111'; g.fillRect(0, 0, S, S);
+      for (let k = 0; k < 120; k++) { g.fillStyle = `rgba(255,255,255,${r() * .5})`; g.fillRect(0, r() * S, S, 1 + r() * 4); }
+      g.fillStyle = '#39ff88'; g.fillRect(S * .08, S * .44, S * .84, S * .02);
+      for (let x = 0; x < S * .84; x += 6) { const h = Math.abs(Math.sin(x * .05) * Math.cos(x * .013)) * S * .2 + r() * 10; g.fillRect(S * .08 + x, S * .45 - h / 2, 3, h); }
+      txt('SIGNAL / NOISE', S * .08, S * .14, `800 ${S * .07}px ${MONO}`, '#f2f2f2');
+      txt('dead air society', S * .08, S * .9, `500 ${S * .045}px ${MONO}`, '#39ff88'); break;
+  }
+  // print texture + sleeve wear
+  const img = g.getImageData(0, 0, S, S), d = img.data;
+  for (let p = 0; p < d.length; p += 4) { const n = (r() - .5) * 12; d[p] += n; d[p + 1] += n; d[p + 2] += n; }
+  g.putImageData(img, 0, 0);
+  g.strokeStyle = 'rgba(255,255,255,.18)'; g.lineWidth = 2; g.strokeRect(1, 1, S - 2, S - 2);
+  return c;
+}
+
+/**
+ * Cover flow.
+ * Usage: const cf = mount(el, { size, angle, onChange(i) }); cf.go(+1); cf.goTo(4); later cf.destroy();
+ */
+function mount(container, { size = 1.6, angle = 1.0, spacing = 0.3, start = 0, onChange = () => {} } = {}) {
+  const reduceMotion = matchMedia('(prefers-reduced-motion: reduce)').matches;
+  const N = RELEASES.length, floorY = -size / 2;
+
+  const renderer = new THREE.WebGLRenderer({ antialias: true });
+  renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+  renderer.setClearColor('#0a0a0b', 1);
+  container.appendChild(renderer.domElement);
+  const scene = new THREE.Scene();
+  const camera = new THREE.PerspectiveCamera(30, 1, 0.1, 50);
+
+  const geometry = new THREE.PlaneGeometry(size, size);
+  const reflGeo = new THREE.PlaneGeometry(size, size);
+  reflGeo.scale(1, -1, 1); reflGeo.translate(0, -size, 0);                 // mirrored below the cover's bottom edge
+  { const idx = reflGeo.index.array; for (let k = 0; k < idx.length; k += 3) { const t = idx[k + 1]; idx[k + 1] = idx[k + 2]; idx[k + 2] = t; } }
+
+  const coverFS = /* glsl */`
+    uniform sampler2D uTex; uniform float uShade, uRefl; uniform vec3 uBg;
+    varying vec2 vUv;
+    void main() {
+      vec3 col = texture2D(uTex, vUv).rgb * uShade;
+      float a = 1.0;
+      if (uRefl > 0.5) { float f = 1.0 - smoothstep(0.0, 0.42, vUv.y); col = mix(uBg, col, f * 0.34); }
+      gl_FragColor = vec4(col, a);
+      #include <colorspace_fragment>
+    }`;
+  const coverVS = `varying vec2 vUv; void main(){ vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }`;
+  const bg = new THREE.Color('#0a0a0b');
+  const items = RELEASES.map((_, i) => {
+    const tex = new THREE.CanvasTexture(paintCover(i)); tex.colorSpace = THREE.SRGBColorSpace; tex.anisotropy = 8;
+    const mk = refl => new THREE.ShaderMaterial({ uniforms: { uTex: { value: tex }, uShade: { value: 1 }, uRefl: { value: refl }, uBg: { value: bg } }, vertexShader: coverVS, fragmentShader: coverFS, side: THREE.DoubleSide, depthTest: false, depthWrite: false });   // painter's order: covers nearer the centre draw on top
+    const holder = new THREE.Group();
+    const mesh = new THREE.Mesh(geometry, mk(0)); mesh.userData.index = i;
+    const refl = new THREE.Mesh(reflGeo, mk(1));
+    holder.add(mesh, refl);
+    scene.add(holder);
+    return { holder, mesh, refl, tex };
+  });
+
+  // glossy floor: a gradient strip so reflections sit on something
+  const floorTex = (() => { const c = document.createElement('canvas'); c.width = 16; c.height = 256; const g = c.getContext('2d'); const lg = g.createLinearGradient(0, 0, 0, 256); lg.addColorStop(0, 'rgba(255,255,255,0)'); lg.addColorStop(.55, 'rgba(255,255,255,.055)'); lg.addColorStop(.75, 'rgba(255,255,255,.02)'); lg.addColorStop(1, 'rgba(255,255,255,0)'); g.fillStyle = lg; g.fillRect(0, 0, 16, 256); return new THREE.CanvasTexture(c); })();
+  const floorGeo = new THREE.PlaneGeometry(40, 8);
+  const floorMat = new THREE.MeshBasicMaterial({ map: floorTex, transparent: true, depthWrite: false });
+  const floor = new THREE.Mesh(floorGeo, floorMat);
+  floor.rotation.x = -Math.PI / 2; floor.position.set(0, floorY - 0.002, 0); floor.renderOrder = -10000;
+  scene.add(floor);
+
+  // ----- layout as a function of offset -----
+  let pos = start, target = start, vel = 0, dragging = false, current = -1;
+  const render = () => {
+    for (let i = 0; i < N; i++) {
+      const it = items[i], o = i - pos, ao = Math.abs(o), s = Math.sign(o);
+      const k = Math.min(1, ao);                                   // 0 at centre -> 1 one step out
+      const x = s * (k * size * 0.78 + Math.max(0, ao - 1) * size * spacing);
+      const z = -k * size * 0.55 - Math.max(0, ao - 1) * 0.02;
+      it.holder.position.set(x, 0, z);
+      it.holder.rotation.y = s * k * angle;
+      it.holder.visible = ao < 8.5;
+      const shade = 1 - Math.min(0.55, k * 0.35 + Math.max(0, ao - 1) * 0.06);
+      it.mesh.material.uniforms.uShade.value = shade; it.refl.material.uniforms.uShade.value = shade;
+      it.holder.renderOrder = -Math.round(ao * 100);
+    }
+    const ci = Math.round(THREE.MathUtils.clamp(pos, 0, N - 1));
+    if (ci !== current) { current = ci; onChange(ci); }
+    renderer.render(scene, camera);
+  };
+  let pending = 0;
+  const kick = () => { if (!running && !pending) pending = requestAnimationFrame(() => { pending = 0; if (reduceMotion && !dragging) pos = target; render(); }); };
+  const clampI = v => THREE.MathUtils.clamp(v, 0, N - 1);
+  const goTo = i => { target = clampI(Math.round(i)); vel = 0; kick(); };
+  const go = d => goTo(Math.round(target) + d);
+
+  // ----- layout -----
+  const resize = () => {
+    const w = Math.max(1, container.clientWidth), h = Math.max(1, container.clientHeight);
+    renderer.setSize(w, h, false);
+    camera.aspect = w / h;
+    const tanV = Math.tan(THREE.MathUtils.degToRad(camera.fov / 2));
+    const dH = size * 1.62 / (2 * tanV), dW = size * 2.0 / (2 * tanV * camera.aspect);
+    const d = Math.max(dH, dW);
+    camera.position.set(0, size * 0.1, d);
+    camera.lookAt(0, -size * 0.12, 0);
+    camera.updateProjectionMatrix();
+    render();
+  };
+  const ro = new ResizeObserver(resize);
+  ro.observe(container);
+
+  // ----- input -----
+  const raycaster = new THREE.Raycaster(), ndc = new THREE.Vector2();
+  let pid = null, lx = 0, lt = 0, moved = 0;
+  const step = () => Math.max(60, container.clientWidth * 0.11);
+  const down = e => { if (e.button !== undefined && e.button !== 0) return; dragging = true; pid = e.pointerId; lx = e.clientX; lt = performance.now(); moved = 0; vel = 0; container.setPointerCapture(pid); };
+  const move = e => {
+    if (!dragging || e.pointerId !== pid) return;
+    const dx = e.clientX - lx, now = performance.now();
+    const dp = -dx / step();
+    let np = pos + dp; if (np < 0 || np > N - 1) np = pos + dp * 0.3;
+    pos = target = THREE.MathUtils.clamp(np, -0.6, N - 0.4);
+    vel = dp / Math.max(0.008, (now - lt) / 1000);
+    lx = e.clientX; lt = now; moved += Math.abs(dx);
+    kick();
+  };
+  const up = e => {
+    if (!dragging || e.pointerId !== pid) return;
+    dragging = false; try { container.releasePointerCapture(pid); } catch (_) {}
+    if (moved < 6) {
+      const r = container.getBoundingClientRect();
+      ndc.set(((e.clientX - r.left) / r.width) * 2 - 1, -((e.clientY - r.top) / r.height) * 2 + 1);
+      raycaster.setFromCamera(ndc, camera);
+      // the visually top cover is the hit closest to the current centre (painter's order), not the nearest in depth
+      const hits = raycaster.intersectObjects(items.map(it => it.mesh));
+      let best = -1; for (const h of hits) { const i = h.object.userData.index; if (best < 0 || Math.abs(i - pos) < Math.abs(best - pos)) best = i; }
+      if (best >= 0) goTo(best); else goTo(pos);
+      return;
+    }
+    if (performance.now() - lt > 90) vel = 0;
+    target = clampI(Math.round(pos + THREE.MathUtils.clamp(vel * 0.25, -4, 4)));
+    kick();
+  };
+  let wheelT = 0;
+  const wheel = e => {
+    if (Math.abs(e.deltaX) <= Math.abs(e.deltaY)) return;
+    e.preventDefault();
+    pos = target = clampI(pos + e.deltaX / 120);
+    clearTimeout(wheelT); wheelT = setTimeout(() => { target = clampI(Math.round(pos)); kick(); }, 140);
+    kick();
+  };
+  const key = e => { if (e.key === 'ArrowRight') { e.preventDefault(); go(1); } else if (e.key === 'ArrowLeft') { e.preventDefault(); go(-1); } };
+  container.addEventListener('pointerdown', down);
+  container.addEventListener('pointermove', move);
+  container.addEventListener('pointerup', up);
+  container.addEventListener('pointercancel', up);
+  container.addEventListener('wheel', wheel, { passive: false });
+  container.addEventListener('keydown', key);
+
+  // ----- loop -----
+  let last = performance.now(), visible = true, running = false;
+  const frame = now => {
+    const dt = Math.min((now - last) / 1000, 0.1); last = now;
+    if (!dragging) pos += (target - pos) * Math.min(1, dt * 7);
+    render();
+  };
+  const updateLoop = () => {
+    const run = visible && !document.hidden && !reduceMotion;
+    if (run && !running) last = performance.now();
+    running = run;
+    renderer.setAnimationLoop(run ? frame : null);
+  };
+  const io = new IntersectionObserver(([entry]) => { visible = entry.isIntersecting; updateLoop(); });
+  io.observe(container);
+  document.addEventListener('visibilitychange', updateLoop);
+
+  resize();
+  updateLoop();
+
+  return {
+    go, goTo, get index() { return Math.round(target); },
+    destroy() {
+      renderer.setAnimationLoop(null);
+      cancelAnimationFrame(pending); clearTimeout(wheelT);
+      io.disconnect(); ro.disconnect();
+      document.removeEventListener('visibilitychange', updateLoop);
+      container.removeEventListener('pointerdown', down);
+      container.removeEventListener('pointermove', move);
+      container.removeEventListener('pointerup', up);
+      container.removeEventListener('pointercancel', up);
+      container.removeEventListener('wheel', wheel);
+      container.removeEventListener('keydown', key);
+      items.forEach(it => { it.tex.dispose(); it.mesh.material.dispose(); it.refl.material.dispose(); });
+      geometry.dispose(); reflGeo.dispose(); floorGeo.dispose(); floorMat.dispose(); floorTex.dispose();
+      renderer.dispose();
+      renderer.domElement.remove();
+    }
+  };
+}
+
+// ----- page wiring -----
+const $ = id => document.getElementById(id);
+const flow = mount(document.querySelector('[data-fx]'), {
+  start: 3,
+  onChange(i) {
+    const R = RELEASES[i];
+    $('cat').textContent = `LT-${String(61 + i).padStart(3, '0')} · ${R.fmt} · ${R.date}`;
+    $('title').textContent = R.title;
+    $('artist').textContent = R.artist;
+    $('price').textContent = R.price;
+    $('buy-lp').firstChild.textContent = `${R.fmt === 'Cassette' ? 'Cassette' : 'Vinyl ' + R.fmt} `;
+    const ol = $('tracks'); ol.innerHTML = '';
+    R.tracks.forEach(t => { const li = document.createElement('li'); li.textContent = t; ol.appendChild(li); });
+  }
+});
+$('prev').addEventListener('click', () => flow.go(-1));
+$('next').addEventListener('click', () => flow.go(1));
+</script>
+</body>
+</html>

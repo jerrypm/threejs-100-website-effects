@@ -1,0 +1,344 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>002 · Particle Constellation</title>
+<!--
+@title Particle Constellation
+@category Hero Backgrounds
+@use Developer-tools landing page hero, behind a centered headline, install command and buttons
+@prompt Build a particle constellation background for the hero of a developer-tools landing page in Three.js. Use an OrthographicCamera in CSS pixels; about one point per 6,500 px² (max 240) drifts slowly and wraps at the edges, drawn as soft twinkling THREE.Points with a ShaderMaterial. Each frame, join points closer than ~150 px with a preallocated LineSegments buffer whose alpha fades with distance. Points within 200 px of the pointer (mouse or touch) gather into a loose halo around it and link to the cursor. A CSS radial gradient keeps the centered HTML headline, install command and buttons readable. Make it website-ready: mount it into a container element with a ResizeObserver, cap the pixel ratio, pause rendering when it is off-screen or the tab is hidden, show a still frame for prefers-reduced-motion, and return a destroy() function that cleans everything up. One HTML file, Three.js from a CDN import map, no external assets.
+@tech OrthographicCamera in pixel units, Points ShaderMaterial, dynamic LineSegments buffer, pointer attraction
+@stat Up to 240 points and 3,000 link segments, 2 draw calls
+@controls Move the cursor or drag a finger to gather nearby points · Drifts on its own when idle
+-->
+<style>
+  :root { --bg: #0a0f1d; --ink: #e9eefb; --muted: #97a3c2; --accent: #5eead4; --accent2: #a5b4fc; --line: rgba(255,255,255,.12); }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; background: var(--bg); color: var(--ink); font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+  a { color: inherit; text-decoration: none; }
+
+  .hero { position: relative; min-height: 100vh; min-height: 100svh; display: grid; grid-template-rows: auto 1fr; overflow: hidden; isolation: isolate; }
+  .fx { position: absolute; inset: 0; z-index: -1; }
+  .fx canvas { display: block; width: 100%; height: 100%; }
+  .fx::after { content: ""; position: absolute; inset: 0; pointer-events: none;
+    background: radial-gradient(ellipse 46% 42% at 50% 54%, rgba(10,15,29,.88), rgba(10,15,29,.55) 55%, rgba(10,15,29,0) 100%),
+                linear-gradient(to bottom, rgba(10,15,29,.6), rgba(10,15,29,0) 18%); }
+
+  .nav { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 20px clamp(16px, 5vw, 64px); }
+  .logo { font-weight: 750; letter-spacing: -0.02em; font-size: 18px; display: flex; align-items: center; gap: 10px; }
+  .logo svg { display: block; }
+  .links { display: flex; gap: 28px; font-size: 14px; color: var(--muted); }
+  .links a:hover { color: var(--ink); }
+  .nav-right { display: flex; gap: 10px; align-items: center; }
+  .nav-right .signin { font-size: 14px; color: var(--muted); padding: 8px 6px; }
+
+  .content { align-self: center; justify-self: center; text-align: center; padding: 16px clamp(16px, 5vw, 64px) 80px; max-width: 920px; }
+  .eyebrow { display: inline-flex; gap: 10px; align-items: center; font-size: 13px; color: var(--ink); border: 1px solid var(--line); background: rgba(14,22,40,.7); padding: 6px 14px 6px 6px; border-radius: 999px; margin: 0 0 26px; }
+  .eyebrow b { font-weight: 650; color: #06231d; background: var(--accent); border-radius: 999px; padding: 2px 9px; font-size: 12px; }
+  h1 { font-size: clamp(2.4rem, 6.2vw, 4.6rem); line-height: 1.03; letter-spacing: -0.04em; margin: 0 0 22px; font-weight: 760; text-wrap: balance; }
+  h1 span { background: linear-gradient(90deg, var(--accent), var(--accent2)); -webkit-background-clip: text; background-clip: text; color: transparent; }
+  .sub { font-size: clamp(1rem, 1.6vw, 1.18rem); line-height: 1.6; color: var(--muted); max-width: 60ch; margin: 0 auto 34px; }
+  .cta { display: flex; flex-wrap: wrap; gap: 12px; justify-content: center; align-items: stretch; }
+  .btn { display: inline-flex; align-items: center; justify-content: center; padding: 13px 20px; border-radius: 10px; font-weight: 600; font-size: 15px; border: 0; cursor: pointer; font-family: inherit; }
+  .btn.primary { background: var(--accent); color: #04211b; }
+  .btn.ghost { border: 1px solid var(--line); background: rgba(255,255,255,.05); color: var(--ink); }
+  .btn:focus-visible, .cmd button:focus-visible { outline: 2px solid var(--accent2); outline-offset: 3px; }
+  .cmd { display: inline-flex; align-items: center; gap: 12px; padding: 6px 6px 6px 16px; border-radius: 10px; border: 1px solid var(--line); background: rgba(8,13,26,.85); font: 14px/1 ui-monospace, Menlo, Consolas, monospace; color: #cfe0ff; max-width: 100%; }
+  .cmd code { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .cmd code i { color: var(--accent); font-style: normal; }
+  .cmd button { flex: none; font: 600 12px system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; color: var(--ink); background: rgba(255,255,255,.08); border: 1px solid var(--line); border-radius: 7px; padding: 8px 10px; cursor: pointer; }
+  .meta { margin: 34px 0 0; display: flex; flex-wrap: wrap; justify-content: center; gap: 10px 26px; font-size: 13px; color: var(--muted); padding: 0; list-style: none; }
+  .meta li { display: inline-flex; align-items: center; gap: 8px; }
+  .meta li::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: var(--accent); box-shadow: 0 0 10px var(--accent); }
+
+  @media (max-width: 760px) { .links { display: none; } }
+  @media (max-width: 480px) {
+    .nav-right .signin { display: none; }
+    .cta { flex-direction: column; align-items: stretch; }
+    .cmd { justify-content: space-between; font-size: 12.5px; }
+    .content { padding-bottom: 56px; }
+  }
+</style>
+</head>
+<body>
+<section class="hero">
+  <div class="fx" data-fx aria-hidden="true"></div>
+
+  <nav class="nav" aria-label="Main">
+    <a class="logo" href="#">
+      <svg width="24" height="24" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M4 18 10 7l5 8 5-10" stroke="#5eead4" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/><circle cx="4" cy="18" r="2.2" fill="#a5b4fc"/><circle cx="10" cy="7" r="2.2" fill="#5eead4"/><circle cx="15" cy="15" r="2.2" fill="#a5b4fc"/><circle cx="20" cy="5" r="2.2" fill="#5eead4"/></svg>
+      Tracewell
+    </a>
+    <div class="links"><a href="#">Docs</a><a href="#">Integrations</a><a href="#">Pricing</a><a href="#">Changelog</a></div>
+    <div class="nav-right"><a class="signin" href="#">Sign in</a><a class="btn ghost" href="#">Get started</a></div>
+  </nav>
+
+  <div class="content">
+    <p class="eyebrow"><b>v4.2</b> eBPF auto-instrumentation is here</p>
+    <h1>Trace every request, <span>from edge to database.</span></h1>
+    <p class="sub">Tracewell stitches spans from every service, queue and query into one live map, so you find the slow hop in seconds instead of grepping logs for an hour.</p>
+    <div class="cta">
+      <div class="cmd"><code><i>$</i> curl -fsSL get.tracewell.dev | sh</code><button type="button" data-copy>Copy</button></div>
+      <a class="btn primary" href="#">Start free</a>
+    </div>
+    <ul class="meta">
+      <li>Free for 3 services</li>
+      <li>OpenTelemetry native</li>
+      <li>Self-host or cloud</li>
+    </ul>
+  </div>
+</section>
+
+<script type="importmap">
+{
+  "imports": {
+    "three": "https://cdn.jsdelivr.net/npm/three@0.186.1/build/three.module.js",
+    "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.186.1/examples/jsm/"
+  }
+}
+</script>
+
+<script type="module">
+import * as THREE from 'three';
+
+/**
+ * Particle constellation background.
+ * Usage: const fx = mount(element, { colors, density, speed }); later fx.destroy();
+ */
+function mount(container, { colors = ['#5eead4', '#a5b4fc'], density = 1, speed = 1 } = {}) {
+  const reduceMotion = matchMedia('(prefers-reduced-motion: reduce)').matches;
+  const dpr = Math.min(devicePixelRatio, 2);
+
+  const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
+  renderer.setPixelRatio(dpr);
+  renderer.setClearColor(0x000000, 0);
+  container.appendChild(renderer.domElement);
+
+  const scene = new THREE.Scene();
+  const camera = new THREE.OrthographicCamera(-1, 1, 1, -1, -1, 1);   // set in CSS pixels on resize
+
+  const MAX = 240, MAX_SEG = 3000, PULL_R = 200;
+  const u = new Float32Array(MAX), v = new Float32Array(MAX);          // normalized position
+  const vx = new Float32Array(MAX), vy = new Float32Array(MAX);        // velocity, px/s
+  const bx = new Float32Array(MAX), by = new Float32Array(MAX);        // resting drift velocity
+  const px = new Float32Array(MAX), py = new Float32Array(MAX);        // pixel position cache
+
+  const pPos = new Float32Array(MAX * 3), pSize = new Float32Array(MAX), pTone = new Float32Array(MAX), pPhase = new Float32Array(MAX);
+  for (let i = 0; i < MAX; i++) {
+    u[i] = Math.random(); v[i] = Math.random();
+    const a = Math.random() * Math.PI * 2, s = 5 + Math.random() * 13;
+    bx[i] = vx[i] = Math.cos(a) * s; by[i] = vy[i] = Math.sin(a) * s;
+    const big = Math.random();
+    pSize[i] = 2 + big * big * 4.5;
+    pTone[i] = Math.random();
+    pPhase[i] = Math.random() * Math.PI * 2;
+  }
+
+  const uniforms = {
+    uTime: { value: 0 },
+    uDpr: { value: dpr },
+    uA: { value: new THREE.Color(colors[0]) },
+    uB: { value: new THREE.Color(colors[1]) }
+  };
+
+  // Points
+  const pGeo = new THREE.BufferGeometry();
+  const pPosAttr = new THREE.BufferAttribute(pPos, 3).setUsage(THREE.DynamicDrawUsage);
+  pGeo.setAttribute('position', pPosAttr);
+  pGeo.setAttribute('aSize', new THREE.BufferAttribute(pSize, 1));
+  pGeo.setAttribute('aTone', new THREE.BufferAttribute(pTone, 1));
+  pGeo.setAttribute('aPhase', new THREE.BufferAttribute(pPhase, 1));
+  const pMat = new THREE.ShaderMaterial({
+    uniforms, transparent: true, depthTest: false, depthWrite: false, blending: THREE.AdditiveBlending,
+    vertexShader: /* glsl */`
+      attribute float aSize, aTone, aPhase;
+      uniform float uTime, uDpr;
+      varying float vTone, vAlpha;
+      void main() {
+        vTone = aTone;
+        vAlpha = 0.6 + 0.4 * sin(uTime * 1.4 + aPhase);
+        gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+        gl_PointSize = aSize * uDpr * (0.9 + 0.2 * vAlpha);
+      }`,
+    fragmentShader: /* glsl */`
+      uniform vec3 uA, uB;
+      varying float vTone, vAlpha;
+      void main() {
+        float d = length(gl_PointCoord - 0.5);
+        float a = smoothstep(0.5, 0.05, d);
+        gl_FragColor = vec4(mix(uA, uB, vTone) * (0.7 + 0.6 * smoothstep(0.25, 0.0, d)), a * vAlpha);
+        #include <colorspace_fragment>
+      }`
+  });
+  const points = new THREE.Points(pGeo, pMat);
+  points.frustumCulled = false;
+  points.renderOrder = 2;
+
+  // Link lines (preallocated, rewritten every frame)
+  const lPos = new Float32Array(MAX_SEG * 6), lAlpha = new Float32Array(MAX_SEG * 2);
+  const lGeo = new THREE.BufferGeometry();
+  const lPosAttr = new THREE.BufferAttribute(lPos, 3).setUsage(THREE.DynamicDrawUsage);
+  const lAlphaAttr = new THREE.BufferAttribute(lAlpha, 1).setUsage(THREE.DynamicDrawUsage);
+  lGeo.setAttribute('position', lPosAttr);
+  lGeo.setAttribute('aAlpha', lAlphaAttr);
+  const lMat = new THREE.ShaderMaterial({
+    uniforms, transparent: true, depthTest: false, depthWrite: false, blending: THREE.AdditiveBlending,
+    vertexShader: /* glsl */`
+      attribute float aAlpha;
+      varying float vAlpha;
+      void main() { vAlpha = aAlpha; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }`,
+    fragmentShader: /* glsl */`
+      uniform vec3 uA, uB;
+      varying float vAlpha;
+      void main() {
+        gl_FragColor = vec4(mix(uA, uB, 0.35), vAlpha);
+        #include <colorspace_fragment>
+      }`
+  });
+  const lines = new THREE.LineSegments(lGeo, lMat);
+  lines.frustumCulled = false;
+  lines.renderOrder = 1;
+  scene.add(lines, points);
+
+  // Pointer, in container pixels
+  const pointer = { x: 0, y: 0, active: false };
+  const onMove = e => {
+    const r = container.getBoundingClientRect();
+    pointer.x = e.clientX - r.left; pointer.y = e.clientY - r.top;
+    pointer.active = pointer.x >= 0 && pointer.y >= 0 && pointer.x <= r.width && pointer.y <= r.height;
+  };
+  const onUp = e => { if (e.pointerType !== 'mouse') pointer.active = false; };
+  const onLeave = () => { pointer.active = false; };
+  window.addEventListener('pointermove', onMove, { passive: true });
+  window.addEventListener('pointerdown', onMove, { passive: true });
+  window.addEventListener('pointerup', onUp, { passive: true });
+  window.addEventListener('pointercancel', onLeave, { passive: true });
+  document.documentElement.addEventListener('pointerleave', onLeave);
+
+  let W = 1, H = 1, active = 0, linkDist = 150;
+
+  const step = dt => {
+    const relax = 1 - Math.exp(-dt * 1.1);
+    const R2 = PULL_R * PULL_R;
+    for (let i = 0; i < active; i++) {
+      let x = u[i] * W, y = v[i] * H;
+      if (pointer.active) {
+        const dx = pointer.x - x, dy = pointer.y - y, d2 = dx * dx + dy * dy;
+        if (d2 < R2) {
+          const d = Math.sqrt(d2) + 0.001;
+          const f = (1 - d / PULL_R) * (d > 64 ? 320 : -260);   // pull in, but keep a halo around the cursor
+          vx[i] += dx / d * f * dt; vy[i] += dy / d * f * dt;
+        }
+      }
+      vx[i] += (bx[i] * speed - vx[i]) * relax;
+      vy[i] += (by[i] * speed - vy[i]) * relax;
+      x += vx[i] * dt; y += vy[i] * dt;
+      if (x < -30) x += W + 60; else if (x > W + 30) x -= W + 60;
+      if (y < -30) y += H + 60; else if (y > H + 30) y -= H + 60;
+      u[i] = x / W; v[i] = y / H; px[i] = x; py[i] = y;
+      pPos[i * 3] = x - W / 2; pPos[i * 3 + 1] = H / 2 - y;
+    }
+    pPosAttr.needsUpdate = true;
+
+    let s = 0;
+    const L2 = linkDist * linkDist;
+    for (let i = 0; i < active && s < MAX_SEG; i++) {
+      for (let j = i + 1; j < active; j++) {
+        const dx = px[i] - px[j], dy = py[i] - py[j], d2 = dx * dx + dy * dy;
+        if (d2 < L2) {
+          const a = 1 - Math.sqrt(d2) / linkDist;
+          const o = s * 6;
+          lPos[o] = pPos[i * 3]; lPos[o + 1] = pPos[i * 3 + 1]; lPos[o + 2] = 0;
+          lPos[o + 3] = pPos[j * 3]; lPos[o + 4] = pPos[j * 3 + 1]; lPos[o + 5] = 0;
+          lAlpha[s * 2] = lAlpha[s * 2 + 1] = a * a * 0.5;
+          if (++s >= MAX_SEG) break;
+        }
+      }
+    }
+    if (pointer.active) {
+      const cx = pointer.x - W / 2, cy = H / 2 - pointer.y, R = PULL_R * 0.9;
+      for (let i = 0; i < active && s < MAX_SEG; i++) {
+        const dx = px[i] - pointer.x, dy = py[i] - pointer.y, d = Math.sqrt(dx * dx + dy * dy);
+        if (d < R) {
+          const o = s * 6;
+          lPos[o] = cx; lPos[o + 1] = cy; lPos[o + 2] = 0;
+          lPos[o + 3] = pPos[i * 3]; lPos[o + 4] = pPos[i * 3 + 1]; lPos[o + 5] = 0;
+          lAlpha[s * 2] = 0.05; lAlpha[s * 2 + 1] = (1 - d / R) * 0.7;
+          s++;
+        }
+      }
+    }
+    lGeo.setDrawRange(0, s * 2);
+    lPosAttr.needsUpdate = true;
+    lAlphaAttr.needsUpdate = true;
+  };
+
+  const render = () => renderer.render(scene, camera);
+
+  const resize = () => {
+    W = Math.max(1, container.clientWidth); H = Math.max(1, container.clientHeight);
+    renderer.setSize(W, H, false);
+    camera.left = -W / 2; camera.right = W / 2; camera.top = H / 2; camera.bottom = -H / 2;
+    camera.updateProjectionMatrix();
+    active = Math.max(40, Math.min(MAX, Math.round(W * H / 6500 * density)));
+    linkDist = Math.max(110, Math.min(160, Math.min(W, H) * 0.2));
+    pGeo.setDrawRange(0, active);
+    step(0);
+    render();
+  };
+  const ro = new ResizeObserver(resize);
+  ro.observe(container);
+
+  let last = performance.now(), visible = true;
+  const frame = now => {
+    const dt = Math.min((now - last) / 1000, 0.1); last = now;
+    uniforms.uTime.value += dt;
+    step(dt);
+    render();
+  };
+  const updateLoop = () => {
+    const run = visible && !document.hidden && !reduceMotion;
+    if (run) last = performance.now();
+    renderer.setAnimationLoop(run ? frame : null);
+  };
+  const io = new IntersectionObserver(([entry]) => { visible = entry.isIntersecting; updateLoop(); });
+  io.observe(container);
+  document.addEventListener('visibilitychange', updateLoop);
+
+  resize();
+  updateLoop();
+
+  return {
+    destroy() {
+      renderer.setAnimationLoop(null);
+      io.disconnect();
+      ro.disconnect();
+      document.removeEventListener('visibilitychange', updateLoop);
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerdown', onMove);
+      window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onLeave);
+      document.documentElement.removeEventListener('pointerleave', onLeave);
+      pGeo.dispose(); lGeo.dispose();
+      pMat.dispose(); lMat.dispose();
+      renderer.dispose();
+      renderer.domElement.remove();
+    }
+  };
+}
+
+mount(document.querySelector('[data-fx]'));
+
+// Copy-to-clipboard for the install command (plain page UI, not part of the effect)
+const copyBtn = document.querySelector('[data-copy]');
+copyBtn.addEventListener('click', async () => {
+  const text = 'curl -fsSL get.tracewell.dev | sh';
+  try { await navigator.clipboard.writeText(text); copyBtn.textContent = 'Copied'; }
+  catch { copyBtn.textContent = 'Select & copy'; getSelection().selectAllChildren(copyBtn.previousElementSibling); }
+  setTimeout(() => { copyBtn.textContent = 'Copy'; }, 1800);
+});
+</script>
+</body>
+</html>

@@ -1,0 +1,352 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>031 · Particle Headline</title>
+<!--
+@title Particle Headline
+@category Text Effects
+@use Product launch hero, the product name rendered as a particle headline above the pitch and pre-order button
+@prompt Build a product launch hero for a smart speaker whose name is a particle headline in Three.js. Draw the name on an offscreen canvas with a heavy system font (two lines on phones), sample its pixels on a jittered grid and make each filled sample a particle in one THREE.Points with a custom ShaderMaterial. On load the particles fly in from a scattered cloud and assemble, timed in the vertex shader. The cursor scatters nearby particles and the word heals behind it, a click sends a shockwave, and a ghost pointer drifts through when idle. Gold-to-coral on dark navy; a hidden h1, copy and buttons stay HTML. Make it website-ready: mount it into a container element with a ResizeObserver, cap the pixel ratio, pause rendering when it is off-screen or the tab is hidden, show a still frame for prefers-reduced-motion, and return a destroy() function that cleans everything up. One HTML file, Three.js from a CDN import map, no external assets.
+@tech Canvas 2D text pixel sampling, Points + ShaderMaterial, vertex-shader assemble animation, cursor repulsion and shockwave, additive blending
+@stat About 9,000 particles on desktop (about 5,000 on phones), 1 draw call
+@controls Move the cursor through the headline to scatter it · Click or tap for a shockwave · Assembles on load, drifts on its own when idle
+-->
+<style>
+  :root { --bg: #06080f; --ink: #f6f1ea; --muted: #a4a8b9; --accent: #ffb36b; --line: rgba(255,255,255,.13); }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; background: var(--bg); color: var(--ink); font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+  a { color: inherit; text-decoration: none; }
+  .sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0 0 0 0); clip-path: inset(50%); white-space: nowrap; border: 0; }
+
+  .hero { position: relative; min-height: 100vh; min-height: 100svh; display: grid; grid-template-rows: auto 1fr; overflow: hidden; isolation: isolate;
+    background: radial-gradient(55% 40% at 50% 40%, rgba(255,128,84,.13), transparent 72%), radial-gradient(80% 60% at 50% 110%, rgba(255,79,139,.10), transparent 70%), var(--bg); }
+  .fx { position: absolute; inset: 0; z-index: -1; pointer-events: none; }
+  .fx canvas { display: block; width: 100%; height: 100%; }
+
+  .nav { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 22px clamp(16px, 5vw, 64px); }
+  .logo { font-weight: 800; letter-spacing: -0.02em; font-size: 18px; display: flex; align-items: center; gap: 10px; }
+  .logo i { width: 20px; height: 20px; border-radius: 50%; background: radial-gradient(circle at 35% 35%, #ffe0a6, #ff7a59 55%, #c2365f); display: block; box-shadow: 0 0 18px rgba(255,122,89,.5); }
+  .links { display: flex; gap: 28px; font-size: 14px; color: var(--muted); }
+  .links a:hover { color: var(--ink); }
+
+  .content { align-self: center; justify-self: center; width: 100%; max-width: 1120px; text-align: center; padding: 8px clamp(16px, 5vw, 64px) 64px; }
+  .eyebrow { display: inline-flex; gap: 10px; align-items: center; font-size: 13px; letter-spacing: .02em; color: var(--ink); border: 1px solid var(--line); background: rgba(255,255,255,.05); padding: 7px 14px; border-radius: 999px; margin: 0; }
+  .eyebrow b { color: var(--accent); font-weight: 600; }
+  .slot { width: 100%; height: clamp(150px, 19vw, 240px); margin: 18px 0 14px; }
+  .sub { font-size: clamp(1rem, 1.5vw, 1.18rem); line-height: 1.6; color: var(--muted); max-width: 52ch; margin: 0 auto 30px; text-wrap: pretty; }
+  .cta { display: flex; flex-wrap: wrap; gap: 12px; justify-content: center; }
+  .btn { display: inline-flex; align-items: center; gap: 8px; padding: 14px 22px; border-radius: 999px; font-weight: 600; font-size: 15px; }
+  .btn.primary { background: linear-gradient(135deg, #ffd27a, #ff7a59); color: #1b0d07; box-shadow: 0 10px 30px -10px rgba(255,122,89,.7); }
+  .btn.ghost { border: 1px solid var(--line); background: rgba(255,255,255,.04); }
+  .btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+  .specs { list-style: none; display: flex; flex-wrap: wrap; justify-content: center; gap: 10px 34px; margin: 44px 0 0; padding: 0; font-size: 13px; color: var(--muted); }
+  .specs b { display: block; color: var(--ink); font-size: 20px; font-weight: 650; letter-spacing: -0.01em; margin-bottom: 2px; }
+
+  @media (max-width: 720px) { .links { display: none; } .specs { gap: 10px 22px; } }
+</style>
+</head>
+<body>
+<section class="hero">
+  <div class="fx" data-fx aria-hidden="true"></div>
+
+  <nav class="nav" aria-label="Main">
+    <a class="logo" href="#"><i></i>Tessel</a>
+    <div class="links"><a href="#">Overview</a><a href="#">Sound</a><a href="#">Tech specs</a><a href="#">Support</a></div>
+    <a class="btn ghost" href="#">Pre-order</a>
+  </nav>
+
+  <div class="content">
+    <p class="eyebrow"><b>New</b> Ships March 18 · Pre-orders open today</p>
+    <h1 class="sr-only">Tessel One</h1>
+    <div class="slot" data-slot aria-hidden="true"></div>
+    <p class="sub">A room-filling speaker the size of a coffee cup. 360° sound, a 30-hour battery and a woven shell made from 41 recycled bottles.</p>
+    <div class="cta">
+      <a class="btn primary" href="#">Pre-order for $249</a>
+      <a class="btn ghost" href="#">Hear it in action</a>
+    </div>
+    <ul class="specs">
+      <li><b>30 h</b>battery life</li>
+      <li><b>IP67</b>dust &amp; water</li>
+      <li><b>410 g</b>fits in a bag</li>
+    </ul>
+  </div>
+</section>
+
+<script type="importmap">
+{
+  "imports": {
+    "three": "https://cdn.jsdelivr.net/npm/three@0.186.1/build/three.module.js",
+    "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.186.1/examples/jsm/"
+  }
+}
+</script>
+
+<script type="module">
+import * as THREE from 'three';
+
+/** Draw lines of text as large as possible inside a box (vertically centered on the glyphs). */
+function drawFitted(ctx, lines, x, y, w, h, fontFor, gap = 0.3) {
+  ctx.font = fontFor(100);
+  const ms = lines.map(l => ctx.measureText(l));
+  const asc = Math.max(...ms.map(m => m.actualBoundingBoxAscent));
+  const desc = Math.max(...ms.map(m => m.actualBoundingBoxDescent));
+  const lineH = asc + desc, totalH = lines.length * lineH + (lines.length - 1) * gap * asc;
+  const s = Math.min(h / totalH, w / Math.max(...ms.map(m => m.width)));
+  ctx.font = fontFor(100 * s);
+  ctx.textAlign = 'center'; ctx.textBaseline = 'alphabetic';
+  let top = y + (h - totalH * s) / 2;
+  for (const l of lines) { ctx.fillText(l, x + w / 2, top + asc * s); top += (lineH + gap * asc) * s; }
+  return 100 * s;
+}
+
+/**
+ * Particle headline that assembles on load and scatters around the cursor.
+ * Usage: const fx = mount(element, { slot, text, narrowText, colors, count }); later fx.destroy();
+ */
+function mount(container, {
+  slot = container, text = ['TESSEL ONE'], narrowText = ['TESSEL', 'ONE'],
+  colors = ['#ffd986', '#ff7a59', '#ff4f8b'], count = 9000, speed = 1
+} = {}) {
+  const reduceMotion = matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+  const renderer = new THREE.WebGLRenderer({ antialias: false, alpha: true, powerPreference: 'high-performance' });
+  const pr = Math.min(devicePixelRatio, 2);
+  renderer.setPixelRatio(pr);
+  renderer.setClearColor(0x000000, 0);
+  container.appendChild(renderer.domElement);
+
+  const scene = new THREE.Scene();
+  const camera = new THREE.PerspectiveCamera(40, 1, 1, 6000);
+
+  const uniforms = {
+    uTime: { value: 0 },
+    uAssemble: { value: reduceMotion ? 10 : 0 },
+    uSize: { value: 3 },
+    uPR: { value: pr },
+    uCamZ: { value: 1000 },
+    uPointer: { value: new THREE.Vector2(9999, 9999) },
+    uStrength: { value: 0 },
+    uRadius: { value: 110 },
+    uBurst: { value: 2 },
+    uBurstPos: { value: new THREE.Vector2() },
+    uCenter: { value: new THREE.Vector2() },
+    uHalfW: { value: 400 },
+    uC1: { value: new THREE.Color(colors[0]) },
+    uC2: { value: new THREE.Color(colors[1]) },
+    uC3: { value: new THREE.Color(colors[2]) }
+  };
+
+  const material = new THREE.ShaderMaterial({
+    uniforms, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending,
+    vertexShader: /* glsl */`
+      uniform float uTime, uAssemble, uSize, uPR, uCamZ, uStrength, uRadius, uBurst, uHalfW;
+      uniform vec2 uPointer, uBurstPos, uCenter;
+      uniform vec3 uC1, uC2, uC3;
+      attribute vec3 aStart;
+      attribute float aDelay, aRand;
+      varying vec3 vColor;
+      varying float vAlpha;
+      void main() {
+        vec3 target = position;
+        float p = clamp(uAssemble - aDelay, 0.0, 1.0);
+        float e = 1.0 - pow(1.0 - p, 4.0);
+        float fly = 1.0 - e;
+        vec3 pos = mix(aStart, target, e);
+        float a = aRand * 6.2831 + uTime * (0.6 + aRand);
+        pos.xy += vec2(cos(a), sin(a)) * fly * 70.0;                                     // swirl while flying in
+        pos.xy += vec2(sin(uTime * 1.7 + aRand * 31.0), cos(uTime * 1.3 + aRand * 17.0)) * 0.55; // idle shimmer
+
+        vec2 d = pos.xy - uPointer;
+        float dist = length(d);
+        float f = uStrength * smoothstep(uRadius, 0.0, dist);
+        pos.xy += d / max(dist, 0.001) * f * uRadius * (0.35 + 0.55 * aRand);
+        pos.z += f * (aRand - 0.35) * 180.0;
+
+        vec2 bd = pos.xy - uBurstPos;
+        float bl = length(bd);
+        float env = sin(clamp(uBurst, 0.0, 1.0) * 3.14159) * exp(-bl / 280.0);
+        pos.xy += bd / max(bl, 0.001) * env * 150.0 * (0.4 + aRand);
+        pos.z += env * 260.0 * (aRand - 0.5);
+
+        vec4 mv = modelViewMatrix * vec4(pos, 1.0);
+        gl_Position = projectionMatrix * mv;
+        gl_PointSize = uSize * uPR * (uCamZ / -mv.z) * (1.0 + f * 0.5);
+
+        float tx = clamp((target.x - uCenter.x) / (2.0 * uHalfW) + 0.5, 0.0, 1.0);
+        vec3 c = mix(uC1, uC2, smoothstep(0.0, 0.55, tx));
+        c = mix(c, uC3, smoothstep(0.5, 1.0, tx));
+        c *= 0.7 + 0.55 * aRand;
+        vColor = mix(c, vec3(1.0, 0.95, 0.9), fly * 0.35 + (f + env) * 0.3);
+        vAlpha = 0.3 + 0.7 * e;
+      }
+    `,
+    fragmentShader: /* glsl */`
+      varying vec3 vColor;
+      varying float vAlpha;
+      void main() {
+        float d = length(gl_PointCoord - 0.5);
+        float a = smoothstep(0.5, 0.12, d) * vAlpha;
+        gl_FragColor = vec4(vColor, a);
+        #include <colorspace_fragment>
+      }
+    `
+  });
+
+  let geometry = new THREE.BufferGeometry();
+  const points = new THREE.Points(geometry, material);
+  points.frustumCulled = false;
+  scene.add(points);
+
+  const sampler = document.createElement('canvas');
+  const sctx = sampler.getContext('2d', { willReadFrequently: true });
+  const family = 'system-ui, -apple-system, "Segoe UI", Roboto, sans-serif';
+  const slotBox = { cx: 0, cy: 0, w: 1, h: 1 };
+  let layoutKey = '', particleCount = 0;
+
+  function build(W, H) {
+    const cr = container.getBoundingClientRect(), sr = slot.getBoundingClientRect();
+    const sw = Math.max(1, Math.round(sr.width)), sh = Math.max(1, Math.round(sr.height));
+    const cx = sr.left + sr.width / 2 - cr.left - W / 2, cy = -(sr.top + sr.height / 2 - cr.top - H / 2);
+    const key = [sw, sh, Math.round(cx), Math.round(cy)].join();
+    if (key === layoutKey) return;
+    layoutKey = key;
+    Object.assign(slotBox, { cx, cy, w: sw, h: sh });
+
+    sampler.width = sw; sampler.height = sh;
+    sctx.clearRect(0, 0, sw, sh);
+    sctx.fillStyle = '#fff';
+    const lines = sw / sh < 3.4 ? narrowText : text;
+    drawFitted(sctx, lines, 0, sh * 0.04, sw, sh * 0.92, s => `900 ${s}px ${family}`, 0.28);
+    const data = sctx.getImageData(0, 0, sw, sh).data;
+    let filled = 0;
+    for (let i = 3; i < data.length; i += 4) if (data[i] > 127) filled++;
+    const step = Math.max(1.8, Math.sqrt(filled / count));
+
+    const xy = [];
+    let minX = Infinity, maxX = -Infinity;
+    for (let y = step / 2; y < sh; y += step) {
+      for (let x = step / 2; x < sw; x += step) {
+        const jx = x + (Math.random() - 0.5) * step * 0.7, jy = y + (Math.random() - 0.5) * step * 0.7;
+        const ix = Math.min(sw - 1, Math.max(0, jx | 0)), iy = Math.min(sh - 1, Math.max(0, jy | 0));
+        if (data[(iy * sw + ix) * 4 + 3] > 127) { xy.push(jx, jy); minX = Math.min(minX, jx); maxX = Math.max(maxX, jx); }
+      }
+    }
+    const n = xy.length / 2;
+    const pos = new Float32Array(n * 3), start = new Float32Array(n * 3), delay = new Float32Array(n), rand = new Float32Array(n);
+    const spread = Math.max(W, H) * 0.75;
+    for (let i = 0; i < n; i++) {
+      const px = xy[i * 2] - sw / 2 + cx, py = -(xy[i * 2 + 1] - sh / 2) + cy;
+      pos.set([px, py, 0], i * 3);
+      const ang = Math.random() * Math.PI * 2, r = spread * (0.35 + Math.random() * 0.65);
+      start.set([Math.cos(ang) * r, Math.sin(ang) * r * 0.7, -700 + Math.random() * 1100], i * 3);
+      delay[i] = (xy[i * 2] / sw) * 0.35 + Math.random() * 0.3;   // sweeps in from left to right
+      rand[i] = Math.random();
+    }
+    geometry.dispose();
+    geometry = new THREE.BufferGeometry();
+    geometry.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+    geometry.setAttribute('aStart', new THREE.BufferAttribute(start, 3));
+    geometry.setAttribute('aDelay', new THREE.BufferAttribute(delay, 1));
+    geometry.setAttribute('aRand', new THREE.BufferAttribute(rand, 1));
+    points.geometry = geometry;
+    particleCount = n;
+
+    uniforms.uSize.value = step * 1.3;
+    uniforms.uRadius.value = Math.max(70, Math.min(150, sh * 0.6));
+    uniforms.uCenter.value.set((minX + maxX) / 2 - sw / 2 + cx, cy);
+    uniforms.uHalfW.value = Math.max(1, (maxX - minX) / 2);
+  }
+
+  // Pointer, relative to the container, in world units (1 unit = 1 CSS pixel on the z = 0 plane)
+  const target = new THREE.Vector2(9999, 9999);
+  let inside = false, lastMove = performance.now() + 1500, size = { w: 1, h: 1 };
+  const toWorld = (e, out) => {
+    const r = container.getBoundingClientRect();
+    out.set(e.clientX - r.left - r.width / 2, -(e.clientY - r.top - r.height / 2));
+    return e.clientX >= r.left && e.clientX <= r.right && e.clientY >= r.top && e.clientY <= r.bottom;
+  };
+  const onMove = e => { inside = toWorld(e, target); lastMove = performance.now(); };
+  const onDown = e => {
+    if (!toWorld(e, uniforms.uBurstPos.value) || reduceMotion) return;
+    uniforms.uBurst.value = 0; lastMove = performance.now();
+  };
+  const onUp = e => { if (e.pointerType === 'touch') inside = false; };
+  const onLeave = e => { if (!e.relatedTarget) inside = false; };
+  window.addEventListener('pointermove', onMove, { passive: true });
+  window.addEventListener('pointerdown', onDown, { passive: true });
+  window.addEventListener('pointerup', onUp, { passive: true });
+  document.addEventListener('pointerout', onLeave);
+
+  const render = () => renderer.render(scene, camera);
+
+  const resize = () => {
+    const w = Math.max(1, container.clientWidth), h = Math.max(1, container.clientHeight);
+    size = { w, h };
+    renderer.setSize(w, h, false);
+    camera.aspect = w / h;
+    camera.position.z = h / (2 * Math.tan(THREE.MathUtils.degToRad(camera.fov / 2)));
+    camera.updateProjectionMatrix();
+    uniforms.uCamZ.value = camera.position.z;
+    build(w, h);
+    render();
+  };
+  const ro = new ResizeObserver(resize);
+  ro.observe(container);
+
+  let last = performance.now(), visible = true, t = 0, strength = 0;
+  const ptr = uniforms.uPointer.value;
+  const frame = now => {
+    const dt = Math.min((now - last) / 1000, 0.1); last = now;
+    t += dt * speed;
+    uniforms.uTime.value = t;
+    if (uniforms.uAssemble.value < 2) uniforms.uAssemble.value += dt * speed * 0.62;
+    if (uniforms.uBurst.value < 1.5) uniforms.uBurst.value += dt * 1.3;
+
+    let goal = inside ? 1 : 0;
+    if (now - lastMove > 3500 && uniforms.uAssemble.value > 1.6) {           // idle: a ghost pointer drifts through the word
+      target.set(slotBox.cx + Math.sin(t * 0.33) * slotBox.w * 0.46, slotBox.cy + Math.sin(t * 0.87) * slotBox.h * 0.32);
+      goal = 0.6;
+    }
+    if (ptr.x > 5000) ptr.copy(target);
+    ptr.lerp(target, 1 - Math.exp(-dt * 9));
+    strength += (goal - strength) * (1 - Math.exp(-dt * 4));
+    uniforms.uStrength.value = strength;
+    render();
+  };
+  const updateLoop = () => {
+    const run = visible && !document.hidden && !reduceMotion;
+    if (run) last = performance.now();
+    renderer.setAnimationLoop(run ? frame : null);
+  };
+  const io = new IntersectionObserver(([entry]) => { visible = entry.isIntersecting; updateLoop(); });
+  io.observe(container);
+  document.addEventListener('visibilitychange', updateLoop);
+
+  resize();
+  updateLoop();
+
+  return {
+    get count() { return particleCount; },
+    destroy() {
+      renderer.setAnimationLoop(null);
+      io.disconnect();
+      ro.disconnect();
+      document.removeEventListener('visibilitychange', updateLoop);
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerdown', onDown);
+      window.removeEventListener('pointerup', onUp);
+      document.removeEventListener('pointerout', onLeave);
+      geometry.dispose();
+      material.dispose();
+      renderer.dispose();
+      renderer.domElement.remove();
+    }
+  };
+}
+
+mount(document.querySelector('[data-fx]'), { slot: document.querySelector('[data-slot]') });
+</script>
+</body>
+</html>

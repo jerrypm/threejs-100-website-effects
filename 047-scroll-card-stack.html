@@ -1,0 +1,420 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>047 · Card Stack</title>
+<!--
+@title Card Stack
+@category Scroll Animations
+@use Pricing / plans page, a sticky deck of 3D plan cards that fans out, lines up for comparison and restacks as the page scrolls
+@prompt Build a scroll-driven pricing section for an uptime-monitoring SaaS in Three.js. A sticky full-screen canvas on a light cool-gray page holds four plan cards. Each card is an ExtrudeGeometry rounded rectangle whose front cap carries a canvas-drawn plan (name, price, feature list, button) on a CanvasTexture, with a patterned back and a colored edge. Five poses are defined per card: a messy deck, a hand-of-cards fan, a side-by-side comparison row (a 2×2 grid on phones), a "pick" where the most popular plan comes forward with the others fanned behind it, and a neat restack. Scroll progress from the section's getBoundingClientRect, smoothed with a damped lerp, blends between poses with staggered smoothstep timing, quaternion slerps and a small lift so the cards never cut through each other. A directional light casts PCF shadows onto a ShadowMaterial backdrop, the deck tilts toward the cursor and bobs when idle, and a real HTML pricing table follows. Make it website-ready: mount it into a container element with a ResizeObserver, cap the pixel ratio, pause rendering when it is off-screen or the tab is hidden, show a still frame for prefers-reduced-motion, and return a destroy() function that cleans everything up. One HTML file, Three.js from a CDN import map, no external assets.
+@tech ExtrudeGeometry cards with CanvasTexture faces, per-card pose blending with quaternion slerp, staggered smoothstep timing, ShadowMaterial backdrop with PCF shadows
+@stat 4 cards, ~1,100 vertices, 5 poses, 13 draw calls
+@controls Scroll to fan, compare and restack the plans · Move the cursor to tilt the deck · Cards bob gently when idle
+-->
+<style>
+  :root { --bg: #eceef5; --ink: #14152b; --muted: #5e6178; --blue: #3554ff; --coral: #ff6a55; --line: rgba(20,21,43,.12); }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; background: var(--bg); color: var(--ink); font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+  a { color: inherit; text-decoration: none; }
+
+  .nav { position: absolute; top: 0; left: 0; right: 0; z-index: 10; display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 20px clamp(16px, 5vw, 64px); }
+  .logo { font-weight: 800; letter-spacing: -0.02em; font-size: 18px; display: flex; align-items: center; gap: 10px; }
+  .logo i { width: 24px; height: 24px; border-radius: 8px; background: var(--ink); position: relative; display: block; }
+  .logo i::after { content: ""; position: absolute; left: 6px; top: 6px; width: 12px; height: 12px; border-radius: 50%; background: var(--coral); box-shadow: 0 0 0 3px rgba(255,106,85,.3); }
+  .links { display: flex; gap: 26px; font-size: 14px; color: var(--muted); }
+  .links a[aria-current] { color: var(--ink); font-weight: 600; }
+  .btn { display: inline-flex; align-items: center; justify-content: center; padding: 13px 20px; border-radius: 12px; font-weight: 650; font-size: 15px; }
+  .btn.primary { background: var(--ink); color: #fff; }
+  .btn.blue { background: var(--blue); color: #fff; }
+  .btn.ghost { border: 1px solid var(--line); background: rgba(255,255,255,.6); }
+  .btn:focus-visible { outline: 2px solid var(--blue); outline-offset: 3px; }
+
+  .story { position: relative; }
+  .sticky { position: sticky; top: 0; height: 100vh; height: 100svh; overflow: hidden; background: radial-gradient(ellipse at 70% 40%, #f7f8fc 0%, var(--bg) 60%); }
+  .fx { position: absolute; inset: 0; }
+  .fx canvas { display: block; width: 100%; height: 100%; }
+  .toggle { position: absolute; left: 50%; bottom: 22px; transform: translateX(-50%); display: flex; gap: 4px; padding: 4px; border-radius: 999px; background: rgba(255,255,255,.75); border: 1px solid var(--line); font-size: 13px; font-weight: 600; }
+  .toggle span { padding: 6px 12px; border-radius: 999px; color: var(--muted); white-space: nowrap; }
+  .toggle span.on { background: var(--ink); color: #fff; }
+
+  .chapters { position: relative; z-index: 2; margin-top: -100vh; margin-top: -100svh; pointer-events: none; }
+  .chapters a { pointer-events: auto; }
+  .chapter { height: 100vh; height: 100svh; display: flex; align-items: center; padding: 100px clamp(16px, 5vw, 64px) 80px; }
+  .chapter.top { align-items: flex-start; justify-content: center; text-align: center; padding-top: 92px; }
+  .copy { max-width: 470px; }
+  .chapter.top .copy { max-width: 640px; }
+  .eyebrow { display: inline-flex; gap: 8px; align-items: center; font-size: 13px; font-weight: 650; color: var(--blue); margin: 0 0 18px; }
+  .eyebrow::before { content: ""; width: 8px; height: 8px; border-radius: 50%; background: var(--coral); }
+  h1 { font-size: clamp(2.5rem, 5.4vw, 4.4rem); line-height: 1.02; letter-spacing: -0.04em; margin: 0 0 20px; font-weight: 800; text-wrap: balance; }
+  h2 { font-size: clamp(1.9rem, 3.4vw, 2.8rem); line-height: 1.06; letter-spacing: -0.035em; margin: 0 0 14px; font-weight: 780; text-wrap: balance; }
+  .sub, .copy p { font-size: clamp(1rem, 1.4vw, 1.12rem); line-height: 1.6; color: var(--muted); margin: 0 0 24px; }
+  .chapter.top .copy p { margin: 0 auto; max-width: 52ch; }
+  .cta { display: flex; flex-wrap: wrap; gap: 12px; }
+  .num { font-family: ui-monospace, Menlo, Consolas, monospace; font-size: 13px; color: var(--muted); margin: 0 0 12px; }
+  .mini { display: grid; gap: 10px; margin: 0; padding: 0; list-style: none; font-size: 15px; }
+  .mini li { display: flex; gap: 10px; align-items: baseline; }
+  .mini li b { min-width: 64px; }
+
+  .table-wrap { padding: 90px clamp(16px, 5vw, 64px); background: #fff; border-top: 1px solid var(--line); }
+  .table-wrap h2 { margin-bottom: 8px; }
+  .table-wrap > p { color: var(--muted); margin: 0 0 30px; }
+  .scroller { overflow-x: auto; border: 1px solid var(--line); border-radius: 16px; }
+  table { border-collapse: collapse; width: 100%; min-width: 640px; font-size: 15px; }
+  th, td { padding: 14px 18px; text-align: left; border-bottom: 1px solid var(--line); }
+  thead th { font-size: 14px; background: #f6f7fb; }
+  thead th small { display: block; font-weight: 500; color: var(--muted); margin-top: 2px; }
+  td:first-child { color: var(--muted); }
+  tbody tr:last-child td { border-bottom: 0; }
+  .hl { background: rgba(255,106,85,.07); }
+  footer { padding: 26px clamp(16px, 5vw, 64px); display: flex; flex-wrap: wrap; justify-content: space-between; gap: 12px; font-size: 13px; color: var(--muted); background: #fff; border-top: 1px solid var(--line); }
+
+  @media (max-width: 760px) {
+    .links { display: none; }
+    .chapter { align-items: flex-end; padding: 0 16px 74px; }
+    .chapter.top { align-items: flex-start; padding: 84px 16px 0; }
+    .copy { max-width: none; background: rgba(236,238,245,.9); -webkit-backdrop-filter: blur(8px); backdrop-filter: blur(8px); border-radius: 18px; padding: 18px; }
+    .chapter.top .copy { background: none; -webkit-backdrop-filter: none; backdrop-filter: none; padding: 0; }
+    .chapter.first .copy { background: linear-gradient(180deg, rgba(236,238,245,0), rgba(236,238,245,.95) 14%); padding: 30px 0 0; border-radius: 0; -webkit-backdrop-filter: none; backdrop-filter: none; }
+    .chapter.top .copy p { display: none; }
+    .toggle { bottom: 16px; }
+  }
+</style>
+</head>
+<body>
+<nav class="nav" aria-label="Main">
+  <a class="logo" href="#"><i></i>Pingwell</a>
+  <div class="links"><a href="#">Monitoring</a><a href="#">Status pages</a><a href="#" aria-current="page">Pricing</a><a href="#">Docs</a></div>
+  <a class="btn primary" href="#">Start free</a>
+</nav>
+
+<section class="story" data-scroll>
+  <div class="sticky">
+    <div class="fx" data-fx aria-hidden="true"></div>
+    <div class="toggle" aria-hidden="true"><span>Deck</span><span>Fan</span><span>Compare</span><span>Pick</span><span>Stack</span></div>
+  </div>
+
+  <div class="chapters">
+    <div class="chapter first"><div class="copy">
+      <p class="eyebrow">Pricing</p>
+      <h1>Know it's down before your customers do.</h1>
+      <p class="sub">Uptime checks every 30 seconds from 18 regions, alerts that reach the right person, and status pages your support team will love. Pick the plan that fits today.</p>
+      <div class="cta"><a class="btn blue" href="#compare">Compare plans</a><a class="btn ghost" href="#">Talk to sales</a></div>
+    </div></div>
+
+    <div class="chapter"><div class="copy">
+      <p class="num">01 · Every plan</p>
+      <h2>Four plans, same fast checks</h2>
+      <p>Every plan runs on the same global network. You pay for more monitors, more people and longer history, never for speed.</p>
+      <ul class="mini"><li><b>30 s</b><span>check interval on every paid plan</span></li><li><b>18</b><span>probe regions, all included</span></li></ul>
+    </div></div>
+
+    <div class="chapter top"><div class="copy">
+      <p class="num">02 · Compare</p>
+      <h2>Side by side, no fine print</h2>
+      <p>Prices are per workspace, billed monthly. Annual billing saves two months on every paid plan.</p>
+    </div></div>
+
+    <div class="chapter"><div class="copy">
+      <p class="num">03 · Most popular</p>
+      <h2>Most teams land on Team</h2>
+      <p>On-call rotations, escalation rules and a branded status page. It's the plan 64% of our customers choose after their trial.</p>
+      <div class="cta"><a class="btn blue" href="#">Try Team free for 14 days</a></div>
+    </div></div>
+
+    <div class="chapter"><div class="copy">
+      <p class="num">04 · No lock-in</p>
+      <h2>Change plans whenever you like</h2>
+      <p>Upgrades are prorated to the day and downgrades take effect at the end of the cycle. Your monitors, history and status pages always come with you.</p>
+      <ul class="mini"><li><b>0</b><span>setup fees or contracts on self-serve plans</span></li><li><b>30 days</b><span>money-back guarantee</span></li></ul>
+    </div></div>
+  </div>
+</section>
+
+<section class="table-wrap" id="compare">
+  <h2>Compare every feature</h2>
+  <p>All prices in USD per workspace per month.</p>
+  <div class="scroller">
+    <table>
+      <thead><tr><th>Feature</th><th>Hobby<small>$0</small></th><th>Pro<small>$19</small></th><th class="hl">Team<small>$79 · most popular</small></th><th>Scale<small>Custom</small></th></tr></thead>
+      <tbody>
+        <tr><td>Monitors</td><td>5</td><td>50</td><td class="hl">250</td><td>Unlimited</td></tr>
+        <tr><td>Check interval</td><td>3 min</td><td>30 s</td><td class="hl">30 s</td><td>10 s</td></tr>
+        <tr><td>Seats</td><td>1</td><td>3</td><td class="hl">15</td><td>Unlimited</td></tr>
+        <tr><td>Status pages</td><td>1</td><td>1</td><td class="hl">5, custom domain</td><td>Unlimited</td></tr>
+        <tr><td>On-call &amp; escalations</td><td>—</td><td>—</td><td class="hl">Included</td><td>Included</td></tr>
+        <tr><td>Data retention</td><td>7 days</td><td>90 days</td><td class="hl">1 year</td><td>3 years</td></tr>
+        <tr><td>SSO &amp; audit log</td><td>—</td><td>—</td><td class="hl">—</td><td>Included</td></tr>
+      </tbody>
+    </table>
+  </div>
+</section>
+<footer><span>© 2026 Pingwell, a fictional company</span><span>Status · Security · Terms</span></footer>
+
+<script type="importmap">
+{
+  "imports": {
+    "three": "https://cdn.jsdelivr.net/npm/three@0.186.1/build/three.module.js",
+    "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.186.1/examples/jsm/"
+  }
+}
+</script>
+
+<script type="module">
+import * as THREE from 'three';
+
+/**
+ * Card stack: four plan cards blend between deck → fan → row → pick → restack with scroll.
+ * Usage: const fx = mount(element, { section, plans, damping, onStage }); later fx.destroy();
+ */
+function mount(container, {
+  section = container.closest('[data-scroll]') || document.body,
+  plans = [
+    { name: 'Hobby', price: '$0', per: 'forever', desc: 'For side projects', bg: '#ffffff', fg: '#14152b', accent: '#3554ff', edge: '#d8dbe8', feats: ['5 monitors', '3-minute checks', 'Email alerts', '1 status page', '7-day history'], cta: 'Start free' },
+    { name: 'Pro', price: '$19', per: '/ month', desc: 'For solo developers', bg: '#3554ff', fg: '#ffffff', accent: '#ffd76a', edge: '#2741d6', feats: ['50 monitors', '30-second checks', 'SMS, chat & webhooks', 'SSL & domain expiry', '90-day history'], cta: 'Start trial' },
+    { name: 'Team', price: '$79', per: '/ month', desc: 'For on-call teams', bg: '#14152b', fg: '#ffffff', accent: '#ff6a55', edge: '#ff6a55', badge: 'Most popular', feats: ['250 monitors', '15 seats', 'On-call & escalations', '5 branded status pages', '1-year history'], cta: 'Start trial' },
+    { name: 'Scale', price: 'Custom', per: '', desc: 'For platforms', bg: '#ffe9a6', fg: '#14152b', accent: '#14152b', edge: '#f2cf6a', feats: ['Unlimited monitors', '10-second checks', 'SSO & audit log', 'Private probes', '99.99% SLA'], cta: 'Contact sales' }
+  ],
+  damping = 4.5,
+  onStage = null
+} = {}) {
+  const reduceMotion = matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+  const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true, powerPreference: 'high-performance' });
+  renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+  renderer.shadowMap.enabled = true;
+  renderer.shadowMap.type = THREE.PCFShadowMap;
+  container.appendChild(renderer.domElement);
+
+  const scene = new THREE.Scene();
+  const camera = new THREE.PerspectiveCamera(30, 1, 0.1, 100);
+  camera.position.set(0, 0, 15);
+
+  scene.add(new THREE.HemisphereLight('#ffffff', '#c9cde0', 2.2));
+  const key = new THREE.DirectionalLight('#ffffff', 1.6);
+  key.position.set(-4, 6, 9);
+  key.castShadow = true;
+  key.shadow.mapSize.set(1024, 1024);
+  Object.assign(key.shadow.camera, { left: -9, right: 9, top: 9, bottom: -9, near: 1, far: 30 });
+  key.shadow.radius = 4;
+  key.shadow.bias = -0.0005;
+  scene.add(key);
+
+  const wallMat = new THREE.ShadowMaterial({ opacity: 0.12, color: '#1a1d4a' });
+  const wall = new THREE.Mesh(new THREE.PlaneGeometry(60, 40), wallMat);
+  wall.position.z = -2.4; wall.receiveShadow = true;
+  scene.add(wall);
+
+  // ---- cards ----
+  const CW = 2, CH = 2.8, DEPTH = 0.045, RAD = 0.16;
+  const shape = new THREE.Shape();
+  shape.moveTo(-CW / 2 + RAD, -CH / 2);
+  shape.lineTo(CW / 2 - RAD, -CH / 2); shape.quadraticCurveTo(CW / 2, -CH / 2, CW / 2, -CH / 2 + RAD);
+  shape.lineTo(CW / 2, CH / 2 - RAD); shape.quadraticCurveTo(CW / 2, CH / 2, CW / 2 - RAD, CH / 2);
+  shape.lineTo(-CW / 2 + RAD, CH / 2); shape.quadraticCurveTo(-CW / 2, CH / 2, -CW / 2, CH / 2 - RAD);
+  shape.lineTo(-CW / 2, -CH / 2 + RAD); shape.quadraticCurveTo(-CW / 2, -CH / 2, -CW / 2 + RAD, -CH / 2);
+  const cardGeo = new THREE.ExtrudeGeometry(shape, { depth: DEPTH, bevelEnabled: false, curveSegments: 6 });
+  {
+    const [caps, sides] = cardGeo.groups, half = caps.count / 2;
+    cardGeo.clearGroups();
+    cardGeo.addGroup(caps.start, half, 1);            // bottom cap (z = 0): back face
+    cardGeo.addGroup(caps.start + half, half, 0);     // top cap (z = depth): front face
+    cardGeo.addGroup(sides.start, sides.count, 2);    // edge
+    cardGeo.translate(0, 0, -DEPTH / 2);
+  }
+
+  const sans = 'system-ui, -apple-system, "Segoe UI", Roboto, sans-serif';
+  const TW = 600, TH = 840;
+  const canvasTex = draw => {
+    const c = document.createElement('canvas'); c.width = TW; c.height = TH;
+    draw(c.getContext('2d'));
+    const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; t.anisotropy = 8;
+    return t;
+  };
+  const rr = (g, x, y, w, h, r) => { g.beginPath(); g.moveTo(x + r, y); g.arcTo(x + w, y, x + w, y + h, r); g.arcTo(x + w, y + h, x, y + h, r); g.arcTo(x, y + h, x, y, r); g.arcTo(x, y, x + w, y, r); g.closePath(); };
+
+  const fronts = plans.map(pl => canvasTex(g => {
+    const dark = pl.fg === '#ffffff';
+    g.fillStyle = pl.bg; g.fillRect(0, 0, TW, TH);
+    g.fillStyle = pl.fg; g.font = `700 40px ${sans}`; g.fillText(pl.name, 48, 92);
+    if (pl.badge) {
+      g.font = `700 22px ${sans}`; const w = g.measureText(pl.badge).width + 32;
+      g.fillStyle = pl.accent; rr(g, TW - 48 - w, 60, w, 42, 21); g.fill();
+      g.fillStyle = '#ffffff'; g.fillText(pl.badge, TW - 48 - w + 16, 89);
+    }
+    g.globalAlpha = 0.72; g.fillStyle = pl.fg; g.font = `500 26px ${sans}`; g.fillText(pl.desc, 48, 136); g.globalAlpha = 1;
+    g.fillStyle = pl.fg; g.font = `800 ${pl.price.length > 4 ? 92 : 118}px ${sans}`; g.fillText(pl.price, 44, 268);
+    const pw = g.measureText(pl.price).width;
+    g.globalAlpha = 0.7; g.font = `500 26px ${sans}`; g.fillText(pl.per, 56 + pw, 264); g.globalAlpha = 1;
+    g.fillStyle = dark ? 'rgba(255,255,255,.18)' : 'rgba(20,21,43,.12)'; g.fillRect(48, 310, TW - 96, 2);
+    pl.feats.forEach((f, k) => {
+      const y = 372 + k * 62;
+      g.fillStyle = pl.accent; g.beginPath(); g.arc(64, y - 9, 15, 0, Math.PI * 2); g.fill();
+      g.strokeStyle = pl.accent === '#ffd76a' || pl.accent === '#ff6a55' ? '#14152b' : '#ffffff'; if (pl.bg === '#ffe9a6') g.strokeStyle = '#ffe9a6';
+      g.lineWidth = 4; g.lineCap = 'round'; g.lineJoin = 'round';
+      g.beginPath(); g.moveTo(57, y - 9); g.lineTo(62, y - 3); g.lineTo(72, y - 15); g.stroke();
+      g.fillStyle = pl.fg; g.font = `500 28px ${sans}`; g.fillText(f, 96, y);
+    });
+    g.fillStyle = dark ? '#ffffff' : '#14152b'; rr(g, 48, TH - 132, TW - 96, 80, 22); g.fill();
+    g.fillStyle = dark ? pl.bg : '#ffffff'; g.font = `700 28px ${sans}`;
+    const cw = g.measureText(pl.cta).width; g.fillText(pl.cta, (TW - cw) / 2, TH - 82);
+  }));
+  const backTex = canvasTex(g => {
+    g.fillStyle = '#14152b'; g.fillRect(0, 0, TW, TH);
+    g.strokeStyle = 'rgba(255,255,255,.07)'; g.lineWidth = 18;
+    for (let k = -TH; k < TW + TH; k += 56) { g.beginPath(); g.moveTo(k, 0); g.lineTo(k - TH, TH); g.stroke(); }
+    g.fillStyle = '#ff6a55'; g.beginPath(); g.arc(TW / 2, TH / 2 - 30, 54, 0, Math.PI * 2); g.fill();
+    g.strokeStyle = 'rgba(255,106,85,.35)'; g.lineWidth = 12; g.beginPath(); g.arc(TW / 2, TH / 2 - 30, 84, 0, Math.PI * 2); g.stroke();
+    g.fillStyle = '#ffffff'; g.font = `800 46px ${sans}`; const w = g.measureText('Pingwell').width; g.fillText('Pingwell', (TW - w) / 2, TH / 2 + 110);
+  });
+  // ExtrudeGeometry cap UVs are the shape's x/y, so map them onto the card
+  fronts.forEach(t => { t.repeat.set(1 / CW, 1 / CH); t.offset.set(0.5, 0.5); });
+  backTex.repeat.set(-1 / CW, 1 / CH); backTex.offset.set(0.5, 0.5);
+
+  const backMat = new THREE.MeshStandardMaterial({ map: backTex, roughness: 0.5 });
+  const deck = new THREE.Group();
+  scene.add(deck);
+  const cards = plans.map((pl, i) => {
+    const front = new THREE.MeshStandardMaterial({ map: fronts[i], roughness: 0.42, metalness: 0 });
+    const edge = new THREE.MeshStandardMaterial({ color: pl.edge, roughness: 0.4 });
+    const mesh = new THREE.Mesh(cardGeo, [front, backMat, edge]);
+    mesh.castShadow = true;
+    deck.add(mesh);
+    return { mesh, front, edge, p: new THREE.Vector3(), q: new THREE.Quaternion(), s: 1 };
+  });
+
+  // ---- poses ----
+  let narrow = false;
+  const e = new THREE.Euler();
+  const stackPos0 = [0, 3, 2, 1], stackPos4 = [0, 2, 3, 1], jitter = [0.12, -0.07, 0.05, -0.02];
+  const pose = (stage, i, out) => {
+    let x = 0, y = 0, z = 0, rx = 0, ry = 0, rz = 0, s = 1;
+    if (stage === 0) { const k = stackPos0[i]; x = k * 0.07 - 0.1; y = -k * 0.06; z = k * 0.08; rx = -0.28; ry = 0.42; rz = 0.08 + jitter[k]; }
+    else if (stage === 1) { const spread = narrow ? 0.2 : 0.3, R = 4.2, a = (i - 1.5) * spread; x = Math.sin(a) * R; y = Math.cos(a) * R - R + 0.25; z = i * 0.05; rx = -0.1; ry = 0.18; rz = -a; }
+    else if (stage === 2) {
+      if (narrow) { x = ((i % 2) - 0.5) * 2.2; y = (0.5 - Math.floor(i / 2)) * 3.0; }
+      else { x = (i - 1.5) * 2.34; ry = -(i - 1.5) * 0.07; z = i === 2 ? 0.25 : 0; y = i === 2 ? 0.1 : 0; }
+    }
+    else if (stage === 3) {
+      const P = [[-1.2, 0.05, -0.7, 0, 0.32, 0.14], [-0.55, 0.15, -0.35, 0, 0.18, 0.06], [0, 0, 1.2, 0, -0.16, 0], [1.05, 0.08, -0.55, 0, -0.3, -0.11]][i];
+      [x, y, z, rx, ry, rz] = P; if (i === 2) s = 1.06;
+    }
+    else { const k = stackPos4[i]; x = 0; y = -k * 0.03; z = k * 0.07; rx = -0.32; ry = -0.38; rz = -0.06 + k * 0.012; }
+    out.p.set(x, y, z); out.q.setFromEuler(e.set(rx, ry, rz)); out.s = s;
+    return out;
+  };
+  // group transform per stage: cards sit beside the copy, centred for the comparison row
+  const visible = { w: 1, h: 1 };
+  const groupPose = (stage, out) => {
+    if (narrow) {
+      if (stage === 2) out.set(0, -visible.h * 0.1, Math.min(0.86, (visible.w * 0.9) / 4.3));
+      else out.set(0, visible.h * 0.21, Math.min(1.05, (visible.w * 0.8) / 3.4));
+    } else {
+      if (stage === 2) out.set(0, -visible.h * 0.07, Math.min(1, (visible.w * 0.88) / 9.2, (visible.h * 0.62) / CH));
+      else out.set(visible.w * 0.21, 0.05, Math.min(1.3, (visible.h * 0.56) / CH));
+    }
+    return out;
+  };
+
+  const A = { p: new THREE.Vector3(), q: new THREE.Quaternion(), s: 1 }, B = { p: new THREE.Vector3(), q: new THREE.Quaternion(), s: 1 };
+  const gA = new THREE.Vector3(), gB = new THREE.Vector3();
+
+  // ---- scroll & pointer ----
+  let target = 0, progress = 0, time = 0, lastStage = -1;
+  const readScroll = () => {
+    const r = section.getBoundingClientRect();
+    const vh = document.documentElement.clientHeight || innerHeight;
+    target = THREE.MathUtils.clamp(-r.top / Math.max(1, r.height - vh), 0, 1);
+  };
+  const tilt = new THREE.Vector2(), tiltTarget = new THREE.Vector2();
+  const onPointer = ev => {
+    const r = container.getBoundingClientRect();
+    tiltTarget.set(THREE.MathUtils.clamp(((ev.clientX - r.left) / r.width) * 2 - 1, -1.5, 1.5), THREE.MathUtils.clamp(((ev.clientY - r.top) / r.height) * 2 - 1, -1.5, 1.5));
+  };
+  window.addEventListener('pointermove', onPointer, { passive: true });
+
+  const update = () => {
+    const sp = progress * 4, seg = Math.min(3, Math.floor(sp)), f = sp - seg;
+    const gf = THREE.MathUtils.smoothstep(f, 0.15, 0.85);
+    groupPose(seg, gA); groupPose(seg + 1, gB); gA.lerp(gB, gf);
+    deck.position.set(gA.x, gA.y, 0); deck.scale.setScalar(gA.z);
+    deck.rotation.set(tilt.y * 0.12, tilt.x * 0.18, 0);
+    cards.forEach((c, i) => {
+      const t = THREE.MathUtils.smoothstep(f, 0.1 + i * 0.06, 0.7 + i * 0.06);
+      pose(seg, i, A); pose(seg + 1, i, B);
+      c.mesh.position.lerpVectors(A.p, B.p, t);
+      c.mesh.position.z += Math.sin(Math.PI * t) * (0.25 + i * 0.18);
+      if (!reduceMotion) c.mesh.position.y += Math.sin(time * 1.1 + i * 1.3) * 0.03;
+      c.mesh.quaternion.slerpQuaternions(A.q, B.q, t);
+      c.mesh.scale.setScalar(THREE.MathUtils.lerp(A.s, B.s, t));
+    });
+    const stage = Math.round(sp);
+    if (onStage && stage !== lastStage) { lastStage = stage; onStage(stage); }
+  };
+
+  const render = () => renderer.render(scene, camera);
+  const resize = () => {
+    const w = Math.max(1, container.clientWidth), h = Math.max(1, container.clientHeight);
+    renderer.setSize(w, h, false);
+    camera.aspect = w / h;
+    narrow = camera.aspect < 0.8;
+    camera.fov = narrow ? 42 : 30;
+    camera.updateProjectionMatrix();
+    visible.h = 2 * camera.position.z * Math.tan(THREE.MathUtils.degToRad(camera.fov / 2));
+    visible.w = visible.h * camera.aspect;
+    readScroll(); if (reduceMotion) progress = target;
+    update(); render();
+  };
+  const ro = new ResizeObserver(resize); ro.observe(container);
+
+  let raf = 0;
+  const onScroll = () => {
+    readScroll();
+    if (reduceMotion && !raf) raf = requestAnimationFrame(() => { raf = 0; progress = target; update(); render(); });
+  };
+  window.addEventListener('scroll', onScroll, { passive: true });
+
+  let last = performance.now(), onScreen = true;
+  const frame = now => {
+    const dt = Math.min((now - last) / 1000, 0.1); last = now;
+    time += dt;
+    progress += (target - progress) * (1 - Math.exp(-dt * damping));
+    tilt.lerp(tiltTarget, 1 - Math.exp(-dt * 3));
+    update(); render();
+  };
+  const updateLoop = () => {
+    const run = onScreen && !document.hidden && !reduceMotion;
+    if (run) last = performance.now();
+    renderer.setAnimationLoop(run ? frame : null);
+  };
+  const io = new IntersectionObserver(([entry]) => { onScreen = entry.isIntersecting; updateLoop(); });
+  io.observe(container);
+  document.addEventListener('visibilitychange', updateLoop);
+
+  readScroll(); progress = target;
+  resize();
+  updateLoop();
+
+  return {
+    destroy() {
+      renderer.setAnimationLoop(null);
+      cancelAnimationFrame(raf);
+      io.disconnect(); ro.disconnect();
+      document.removeEventListener('visibilitychange', updateLoop);
+      window.removeEventListener('scroll', onScroll);
+      window.removeEventListener('pointermove', onPointer);
+      cards.forEach(c => { c.front.dispose(); c.edge.dispose(); });
+      fronts.forEach(t => t.dispose()); backTex.dispose(); backMat.dispose();
+      cardGeo.dispose(); wall.geometry.dispose(); wallMat.dispose();
+      renderer.dispose();
+      renderer.domElement.remove();
+    }
+  };
+}
+
+const chips = [...document.querySelectorAll('.toggle span')];
+mount(document.querySelector('[data-fx]'), { onStage: s => chips.forEach((c, i) => c.classList.toggle('on', i === s)) });
+</script>
+</body>
+</html>

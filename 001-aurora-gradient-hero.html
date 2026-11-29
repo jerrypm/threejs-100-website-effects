@@ -1,0 +1,223 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>001 · Aurora Gradient Hero</title>
+<!--
+@title Aurora Gradient Hero
+@category Hero Backgrounds
+@use SaaS landing page hero, behind the headline and call-to-action
+@prompt Create an animated "aurora gradient" background for the hero section of a SaaS landing page in Three.js. Render one full-size quad with a ShaderMaterial: domain-warp 2D simplex noise to blend three brand colors over a near-black base so soft bands of color slowly flow, let the pointer gently bend the flow, add a fine film grain, and darken the left and bottom so the white headline and buttons stay readable. Keep the headline, copy and buttons as real HTML on top of the canvas. Make it website-ready: mount it into a container element with a ResizeObserver, cap the pixel ratio, pause rendering when it is off-screen or the tab is hidden, show a still frame for prefers-reduced-motion, and return a destroy() function that cleans everything up. One HTML file, Three.js from a CDN import map, no external assets.
+@tech ShaderMaterial, domain-warped simplex noise, film grain
+@stat 1 quad, 1 draw call
+@controls Move the cursor to bend the light · Animates on its own when idle
+-->
+<style>
+  :root { --bg: #070812; --ink: #f3f4fb; --muted: #a9aecb; --accent: #7cf0d0; --line: rgba(255,255,255,.14); }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; background: var(--bg); color: var(--ink); font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+  a { color: inherit; text-decoration: none; }
+
+  .hero { position: relative; min-height: 100vh; min-height: 100svh; display: grid; grid-template-rows: auto 1fr; overflow: hidden; isolation: isolate; }
+  .fx { position: absolute; inset: 0; z-index: -1; }
+  .fx canvas { display: block; width: 100%; height: 100%; }
+
+  .nav { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 22px clamp(16px, 5vw, 64px); }
+  .logo { font-weight: 800; letter-spacing: -0.02em; font-size: 18px; display: flex; align-items: center; gap: 10px; }
+  .logo i { width: 22px; height: 22px; border-radius: 7px; background: conic-gradient(from 200deg, #7cf0d0, #6b74ff, #ff6fb5, #7cf0d0); display: block; }
+  .links { display: flex; gap: 26px; font-size: 14px; color: var(--muted); }
+  .links a:hover { color: var(--ink); }
+
+  .content { align-self: center; padding: 24px clamp(16px, 5vw, 64px) 72px; max-width: 780px; }
+  .eyebrow { display: inline-flex; gap: 8px; align-items: center; font-size: 13px; color: var(--ink); border: 1px solid var(--line); background: rgba(255,255,255,.06); padding: 6px 12px; border-radius: 999px; margin: 0 0 22px; backdrop-filter: blur(6px); }
+  .eyebrow b { color: var(--accent); font-weight: 600; }
+  h1 { font-size: clamp(2.5rem, 6.4vw, 4.8rem); line-height: 1.02; letter-spacing: -0.035em; margin: 0 0 20px; font-weight: 750; text-wrap: balance; }
+  .sub { font-size: clamp(1rem, 1.6vw, 1.2rem); line-height: 1.6; color: var(--muted); max-width: 54ch; margin: 0 0 32px; }
+  .cta { display: flex; flex-wrap: wrap; gap: 12px; }
+  .btn { display: inline-flex; align-items: center; padding: 14px 22px; border-radius: 12px; font-weight: 600; font-size: 15px; }
+  .btn.primary { background: var(--ink); color: var(--bg); }
+  .btn.ghost { border: 1px solid var(--line); background: rgba(255,255,255,.04); }
+  .btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+  .proof { margin-top: 40px; font-size: 13px; color: var(--muted); }
+
+  @media (max-width: 640px) { .links { display: none; } }
+</style>
+</head>
+<body>
+<section class="hero">
+  <div class="fx" data-fx aria-hidden="true"></div>
+
+  <nav class="nav" aria-label="Main">
+    <a class="logo" href="#"><i></i>Driftlane</a>
+    <div class="links"><a href="#">Product</a><a href="#">Pricing</a><a href="#">Customers</a><a href="#">Docs</a></div>
+    <a class="btn ghost" href="#">Sign in</a>
+  </nav>
+
+  <div class="content">
+    <p class="eyebrow"><b>New</b> Realtime demand forecasting</p>
+    <h1>See demand shift before it happens.</h1>
+    <p class="sub">Driftlane turns your sales, weather and calendar data into one forecast your whole team can read, updated every five minutes.</p>
+    <div class="cta">
+      <a class="btn primary" href="#">Start free trial</a>
+      <a class="btn ghost" href="#">Watch the 2-minute demo</a>
+    </div>
+    <p class="proof">Trusted by 2,400 operations teams · SOC 2 Type II</p>
+  </div>
+</section>
+
+<script type="importmap">
+{
+  "imports": {
+    "three": "https://cdn.jsdelivr.net/npm/three@0.186.1/build/three.module.js",
+    "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.186.1/examples/jsm/"
+  }
+}
+</script>
+
+<script type="module">
+import * as THREE from 'three';
+
+/**
+ * Aurora gradient background.
+ * Usage: const fx = mount(element, { colors, speed }); later fx.destroy();
+ */
+function mount(container, { colors = ['#2a2f9e', '#2fd6b5', '#ff5fa8'], base = '#070812', speed = 1 } = {}) {
+  const reduceMotion = matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+  const renderer = new THREE.WebGLRenderer({ antialias: false, alpha: false, powerPreference: 'high-performance' });
+  renderer.setPixelRatio(Math.min(devicePixelRatio, 1.5));
+  container.appendChild(renderer.domElement);
+
+  const scene = new THREE.Scene();
+  const camera = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
+
+  const uniforms = {
+    uTime: { value: 8 },                         // start mid-flow so the first frame already looks finished
+    uRes: { value: new THREE.Vector2(1, 1) },
+    uPointer: { value: new THREE.Vector2(0.5, 0.5) },
+    uC1: { value: new THREE.Color(colors[0]) },
+    uC2: { value: new THREE.Color(colors[1]) },
+    uC3: { value: new THREE.Color(colors[2]) },
+    uBase: { value: new THREE.Color(base) }
+  };
+
+  const material = new THREE.ShaderMaterial({
+    uniforms,
+    vertexShader: `void main() { gl_Position = vec4(position.xy, 0.0, 1.0); }`,
+    fragmentShader: /* glsl */`
+      uniform float uTime;
+      uniform vec2 uRes, uPointer;
+      uniform vec3 uC1, uC2, uC3, uBase;
+
+      // Ashima Arts 2D simplex noise (MIT)
+      vec3 permute(vec3 x) { return mod(((x * 34.0) + 1.0) * x, 289.0); }
+      float snoise(vec2 v) {
+        const vec4 C = vec4(0.211324865405187, 0.366025403784439, -0.577350269189626, 0.024390243902439);
+        vec2 i = floor(v + dot(v, C.yy));
+        vec2 x0 = v - i + dot(i, C.xx);
+        vec2 i1 = (x0.x > x0.y) ? vec2(1.0, 0.0) : vec2(0.0, 1.0);
+        vec4 x12 = x0.xyxy + C.xxzz;
+        x12.xy -= i1;
+        i = mod(i, 289.0);
+        vec3 p = permute(permute(i.y + vec3(0.0, i1.y, 1.0)) + i.x + vec3(0.0, i1.x, 1.0));
+        vec3 m = max(0.5 - vec3(dot(x0, x0), dot(x12.xy, x12.xy), dot(x12.zw, x12.zw)), 0.0);
+        m = m * m; m = m * m;
+        vec3 x = 2.0 * fract(p * C.www) - 1.0;
+        vec3 h = abs(x) - 0.5;
+        vec3 ox = floor(x + 0.5);
+        vec3 a0 = x - ox;
+        m *= 1.79284291400159 - 0.85373472095314 * (a0 * a0 + h * h);
+        vec3 g;
+        g.x = a0.x * x0.x + h.x * x0.y;
+        g.yz = a0.yz * x12.xz + h.yz * x12.yw;
+        return 130.0 * dot(m, g);
+      }
+
+      void main() {
+        vec2 uv = gl_FragCoord.xy / uRes;
+        vec2 p = uv * vec2(uRes.x / uRes.y, 1.0);
+        float t = uTime * 0.06;
+        vec2 m = (uPointer - 0.5) * 0.4;
+
+        vec2 q = vec2(snoise(p * 0.7 + vec2(t, -t)), snoise(p * 0.7 + vec2(-t * 0.7, t * 1.1) + 4.0));
+        float n1 = snoise(p * 0.55 + q * 0.8 + m + t);
+        float n2 = snoise(p * 0.95 - q * 0.6 - m * 1.4 - t * 1.3);
+
+        vec3 col = uBase;
+        col = mix(col, uC1, smoothstep(-0.35, 0.8, n1));
+        col = mix(col, uC2, smoothstep(0.15, 0.95, n2) * 0.8);
+        col = mix(col, uC3, smoothstep(0.35, 1.0, n1 * 0.6 + n2 * 0.6) * 0.75);
+
+        // keep the text column readable
+        col = mix(col, uBase, smoothstep(0.62, 0.0, uv.x) * 0.5);
+        col = mix(col, uBase, smoothstep(0.45, 0.0, uv.y) * 0.45);
+
+        float grain = fract(sin(dot(gl_FragCoord.xy, vec2(12.9898, 78.233)) + uTime) * 43758.5453);
+        col += (grain - 0.5) * 0.03;
+
+        gl_FragColor = vec4(col, 1.0);
+        #include <colorspace_fragment>
+      }
+    `
+  });
+  const quad = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), material);
+  scene.add(quad);
+
+  // Pointer, relative to the container and eased
+  const target = new THREE.Vector2(0.5, 0.5);
+  const onPointer = e => {
+    const r = container.getBoundingClientRect();
+    target.set((e.clientX - r.left) / r.width, 1 - (e.clientY - r.top) / r.height);
+  };
+  window.addEventListener('pointermove', onPointer, { passive: true });
+
+  const render = () => renderer.render(scene, camera);
+
+  const resize = () => {
+    const w = Math.max(1, container.clientWidth), h = Math.max(1, container.clientHeight);
+    renderer.setSize(w, h, false);
+    renderer.getDrawingBufferSize(uniforms.uRes.value);
+    render();
+  };
+  const ro = new ResizeObserver(resize);
+  ro.observe(container);
+
+  let last = performance.now(), visible = true;
+  const frame = now => {
+    const dt = Math.min((now - last) / 1000, 0.1); last = now;
+    uniforms.uTime.value += dt * speed;
+    uniforms.uPointer.value.lerp(target, Math.min(1, dt * 2));
+    render();
+  };
+  const updateLoop = () => {
+    const run = visible && !document.hidden && !reduceMotion;
+    if (run) last = performance.now();
+    renderer.setAnimationLoop(run ? frame : null);
+  };
+  const io = new IntersectionObserver(([entry]) => { visible = entry.isIntersecting; updateLoop(); });
+  io.observe(container);
+  document.addEventListener('visibilitychange', updateLoop);
+
+  resize();
+  updateLoop();
+
+  return {
+    destroy() {
+      renderer.setAnimationLoop(null);
+      io.disconnect();
+      ro.disconnect();
+      document.removeEventListener('visibilitychange', updateLoop);
+      window.removeEventListener('pointermove', onPointer);
+      quad.geometry.dispose();
+      material.dispose();
+      renderer.dispose();
+      renderer.domElement.remove();
+    }
+  };
+}
+
+mount(document.querySelector('[data-fx]'));
+</script>
+</body>
+</html>

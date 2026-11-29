@@ -1,0 +1,343 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>020 · Launch Confetti</title>
+<!--
+@title Launch Confetti
+@category Section Backgrounds
+@use "We just launched" announcement section of a team scheduling app, confetti tumbling behind the launch copy
+@prompt Create a "launch confetti" background for a "we just launched" announcement section of a team scheduling app in Three.js. Use two InstancedMeshes with a double-sided MeshStandardMaterial and per-instance colors: small paper rectangles and curled ribbon strips (a PlaneGeometry bent along its length). Simulate each piece on the CPU with gravity, air drag, a sideways flutter and its own tumbling spin, so pieces flash as they turn under a HemisphereLight and DirectionalLight. Ambient pieces drift down through depth and recycle at the top; a separate hidden pool fires from two corner cannons the first time the section scrolls into view, and again from the pointer on every click or tap (the click point is unprojected onto the z = 0 plane). Pointer movement adds a gentle wind. The canvas is transparent over a coral CSS gradient; the badge, headline, buttons and three "what's new" cards are real HTML. Make it website-ready: mount it into a container element with a ResizeObserver, cap the pixel ratio, pause rendering when it is off-screen or the tab is hidden, show a still frame for prefers-reduced-motion, and return a destroy() function that cleans everything up. One HTML file, Three.js from a CDN import map, no external assets.
+@tech InstancedMesh, per-instance color, CPU confetti physics with gravity and drag, ray-plane unprojection
+@stat up to 440 pieces (300 ambient + 140 burst pool), 2 instanced draw calls, 5,720 vertices
+@controls Click or tap anywhere in the section to fire confetti · Move the cursor to make wind · Drifts on its own when idle
+-->
+<style>
+  :root { --ink: #1b1240; --muted: #4a2b3f; --cream: #fff6ee; --line: rgba(27,18,64,.14); }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; background: var(--cream); color: var(--ink); font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+  a { color: inherit; text-decoration: none; }
+
+  .nav { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 14px clamp(16px, 5vw, 64px); background: var(--cream); border-bottom: 1px solid var(--line); }
+  .logo { display: flex; align-items: center; gap: 9px; font-weight: 800; letter-spacing: -0.03em; font-size: 18px; }
+  .logo i { width: 22px; height: 22px; border-radius: 50%; border: 5px solid #ff6a4d; display: block; box-shadow: 6px 0 0 -1px #1b1240; }
+  .links { display: flex; gap: 26px; font-size: 14px; color: #6b5a68; }
+  .nav .btn { padding: 10px 16px; font-size: 14px; }
+
+  .launch { position: relative; isolation: isolate; overflow: hidden; min-height: 100vh; min-height: 100svh; display: grid; place-items: center; padding: 80px clamp(16px, 5vw, 64px); background: radial-gradient(ellipse 80% 70% at 50% 40%, #ff8a63 0%, #ff6a4d 55%, #f2484d 100%); cursor: crosshair; }
+  .fx { position: absolute; inset: 0; z-index: -1; pointer-events: none; }
+  .fx canvas { display: block; width: 100%; height: 100%; }
+
+  .content { text-align: center; max-width: 820px; }
+  .badge { display: inline-flex; align-items: center; gap: 10px; font-size: 13.5px; font-weight: 650; background: var(--ink); color: #fff; padding: 7px 14px 7px 8px; border-radius: 999px; margin: 0 0 24px; }
+  .badge b { background: #ffd84d; color: var(--ink); border-radius: 999px; padding: 3px 9px; font-size: 12px; }
+  h2 { margin: 0 0 18px; font-size: clamp(2.6rem, 7.2vw, 5.6rem); line-height: .95; letter-spacing: -0.05em; font-weight: 850; text-wrap: balance; }
+  .sub { margin: 0 auto 32px; max-width: 54ch; font-size: clamp(1rem, 1.6vw, 1.15rem); line-height: 1.6; color: #2c1430; }
+  .cta { display: flex; flex-wrap: wrap; justify-content: center; gap: 12px; margin-bottom: 52px; }
+  .btn { display: inline-flex; align-items: center; justify-content: center; padding: 15px 24px; border-radius: 14px; font-weight: 700; font-size: 15.5px; background: var(--ink); color: #fff; border: 0; font-family: inherit; cursor: pointer; }
+  .btn.alt { background: rgba(255,255,255,.88); color: var(--ink); }
+  .btn:focus-visible { outline: 3px solid #fff; outline-offset: 3px; }
+
+  .new { list-style: none; padding: 0; margin: 0; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 14px; text-align: left; }
+  .new li { background: rgba(255, 246, 238, .9); border-radius: 18px; padding: 20px; box-shadow: 0 20px 40px -26px rgba(60,10,30,.55); }
+  .new span { display: inline-block; font-size: 12px; font-weight: 700; letter-spacing: .06em; text-transform: uppercase; color: #d2384a; margin-bottom: 8px; }
+  .new h3 { margin: 0 0 6px; font-size: 17px; letter-spacing: -0.01em; }
+  .new p { margin: 0; font-size: 14px; line-height: 1.55; color: var(--muted); }
+  .hint { margin: 26px 0 0; font-size: 13.5px; color: #3b1830; }
+
+  @media (max-width: 820px) { .new { grid-template-columns: 1fr; max-width: 440px; margin: 0 auto; } }
+  @media (max-width: 640px) { .links { display: none; } .launch { padding: 56px 16px; } .cta { margin-bottom: 36px; } }
+</style>
+</head>
+<body>
+<nav class="nav" aria-label="Main">
+  <a class="logo" href="#"><i></i>Loopdesk</a>
+  <div class="links"><a href="#">Product</a><a href="#">Templates</a><a href="#">Pricing</a><a href="#">Changelog</a></div>
+  <a class="btn" href="#">Open app</a>
+</nav>
+
+<section class="launch" aria-labelledby="launch-title">
+  <div class="fx" data-fx aria-hidden="true"></div>
+  <div class="content">
+    <p class="badge"><b>New</b> Launch week · Day 1 of 5</p>
+    <h2 id="launch-title">Loopdesk 3.0 is live. Go make some noise.</h2>
+    <p class="sub">Two years of your feature requests in one release: shared rotas that fix themselves, time-zone-proof meetings, and a calendar that finally understands lunch.</p>
+    <div class="cta">
+      <a class="btn" href="#">Try 3.0 free</a>
+      <a class="btn alt" href="#">Watch the 4-minute keynote</a>
+    </div>
+    <ul class="new">
+      <li><span>Rotas</span><h3>Self-healing schedules</h3><p>Someone calls in sick? Loopdesk offers the shift to the best-rested teammate in seconds.</p></li>
+      <li><span>Meetings</span><h3>Fair-time finder</h3><p>Rotates early and late slots so the same office never takes the 7 a.m. call twice.</p></li>
+      <li><span>Focus</span><h3>Protected lunch</h3><p>Blocks a real break for everyone and politely declines anything that tries to eat it.</p></li>
+    </ul>
+    <p class="hint">Click anywhere to celebrate with us</p>
+  </div>
+</section>
+
+<script type="importmap">
+{
+  "imports": {
+    "three": "https://cdn.jsdelivr.net/npm/three@0.186.1/build/three.module.js",
+    "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.186.1/examples/jsm/"
+  }
+}
+</script>
+
+<script type="module">
+import * as THREE from 'three';
+
+/**
+ * Tumbling launch confetti.
+ * Usage: const fx = mount(element, { count, colors, speed }); later fx.destroy();
+ * Clicks are read from `window` and only count when they land inside the container.
+ */
+function mount(container, {
+  count = 300,
+  colors = ['#ffd84d', '#ffffff', '#1b1240', '#7ef0c8', '#c8b6ff', '#ffb8d9', '#4f63ff'],
+  speed = 1
+} = {}) {
+  const reduceMotion = matchMedia('(prefers-reduced-motion: reduce)').matches;
+  const POOL = 140;
+  const N = count + POOL;
+
+  const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true, powerPreference: 'high-performance' });
+  renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+  renderer.setClearColor(0x000000, 0);
+  container.appendChild(renderer.domElement);
+
+  const scene = new THREE.Scene();
+  const FOV = 40, CAM_Z = 10;
+  const camera = new THREE.PerspectiveCamera(FOV, 1, 0.1, 40);
+  camera.position.z = CAM_Z;
+  const tanHalf = Math.tan(THREE.MathUtils.degToRad(FOV / 2));
+
+  scene.add(new THREE.HemisphereLight('#ffffff', '#ffb199', 1.9));
+  const key = new THREE.DirectionalLight('#ffffff', 2.2);
+  key.position.set(2, 4, 6);
+  scene.add(key);
+
+  // geometries: a paper rectangle and a curled ribbon
+  const rectGeo = new THREE.PlaneGeometry(0.17, 0.11);
+  const ribbonGeo = new THREE.PlaneGeometry(0.055, 0.36, 1, 16);
+  const rp = ribbonGeo.attributes.position;
+  for (let i = 0; i < rp.count; i++) {
+    const y = rp.getY(i);
+    rp.setZ(i, Math.sin(y * 17) * 0.05);
+    rp.setX(i, rp.getX(i) + Math.cos(y * 17) * 0.012);
+  }
+  ribbonGeo.computeVertexNormals();
+  const material = new THREE.MeshStandardMaterial({ side: THREE.DoubleSide, roughness: 0.5, metalness: 0.05 });
+
+  const nRibbon = Math.round(N * 0.3), nRect = N - nRibbon;
+  const rects = new THREE.InstancedMesh(rectGeo, material, nRect);
+  const ribbons = new THREE.InstancedMesh(ribbonGeo, material, nRibbon);
+  rects.frustumCulled = ribbons.frustumCulled = false;
+  scene.add(rects, ribbons);
+
+  // piece state (flat typed arrays, no per-frame allocation)
+  const pos = new Float32Array(N * 3), vel = new Float32Array(N * 3), rot = new Float32Array(N * 3), spin = new Float32Array(N * 3);
+  const misc = new Float32Array(N * 3);          // fall speed, flutter phase, flutter freq
+  const state = new Uint8Array(N);               // 0 hidden (pool), 1 ambient, 2 burst
+  const rnd = (a, b) => a + Math.random() * (b - a);
+  const col = new THREE.Color();
+  const meshOf = i => (i < nRect ? rects : ribbons);
+  const slotOf = i => (i < nRect ? i : i - nRect);
+
+  let halfH0 = 1, aspect = 1, activeAmbient = count;
+  const halfAt = z => (CAM_Z - z) * tanHalf;
+
+  const placeAmbient = (i, anywhere) => {
+    const z = rnd(-5, 3);
+    const hh = halfAt(z), hw = hh * aspect;
+    pos[i * 3] = rnd(-hw, hw) * 1.05;
+    pos[i * 3 + 1] = anywhere ? rnd(-hh, hh) : hh + rnd(0.2, 2.5);
+    pos[i * 3 + 2] = z;
+    vel[i * 3] = 0; vel[i * 3 + 1] = -misc[i * 3]; vel[i * 3 + 2] = 0;
+  };
+
+  for (let i = 0; i < N; i++) {
+    misc[i * 3] = rnd(0.45, 0.9);
+    misc[i * 3 + 1] = rnd(0, 6.28);
+    misc[i * 3 + 2] = rnd(1.2, 2.6);
+    rot[i * 3] = rnd(0, 6.28); rot[i * 3 + 1] = rnd(0, 6.28); rot[i * 3 + 2] = rnd(0, 6.28);
+    spin[i * 3] = rnd(-4, 4); spin[i * 3 + 1] = rnd(-5, 5); spin[i * 3 + 2] = rnd(-2, 2);
+    col.set(colors[Math.floor(Math.random() * colors.length)]);
+    meshOf(i).setColorAt(slotOf(i), col);
+    state[i] = 0;
+  }
+  // the first `count` pieces (spread over both meshes) are ambient, the rest form the burst pool
+  const order = Array.from({ length: N }, (_, i) => i).sort(() => Math.random() - 0.5);
+  const ambientIdx = order.slice(0, count), poolIdx = order.slice(count);
+  rects.instanceColor.needsUpdate = ribbons.instanceColor.needsUpdate = true;
+
+  const dummy = new THREE.Object3D();
+  const hidden = new THREE.Matrix4().makeScale(0, 0, 0);
+  const writeMatrices = () => {
+    for (let i = 0; i < N; i++) {
+      const m = meshOf(i), s = slotOf(i);
+      if (state[i] === 0) { m.setMatrixAt(s, hidden); continue; }
+      dummy.position.set(pos[i * 3], pos[i * 3 + 1], pos[i * 3 + 2]);
+      dummy.rotation.set(rot[i * 3], rot[i * 3 + 1], rot[i * 3 + 2]);
+      dummy.updateMatrix();
+      m.setMatrixAt(s, dummy.matrix);
+    }
+    rects.instanceMatrix.needsUpdate = ribbons.instanceMatrix.needsUpdate = true;
+  };
+
+  // bursts draw from the pool round-robin
+  let poolCursor = 0;
+  const burst = (x, y, z, n, dirX, dirY, spread, power) => {
+    for (let k = 0; k < n; k++) {
+      const i = poolIdx[poolCursor]; poolCursor = (poolCursor + 1) % poolIdx.length;
+      const a = Math.atan2(dirY, dirX) + rnd(-spread, spread);
+      const p = power * rnd(0.55, 1.1);
+      pos[i * 3] = x + rnd(-0.1, 0.1); pos[i * 3 + 1] = y + rnd(-0.1, 0.1); pos[i * 3 + 2] = z + rnd(-0.6, 0.6);
+      vel[i * 3] = Math.cos(a) * p; vel[i * 3 + 1] = Math.sin(a) * p; vel[i * 3 + 2] = rnd(-1.5, 1.5);
+      spin[i * 3] = rnd(-9, 9); spin[i * 3 + 1] = rnd(-11, 11);
+      state[i] = 2;
+    }
+  };
+  const cannons = () => {
+    const hw = halfH0 * aspect;
+    const p = 9 + halfH0 * 0.6;
+    burst(-hw * 0.98, -halfH0 * 0.95, 0, 70, 0.55, 1, 0.32, p);
+    burst(hw * 0.98, -halfH0 * 0.95, 0, 70, -0.55, 1, 0.32, p);
+  };
+
+  // simulation step
+  let wind = 0, windTarget = 0, time = 0;
+  const G = 3.2, DRAG = 2.6;
+  const step = dt => {
+    time += dt;
+    wind += (windTarget - wind) * Math.min(1, dt * 2);
+    windTarget *= Math.pow(0.3, dt);
+    for (let i = 0; i < N; i++) {
+      const st = state[i];
+      if (st === 0) continue;
+      const j = i * 3;
+      const flutter = Math.sin(time * misc[j + 2] + misc[j + 1]);
+      if (st === 1) {
+        // ambient: settle toward terminal fall speed, flutter sideways
+        vel[j] += ((wind + flutter * 0.35) - vel[j]) * Math.min(1, dt * 1.5);
+        vel[j + 1] += (-misc[j] - vel[j + 1]) * Math.min(1, dt * 1.5);
+      } else {
+        // burst: gravity + air drag, then hand over to ambient behaviour once slow
+        vel[j + 1] -= G * dt;
+        const d = Math.exp(-DRAG * dt);
+        vel[j] = vel[j] * d + (wind + flutter * 0.35) * (1 - d);
+        vel[j + 1] *= d;
+        vel[j + 2] *= d;
+      }
+      pos[j] += vel[j] * dt; pos[j + 1] += vel[j + 1] * dt; pos[j + 2] += vel[j + 2] * dt;
+      const sp = st === 2 ? 1 : 0.6;
+      rot[j] += spin[j] * dt * sp; rot[j + 1] += spin[j + 1] * dt * sp; rot[j + 2] += spin[j + 2] * dt * 0.5;
+      if (st === 2) { spin[j] *= Math.exp(-0.6 * dt); spin[j + 1] *= Math.exp(-0.6 * dt); }
+
+      const hh = halfAt(pos[j + 2]);
+      if (pos[j + 1] < -hh - 0.6) {
+        if (st === 1) placeAmbient(i, false);
+        else state[i] = 0;                           // burst piece returns to the pool
+      }
+      const hw = hh * aspect * 1.2;                  // wrap horizontally for wind
+      if (pos[j] > hw) pos[j] -= hw * 2; else if (pos[j] < -hw) pos[j] += hw * 2;
+    }
+  };
+
+  const setAmbientCount = n => {
+    activeAmbient = n;
+    ambientIdx.forEach((i, k) => {
+      if (k < n && state[i] === 0) { state[i] = 1; placeAmbient(i, true); }
+      else if (k >= n) state[i] = 0;
+    });
+  };
+
+  // pointer: wind on move, burst on click/tap inside the section
+  const ndc = new THREE.Vector2(), raycaster = new THREE.Raycaster();
+  const plane = new THREE.Plane(new THREE.Vector3(0, 0, 1), 0), hit = new THREE.Vector3();
+  let lastX = null;
+  const onMove = e => {
+    const r = container.getBoundingClientRect();
+    if (e.clientY < r.top || e.clientY > r.bottom) { lastX = null; return; }
+    if (lastX !== null) windTarget = THREE.MathUtils.clamp(windTarget + (e.clientX - lastX) * 0.012, -2.5, 2.5);
+    lastX = e.clientX;
+  };
+  const onDown = e => {
+    const r = container.getBoundingClientRect();
+    if (e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom) return;
+    ndc.set(((e.clientX - r.left) / r.width) * 2 - 1, -(((e.clientY - r.top) / r.height) * 2 - 1));
+    raycaster.setFromCamera(ndc, camera);
+    if (!raycaster.ray.intersectPlane(plane, hit)) return;
+    if (reduceMotion) {                               // no animation: reshuffle the still frame
+      ambientIdx.forEach((i, k) => { if (k < activeAmbient) placeAmbient(i, true); });
+      writeMatrices(); render();
+      return;
+    }
+    burst(hit.x, hit.y, 0, 60, 0, 1, Math.PI * 0.75, 7);
+  };
+  window.addEventListener('pointermove', onMove, { passive: true });
+  window.addEventListener('pointerdown', onDown, { passive: true });
+
+  const render = () => renderer.render(scene, camera);
+
+  const resize = () => {
+    const w = Math.max(1, container.clientWidth), h = Math.max(1, container.clientHeight);
+    renderer.setSize(w, h, false);
+    camera.aspect = aspect = w / h;
+    camera.updateProjectionMatrix();
+    halfH0 = halfAt(0);
+    setAmbientCount(Math.round(count * THREE.MathUtils.clamp(aspect / 1.6, 0.4, 1)));
+    writeMatrices();
+    render();
+  };
+  const ro = new ResizeObserver(resize);
+  ro.observe(container);
+
+  let last = performance.now(), visible = false, fired = false;
+  const frame = now => {
+    const dt = Math.min((now - last) / 1000, 0.1); last = now;
+    step(dt * speed);
+    writeMatrices();
+    render();
+  };
+  const updateLoop = () => {
+    const run = visible && !document.hidden && !reduceMotion;
+    if (run) last = performance.now();
+    renderer.setAnimationLoop(run ? frame : null);
+  };
+  const io = new IntersectionObserver(([entry]) => {
+    visible = entry.isIntersecting;
+    if (visible && !fired && !reduceMotion) { fired = true; cannons(); step(0.35); }   // launch salvo the first time it is seen
+    updateLoop();
+  }, { threshold: 0.25 });
+  io.observe(container);
+  document.addEventListener('visibilitychange', updateLoop);
+
+  resize();
+  // settle the ambient pieces so the first frame already looks natural
+  for (let k = 0; k < 20; k++) step(0.05);
+  writeMatrices();
+  render();
+
+  return {
+    destroy() {
+      renderer.setAnimationLoop(null);
+      io.disconnect();
+      ro.disconnect();
+      document.removeEventListener('visibilitychange', updateLoop);
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerdown', onDown);
+      rectGeo.dispose(); ribbonGeo.dispose();
+      material.dispose();
+      rects.dispose(); ribbons.dispose();
+      renderer.dispose();
+      renderer.domElement.remove();
+    }
+  };
+}
+
+mount(document.querySelector('[data-fx]'));
+</script>
+</body>
+</html>

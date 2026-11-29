@@ -1,0 +1,404 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>099 · AI Orb</title>
+<!--
+@title AI Orb
+@category Ambient & Brand
+@use AI assistant product page, the assistant's animated mark above a prompt box
+@prompt Build the hero of an AI voice assistant page in Three.js around a glowing orb brand mark: an IcosahedronGeometry with a ShaderMaterial that displaces vertices with 3D simplex noise, fills the inside with swirling bands of three brand colors and adds a fresnel rim glow. An additive halo and a ring of orbiting THREE.Points breathe with it. The orb listens: hovering or tapping it (Raycaster) or focusing the prompt box raises a smoothed energy value that speeds the noise, swells the displacement, brightens the rim and switches a status label from Tap to talk to Listening; typing pulses it. Headline, prompt box and buttons stay real HTML on a light background. Make it website-ready: mount it into a container element with a ResizeObserver, cap the pixel ratio, pause rendering when it is off-screen or the tab is hidden, show a still frame for prefers-reduced-motion, and return a destroy() function that cleans everything up. One HTML file, Three.js from a CDN import map, no external assets.
+@tech IcosahedronGeometry with simplex-noise vertex displacement, fresnel rim ShaderMaterial, additive halo, THREE.Points orbit ring, Raycaster hover
+@stat 1 orb (10,242 vertices) + 1 halo quad + 600 particles, 3 draw calls
+@controls Hover or tap the orb to make it listen · Focus or type in the prompt box to pulse it · Breathes on its own when idle
+-->
+<style>
+  :root { --bg: #f4f2fb; --ink: #17142b; --muted: #625d7a; --violet: #6d4cff; --line: rgba(23,20,43,.1); }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; background: var(--bg); color: var(--ink); font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+  a { color: inherit; text-decoration: none; }
+  button, input { font: inherit; color: inherit; }
+
+  .hero { position: relative; min-height: 100vh; min-height: 100svh; display: flex; flex-direction: column; overflow: hidden;
+    background: radial-gradient(50% 40% at 50% 34%, #ffffff 0%, rgba(255,255,255,0) 70%), radial-gradient(80% 60% at 15% 100%, #e7f3ff 0%, rgba(231,243,255,0) 60%), radial-gradient(70% 60% at 90% 90%, #fde9f4 0%, rgba(253,233,244,0) 60%), var(--bg); }
+  .nav { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 20px clamp(16px, 5vw, 64px); position: relative; z-index: 2; }
+  .logo { display: flex; align-items: center; gap: 10px; font-weight: 800; font-size: 18px; letter-spacing: -0.02em; }
+  .logo i { width: 22px; height: 22px; border-radius: 50%; display: block; background: radial-gradient(circle at 35% 30%, #fff, #9c86ff 40%, #4f2fe0 70%, #1b9fe0); box-shadow: 0 0 12px rgba(109,76,255,.45); }
+  .links { display: flex; gap: 26px; font-size: 14px; color: var(--muted); }
+  .links a:hover { color: var(--ink); }
+  .nav .btn { padding: 10px 16px; font-size: 14px; }
+
+  .stage { position: relative; height: clamp(250px, 44vh, 430px); margin-top: -10px; }
+  .fx { position: absolute; inset: 0; }
+  .fx canvas { display: block; width: 100%; height: 100%; touch-action: manipulation; }
+  .status { position: absolute; left: 50%; bottom: 6px; transform: translateX(-50%); display: inline-flex; align-items: center; gap: 8px; font-size: 13px; font-weight: 600; color: var(--muted); background: rgba(255,255,255,.75); border: 1px solid var(--line); border-radius: 999px; padding: 6px 12px; pointer-events: none; white-space: nowrap; }
+  .status i { width: 8px; height: 8px; border-radius: 50%; background: #b9b3cf; display: block; transition: background .3s, box-shadow .3s; }
+  .status.on { color: var(--violet); }
+  .status.on i { background: var(--violet); box-shadow: 0 0 0 4px rgba(109,76,255,.18); }
+
+  .copy { text-align: center; padding: 18px clamp(16px, 5vw, 64px) 48px; max-width: 820px; margin: 0 auto; position: relative; z-index: 2; }
+  h1 { font-size: clamp(2.3rem, 5.6vw, 4.2rem); line-height: 1.03; letter-spacing: -0.04em; margin: 0 0 16px; font-weight: 760; text-wrap: balance; }
+  h1 span { background: linear-gradient(90deg, #4f2fe0, #1b9fe0 60%, #e0479c); -webkit-background-clip: text; background-clip: text; color: transparent; }
+  .sub { color: var(--muted); font-size: clamp(1rem, 1.5vw, 1.15rem); line-height: 1.6; max-width: 52ch; margin: 0 auto 26px; }
+  .ask { display: flex; gap: 8px; max-width: 560px; margin: 0 auto; background: #fff; border: 1px solid var(--line); border-radius: 16px; padding: 7px; box-shadow: 0 18px 40px -22px rgba(40,24,120,.35); }
+  .ask input { flex: 1; min-width: 0; border: 0; outline: 0; padding: 10px 12px; font-size: 15px; background: transparent; }
+  .ask:focus-within { border-color: rgba(109,76,255,.55); box-shadow: 0 0 0 4px rgba(109,76,255,.12), 0 18px 40px -22px rgba(40,24,120,.35); }
+  .btn { display: inline-flex; align-items: center; justify-content: center; gap: 8px; padding: 12px 18px; border-radius: 12px; font-weight: 650; font-size: 15px; border: 0; cursor: pointer; white-space: nowrap; }
+  .btn.primary { background: var(--ink); color: #fff; }
+  .btn.ghost { background: rgba(255,255,255,.7); border: 1px solid var(--line); }
+  .btn:focus-visible { outline: 2px solid var(--violet); outline-offset: 3px; }
+  .chips { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; margin-top: 16px; font-size: 13px; }
+  .chips button { background: rgba(255,255,255,.7); border: 1px solid var(--line); border-radius: 999px; padding: 7px 12px; cursor: pointer; color: var(--muted); }
+  .chips button:hover { color: var(--ink); border-color: rgba(23,20,43,.25); }
+  .fine { margin-top: 22px; font-size: 12.5px; color: var(--muted); }
+
+  @media (max-width: 760px) { .links { display: none; } }
+  @media (max-width: 480px) { .ask { flex-direction: column; } .ask .btn { width: 100%; } }
+</style>
+</head>
+<body>
+<section class="hero">
+  <nav class="nav" aria-label="Main">
+    <a class="logo" href="#"><i></i>Murmur</a>
+    <div class="links"><a href="#">How it works</a><a href="#">Privacy</a><a href="#">Pricing</a><a href="#">Teams</a></div>
+    <a class="btn ghost" href="#">Download</a>
+  </nav>
+
+  <div class="stage">
+    <div class="fx" data-fx aria-hidden="true"></div>
+    <div class="status" id="status"><i></i><span>Tap to talk</span></div>
+  </div>
+
+  <div class="copy">
+    <h1>An assistant that <span>actually listens.</span></h1>
+    <p class="sub">Murmur runs on your device, remembers what matters to you and forgets the rest. Ask out loud or type, in 31 languages.</p>
+    <form class="ask" onsubmit="event.preventDefault();">
+      <input id="prompt" type="text" placeholder="Ask Murmur to plan your Saturday…" aria-label="Ask Murmur">
+      <button class="btn primary" type="submit">Ask</button>
+    </form>
+    <div class="chips">
+      <button type="button">Summarize my inbox</button>
+      <button type="button">Remind me at 6 pm</button>
+      <button type="button">Translate this menu</button>
+    </div>
+    <p class="fine">Processing happens on-device · No recordings stored · Free for personal use</p>
+  </div>
+</section>
+
+<script type="importmap">
+{
+  "imports": {
+    "three": "https://cdn.jsdelivr.net/npm/three@0.186.1/build/three.module.js",
+    "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.186.1/examples/jsm/"
+  }
+}
+</script>
+
+<script type="module">
+import * as THREE from 'three';
+
+/**
+ * Listening AI orb.
+ * Usage: const fx = mount(element, { colors, input, statusEl }); later fx.destroy(); fx.pulse() for a manual pulse.
+ */
+function mount(container, { colors = ['#5b3cff', '#1fb6ff', '#ff4fa3'], input = null, statusEl = null } = {}) {
+  const reduceMotion = matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+  const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
+  renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+  renderer.setClearColor(0x000000, 0);
+  container.appendChild(renderer.domElement);
+
+  const scene = new THREE.Scene();
+  const camera = new THREE.PerspectiveCamera(32, 1, 0.1, 50);
+  camera.position.set(0, 0, 6.4);
+
+  const uniforms = {
+    uTime: { value: 4 },
+    uEnergy: { value: 0 },
+    uPulse: { value: 0 },
+    uC1: { value: new THREE.Color(colors[0]) },
+    uC2: { value: new THREE.Color(colors[1]) },
+    uC3: { value: new THREE.Color(colors[2]) },
+    uPR: { value: renderer.getPixelRatio() }
+  };
+
+  const NOISE = /* glsl */`
+    // Ashima Arts 3D simplex noise (MIT)
+    vec3 mod289(vec3 x) { return x - floor(x * (1.0 / 289.0)) * 289.0; }
+    vec4 mod289(vec4 x) { return x - floor(x * (1.0 / 289.0)) * 289.0; }
+    vec4 permute(vec4 x) { return mod289(((x * 34.0) + 1.0) * x); }
+    vec4 taylorInvSqrt(vec4 r) { return 1.79284291400159 - 0.85373472095314 * r; }
+    float snoise(vec3 v) {
+      const vec2 C = vec2(1.0 / 6.0, 1.0 / 3.0);
+      const vec4 D = vec4(0.0, 0.5, 1.0, 2.0);
+      vec3 i = floor(v + dot(v, C.yyy));
+      vec3 x0 = v - i + dot(i, C.xxx);
+      vec3 g = step(x0.yzx, x0.xyz);
+      vec3 l = 1.0 - g;
+      vec3 i1 = min(g.xyz, l.zxy);
+      vec3 i2 = max(g.xyz, l.zxy);
+      vec3 x1 = x0 - i1 + C.xxx;
+      vec3 x2 = x0 - i2 + C.yyy;
+      vec3 x3 = x0 - D.yyy;
+      i = mod289(i);
+      vec4 p = permute(permute(permute(i.z + vec4(0.0, i1.z, i2.z, 1.0)) + i.y + vec4(0.0, i1.y, i2.y, 1.0)) + i.x + vec4(0.0, i1.x, i2.x, 1.0));
+      float n_ = 0.142857142857;
+      vec3 ns = n_ * D.wyz - D.xzx;
+      vec4 j = p - 49.0 * floor(p * ns.z * ns.z);
+      vec4 x_ = floor(j * ns.z);
+      vec4 y_ = floor(j - 7.0 * x_);
+      vec4 x = x_ * ns.x + ns.yyyy;
+      vec4 y = y_ * ns.x + ns.yyyy;
+      vec4 h = 1.0 - abs(x) - abs(y);
+      vec4 b0 = vec4(x.xy, y.xy);
+      vec4 b1 = vec4(x.zw, y.zw);
+      vec4 s0 = floor(b0) * 2.0 + 1.0;
+      vec4 s1 = floor(b1) * 2.0 + 1.0;
+      vec4 sh = -step(h, vec4(0.0));
+      vec4 a0 = b0.xzyw + s0.xzyw * sh.xxyy;
+      vec4 a1 = b1.xzyw + s1.xzyw * sh.zzww;
+      vec3 p0 = vec3(a0.xy, h.x);
+      vec3 p1 = vec3(a0.zw, h.y);
+      vec3 p2 = vec3(a1.xy, h.z);
+      vec3 p3 = vec3(a1.zw, h.w);
+      vec4 norm = taylorInvSqrt(vec4(dot(p0, p0), dot(p1, p1), dot(p2, p2), dot(p3, p3)));
+      p0 *= norm.x; p1 *= norm.y; p2 *= norm.z; p3 *= norm.w;
+      vec4 m = max(0.6 - vec4(dot(x0, x0), dot(x1, x1), dot(x2, x2), dot(x3, x3)), 0.0);
+      m = m * m;
+      return 42.0 * dot(m * m, vec4(dot(p0, x0), dot(p1, x1), dot(p2, x2), dot(p3, x3)));
+    }`;
+
+  // ---- Orb ----
+  const orbGeo = new THREE.IcosahedronGeometry(1, 32);
+  const orbMat = new THREE.ShaderMaterial({
+    uniforms, transparent: true,
+    vertexShader: /* glsl */`
+      uniform float uTime, uEnergy, uPulse;
+      varying vec3 vN, vView, vObj;
+      varying float vDisp;
+      ${NOISE}
+      void main() {
+        float t = uTime * (0.25 + 0.6 * uEnergy);
+        float n = snoise(normal * 1.6 + vec3(t, t * 0.7, -t * 0.5));
+        float n2 = snoise(normal * 4.0 - vec3(t * 1.3));
+        float amp = 0.05 + 0.1 * uEnergy + 0.06 * uPulse;
+        float disp = n * amp + n2 * amp * 0.25;
+        vec3 pos = position * (1.0 + 0.04 * uPulse) + normal * disp;
+        vDisp = disp / max(amp, 0.001);
+        vObj = position;
+        vec4 mv = modelViewMatrix * vec4(pos, 1.0);
+        vView = normalize(-mv.xyz);
+        vN = normalize(normalMatrix * normal);
+        gl_Position = projectionMatrix * mv;
+      }`,
+    fragmentShader: /* glsl */`
+      uniform float uTime, uEnergy, uPulse;
+      uniform vec3 uC1, uC2, uC3;
+      varying vec3 vN, vView, vObj;
+      varying float vDisp;
+      ${NOISE}
+      void main() {
+        vec3 n = normalize(vN);
+        float fres = pow(1.0 - max(dot(n, vView), 0.0), 2.2);
+        float t = uTime * (0.18 + 0.45 * uEnergy);
+        // swirling bands inside the orb
+        vec3 q = vObj * 1.3;
+        float w = snoise(q + vec3(0.0, t, t * 0.5));
+        float bands = snoise(q * 1.6 + w * 1.4 + vec3(t * 0.6, -t * 0.4, 0.0));
+        vec3 col = mix(uC1, uC2, smoothstep(-0.6, 0.6, bands));
+        col = mix(col, uC3, smoothstep(0.25, 0.9, snoise(q * 1.2 - w + vec3(-t, 0.0, t * 0.8))) * 0.85);
+        // soft inner light, brighter in the core
+        float core = pow(max(dot(n, vView), 0.0), 3.0);
+        col = mix(col, vec3(1.0), core * (0.18 + 0.25 * uEnergy));
+        col *= 0.8 + 0.25 * vDisp;
+        // glowing rim
+        vec3 rim = mix(uC2, vec3(1.0), 0.35) * fres * (0.9 + 1.3 * uEnergy + 0.8 * uPulse);
+        col += rim;
+        float alpha = 0.92 + 0.08 * fres;
+        gl_FragColor = vec4(col, alpha);
+        #include <colorspace_fragment>
+      }`
+  });
+  const orb = new THREE.Mesh(orbGeo, orbMat);
+  scene.add(orb);
+
+  // ---- Halo (additive camera-facing quad behind the orb) ----
+  const haloGeo = new THREE.PlaneGeometry(4.6, 4.6);
+  const haloMat = new THREE.ShaderMaterial({
+    uniforms, transparent: true, depthWrite: false,
+    vertexShader: `varying vec2 vUv; void main() { vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }`,
+    fragmentShader: /* glsl */`
+      uniform float uTime, uEnergy, uPulse; uniform vec3 uC1, uC2, uC3;
+      varying vec2 vUv;
+      void main() {
+        vec2 p = vUv - 0.5;
+        float r = length(p) * 2.0;
+        float a = atan(p.y, p.x);
+        float glow = exp(-pow(max(r - 0.43, 0.0) * 4.2, 1.3)) * smoothstep(0.38, 0.47, r);
+        vec3 col = mix(uC1, uC3, 0.5 + 0.5 * sin(a * 2.0 + uTime * 0.5));
+        col = mix(col, uC2, 0.5 + 0.5 * sin(a * 3.0 - uTime * 0.7));
+        // a soft ripple that runs outward when the orb pulses
+        float ring = exp(-pow((r - 0.5 - uPulse * 0.4) * 9.0, 2.0)) * uPulse;
+        float alpha = glow * (0.35 + 0.4 * uEnergy) + ring * 0.6;
+        gl_FragColor = vec4(col, alpha);
+        #include <colorspace_fragment>
+      }`
+  });
+  const halo = new THREE.Mesh(haloGeo, haloMat);
+  halo.position.z = -0.8;
+  scene.add(halo);
+
+  // ---- Orbiting particles ----
+  const PCOUNT = 600;
+  const pPos = new Float32Array(PCOUNT * 3), pSeed = new Float32Array(PCOUNT * 2);
+  for (let i = 0; i < PCOUNT; i++) {
+    const a = Math.random() * Math.PI * 2, r = 1.35 + Math.pow(Math.random(), 2) * 0.9;
+    pPos.set([Math.cos(a) * r, (Math.random() - 0.5) * 0.25 * r, Math.sin(a) * r], i * 3);
+    pSeed.set([Math.random(), 0.4 + Math.random() * 0.8], i * 2);
+  }
+  const pGeo = new THREE.BufferGeometry();
+  pGeo.setAttribute('position', new THREE.BufferAttribute(pPos, 3));
+  pGeo.setAttribute('aSeed', new THREE.BufferAttribute(pSeed, 2));
+  const pMat = new THREE.ShaderMaterial({
+    uniforms, transparent: true, depthWrite: false,
+    vertexShader: /* glsl */`
+      attribute vec2 aSeed;
+      uniform float uTime, uEnergy, uPulse, uPR;
+      varying float vA; varying float vMix;
+      void main() {
+        float ang = uTime * (0.12 + 0.25 * uEnergy) * aSeed.y + aSeed.x * 6.2831;
+        float c = cos(ang), s = sin(ang);
+        vec3 p = vec3(position.x * c - position.z * s, position.y, position.x * s + position.z * c);
+        p *= 1.0 + 0.12 * uPulse + 0.05 * sin(uTime * 2.0 + aSeed.x * 20.0) * uEnergy;
+        vec4 mv = modelViewMatrix * vec4(p, 1.0);
+        gl_Position = projectionMatrix * mv;
+        gl_PointSize = (2.0 + 3.0 * aSeed.y) * uPR * (1.0 + 0.5 * uEnergy) * (6.4 / -mv.z);
+        vA = (0.35 + 0.5 * uEnergy) * smoothstep(-8.0, -5.6, mv.z);
+        vMix = aSeed.x;
+      }`,
+    fragmentShader: /* glsl */`
+      uniform vec3 uC1, uC2, uC3;
+      varying float vA; varying float vMix;
+      void main() {
+        float d = length(gl_PointCoord - 0.5);
+        float a = smoothstep(0.5, 0.0, d) * vA;
+        vec3 col = vMix < 0.5 ? mix(uC1, uC2, vMix * 2.0) : mix(uC2, uC3, vMix * 2.0 - 1.0);
+        gl_FragColor = vec4(col, a);
+        #include <colorspace_fragment>
+      }`
+  });
+  const particles = new THREE.Points(pGeo, pMat);
+  particles.rotation.x = 0.35;
+  scene.add(particles);
+
+  // ---- Listening state ----
+  let hover = false, focused = false, tapUntil = 0, pulse = 0;
+  const raycaster = new THREE.Raycaster();
+  const ndc = new THREE.Vector2();
+  const hitSphere = new THREE.Sphere(new THREE.Vector3(), 1.15);
+  const setStatus = on => {
+    if (!statusEl) return;
+    statusEl.classList.toggle('on', on);
+    statusEl.querySelector('span').textContent = on ? 'Listening…' : 'Tap to talk';
+  };
+  const overOrb = e => {
+    const r = renderer.domElement.getBoundingClientRect();
+    ndc.set(((e.clientX - r.left) / r.width) * 2 - 1, -((e.clientY - r.top) / r.height) * 2 + 1);
+    raycaster.setFromCamera(ndc, camera);
+    return raycaster.ray.intersectsSphere(hitSphere);
+  };
+  const onMove = e => {
+    hover = overOrb(e);
+    renderer.domElement.style.cursor = hover ? 'pointer' : '';
+  };
+  const onLeave = () => { hover = false; };
+  const onDown = e => {
+    if (!overOrb(e)) return;
+    tapUntil = performance.now() + 3200;
+    pulse = 1;
+    if (reduceMotion) { setStatus(true); stillFrame(1); }
+  };
+  const onFocus = () => { focused = true; pulse = Math.max(pulse, 0.6); if (reduceMotion) { setStatus(true); stillFrame(0.8); } };
+  const onBlur = () => { focused = false; if (reduceMotion) { setStatus(false); stillFrame(0); } };
+  const onType = () => { pulse = Math.min(1, pulse + 0.45); };
+  renderer.domElement.addEventListener('pointermove', onMove);
+  renderer.domElement.addEventListener('pointerleave', onLeave);
+  renderer.domElement.addEventListener('pointerdown', onDown);
+  input?.addEventListener('focus', onFocus);
+  input?.addEventListener('blur', onBlur);
+  input?.addEventListener('input', onType);
+
+  const render = () => renderer.render(scene, camera);
+  const stillFrame = energy => { uniforms.uEnergy.value = energy; uniforms.uPulse.value = 0; render(); };
+
+  const resize = () => {
+    const w = Math.max(1, container.clientWidth), h = Math.max(1, container.clientHeight);
+    renderer.setSize(w, h, false);
+    camera.aspect = w / h;
+    camera.position.z = 6.4 * Math.max(1, 1.0 / camera.aspect);
+    camera.updateProjectionMatrix();
+    render();
+  };
+  const ro = new ResizeObserver(resize);
+  ro.observe(container);
+
+  let last = performance.now(), visible = true, wasOn = false;
+  const frame = now => {
+    const dt = Math.min((now - last) / 1000, 0.1); last = now;
+    const listening = hover || focused || now < tapUntil;
+    if (listening !== wasOn) { setStatus(listening); wasOn = listening; }
+    const target = listening ? 1 : 0.12 + 0.08 * Math.sin(now * 0.0012);     // gentle breathing when idle
+    uniforms.uEnergy.value += (target - uniforms.uEnergy.value) * Math.min(1, dt * 3);
+    pulse = Math.max(0, pulse - dt * 1.4);
+    uniforms.uPulse.value = pulse;
+    uniforms.uTime.value += dt;
+    orb.rotation.y += dt * 0.1;
+    halo.quaternion.copy(camera.quaternion);
+    render();
+  };
+  const updateLoop = () => {
+    const run = visible && !document.hidden && !reduceMotion;
+    if (run) last = performance.now();
+    renderer.setAnimationLoop(run ? frame : null);
+  };
+  const io = new IntersectionObserver(([entry]) => { visible = entry.isIntersecting; updateLoop(); });
+  io.observe(container);
+  document.addEventListener('visibilitychange', updateLoop);
+
+  if (reduceMotion) uniforms.uEnergy.value = 0.25;
+  resize();
+  updateLoop();
+
+  return {
+    pulse() { pulse = 1; },
+    destroy() {
+      renderer.setAnimationLoop(null);
+      io.disconnect();
+      ro.disconnect();
+      document.removeEventListener('visibilitychange', updateLoop);
+      renderer.domElement.removeEventListener('pointermove', onMove);
+      renderer.domElement.removeEventListener('pointerleave', onLeave);
+      renderer.domElement.removeEventListener('pointerdown', onDown);
+      input?.removeEventListener('focus', onFocus);
+      input?.removeEventListener('blur', onBlur);
+      input?.removeEventListener('input', onType);
+      orbGeo.dispose(); orbMat.dispose();
+      haloGeo.dispose(); haloMat.dispose();
+      pGeo.dispose(); pMat.dispose();
+      renderer.dispose();
+      renderer.domElement.remove();
+    }
+  };
+}
+
+const fx = mount(document.querySelector('[data-fx]'), { input: document.getElementById('prompt'), statusEl: document.getElementById('status') });
+document.querySelectorAll('.chips button').forEach(b => b.addEventListener('click', () => {
+  const input = document.getElementById('prompt');
+  input.value = b.textContent;
+  fx.pulse();
+}));
+</script>
+</body>
+</html>

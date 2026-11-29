@@ -1,0 +1,290 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>019 · Halftone Field</title>
+<!--
+@title Halftone Field
+@category Section Backgrounds
+@use Services section of a risograph print studio, a halftone dot field that swells around the cursor
+@prompt Create a "halftone field" background for the services section of a risograph print studio website in Three.js. Use one full-size quad with a ShaderMaterial on warm paper: compute a slowly flowing tone from layered sine and value noise, then render it as two misregistered halftone screens like riso ink, a fluorescent pink screen at 15 degrees and a blue screen at 75 degrees, where each grid cell draws an anti-aliased dot whose radius follows the tone and the inks multiply where they overlap. Around the pointer the dots swell into a soft bulge that follows the cursor with easing, and taps leave a ring that ripples outward. Add paper fiber noise and keep a calm zone behind the headline. Service cards with prices are real HTML in a grid on top. Make it website-ready: mount it into a container element with a ResizeObserver, cap the pixel ratio, pause rendering when it is off-screen or the tab is hidden, show a still frame for prefers-reduced-motion, and return a destroy() function that cleans everything up. One HTML file, Three.js from a CDN import map, no external assets.
+@tech ShaderMaterial, rotated halftone screens, multiply ink blending, pointer bulge, tap ripple
+@stat 1 quad, 1 draw call, 2 halftone screens
+@controls Move the cursor to swell the dots · Tap or click to send a ripple · Tone flows on its own
+-->
+<style>
+  :root { --paper: #f4efe4; --ink: #1d1b26; --muted: #5e5866; --pink: #ff4f8b; --blue: #2f5cff; --line: rgba(29,27,38,.14); }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; background: var(--paper); color: var(--ink); font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+  a { color: inherit; text-decoration: none; }
+
+  .nav { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 16px clamp(16px, 5vw, 64px); background: var(--ink); color: var(--paper); }
+  .logo { display: flex; align-items: center; gap: 10px; font-weight: 900; letter-spacing: -0.03em; font-size: 20px; }
+  .logo span { display: inline-flex; }
+  .logo span i { width: 14px; height: 14px; border-radius: 50%; display: block; mix-blend-mode: screen; }
+  .logo span i:first-child { background: var(--pink); }
+  .logo span i:last-child { background: var(--blue); margin-left: -6px; }
+  .links { display: flex; gap: 26px; font-size: 14px; color: #b9b3c4; }
+  .links a[aria-current] { color: var(--paper); }
+  .quote { font-size: 14px; font-weight: 700; background: var(--pink); color: var(--ink); padding: 9px 14px; border-radius: 4px; }
+
+  .services { position: relative; isolation: isolate; overflow: hidden; padding: 88px clamp(16px, 5vw, 64px) 96px; }
+  .fx { position: absolute; inset: 0; z-index: -1; }
+  .fx canvas { display: block; width: 100%; height: 100%; }
+
+  .wrap { max-width: 1160px; margin: 0 auto; }
+  .head { display: grid; grid-template-columns: minmax(0, 1.2fr) minmax(0, .8fr); gap: 24px 48px; align-items: end; margin-bottom: 48px; }
+  .head .eyebrow { display: inline-block; font-family: ui-monospace, Menlo, Consolas, monospace; font-size: 12.5px; letter-spacing: .1em; text-transform: uppercase; background: var(--ink); color: var(--paper); padding: 5px 10px; margin: 0 0 18px; }
+  h2 { margin: 0; font-size: clamp(2.4rem, 6vw, 4.6rem); line-height: .94; letter-spacing: -0.05em; font-weight: 900; text-wrap: balance; }
+  .head p:not(.eyebrow) { margin: 0; font-size: 17px; line-height: 1.6; color: var(--ink); background: rgba(244,239,228,.86); padding: 4px 0; }
+
+  .grid { list-style: none; padding: 0; margin: 0; display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 14px; }
+  .card { background: var(--paper); border: 2px solid var(--ink); padding: 22px; display: flex; flex-direction: column; gap: 10px; box-shadow: 6px 6px 0 var(--ink); }
+  .card .tag { font-family: ui-monospace, Menlo, Consolas, monospace; font-size: 12px; letter-spacing: .08em; text-transform: uppercase; color: var(--muted); }
+  .card h3 { margin: 0; font-size: 21px; letter-spacing: -0.02em; font-weight: 800; }
+  .card p { margin: 0; font-size: 14.5px; line-height: 1.55; color: var(--muted); }
+  .card .price { margin-top: auto; padding-top: 12px; border-top: 1px dashed var(--line); font-weight: 800; font-size: 15px; }
+  .card .price small { font-weight: 500; color: var(--muted); }
+  .card.pink { background: var(--pink); } .card.pink p, .card.pink .tag, .card.pink .price small { color: #3b0f22; }
+  .card.blue { background: var(--blue); color: #fff; } .card.blue p, .card.blue .tag, .card.blue .price small { color: #dfe6ff; }
+  .card.blue .price { border-color: rgba(255,255,255,.35); }
+  .foot { margin-top: 36px; display: flex; flex-wrap: wrap; align-items: center; gap: 12px 24px; font-size: 15px; }
+  .btn { display: inline-flex; padding: 14px 20px; background: var(--ink); color: var(--paper); font-weight: 800; font-size: 15px; }
+  .btn:focus-visible, .quote:focus-visible { outline: 3px solid var(--blue); outline-offset: 3px; }
+  .foot span { background: rgba(244,239,228,.86); }
+
+  @media (max-width: 980px) { .grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+  @media (max-width: 720px) { .head { grid-template-columns: 1fr; } }
+  @media (max-width: 560px) { .grid { grid-template-columns: 1fr; } .links { display: none; } .services { padding: 60px 16px 72px; } }
+</style>
+</head>
+<body>
+<nav class="nav" aria-label="Main">
+  <a class="logo" href="#"><span aria-hidden="true"><i></i><i></i></span>Dotwork Press</a>
+  <div class="links"><a href="#" aria-current="page">Services</a><a href="#">Paper &amp; inks</a><a href="#">Recent work</a><a href="#">Studio</a></div>
+  <a class="quote" href="#">Get a quote</a>
+</nav>
+
+<section class="services" aria-labelledby="svc-title">
+  <div class="fx" data-fx aria-hidden="true"></div>
+  <div class="wrap">
+    <div class="head">
+      <div>
+        <p class="eyebrow">What we print</p>
+        <h2 id="svc-title">Two inks. A thousand happy accidents.</h2>
+      </div>
+      <p>We run three risograph drums in fluorescent pink, medium blue and black out of a former bakery. Every sheet comes out a little different, and that is the point.</p>
+    </div>
+    <ul class="grid">
+      <li class="card"><span class="tag">A3 · 2 colors</span><h3>Gig posters</h3><p>Bold, slightly off-register posters that look great wheat-pasted or framed.</p><span class="price">from $1.40 <small>/ sheet</small></span></li>
+      <li class="card pink"><span class="tag">A5 · saddle stitch</span><h3>Zines</h3><p>Folded, collated and stapled in-house. Bring your PDF, leave with a box.</p><span class="price">from $2.10 <small>/ copy</small></span></li>
+      <li class="card"><span class="tag">Business cards</span><h3>Cards &amp; tags</h3><p>On 350 gsm cotton stock, with optional rounded corners and a blind deboss.</p><span class="price">$68 <small>/ 200 cards</small></span></li>
+      <li class="card blue"><span class="tag">Workshops</span><h3>Print night</h3><p>A three-hour evening class: separate a design, print it, take home 20 copies.</p><span class="price">$55 <small>/ person</small></span></li>
+    </ul>
+    <div class="foot"><a class="btn" href="#">Upload your files</a><span>Most jobs ready in 3 working days · Free pickup in the studio</span></div>
+  </div>
+</section>
+
+<script type="importmap">
+{
+  "imports": {
+    "three": "https://cdn.jsdelivr.net/npm/three@0.186.1/build/three.module.js",
+    "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.186.1/examples/jsm/"
+  }
+}
+</script>
+
+<script type="module">
+import * as THREE from 'three';
+
+/**
+ * Two-ink halftone field.
+ * Usage: const fx = mount(element, { inkA, inkB, cell, speed }); later fx.destroy();
+ */
+function mount(container, { inkA = '#ff4f8b', inkB = '#2f5cff', paper = '#f4efe4', cell = 13, speed = 1 } = {}) {
+  const reduceMotion = matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+  const renderer = new THREE.WebGLRenderer({ antialias: false, alpha: false, powerPreference: 'high-performance' });
+  renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+  container.appendChild(renderer.domElement);
+
+  const scene = new THREE.Scene();
+  const camera = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
+
+  const uniforms = {
+    uTime: { value: 9 },
+    uRes: { value: new THREE.Vector2(1, 1) },
+    uDpr: { value: 1 },
+    uCell: { value: cell },
+    uPointer: { value: new THREE.Vector2(0.8, 0.74) },
+    uBulge: { value: 0.0 },
+    uTap: { value: new THREE.Vector3(-9, -9, -99) },
+    uInkA: { value: new THREE.Color(inkA) },
+    uInkB: { value: new THREE.Color(inkB) },
+    uPaper: { value: new THREE.Color(paper) }
+  };
+
+  const material = new THREE.ShaderMaterial({
+    uniforms,
+    vertexShader: `void main() { gl_Position = vec4(position.xy, 0.0, 1.0); }`,
+    fragmentShader: /* glsl */`
+      uniform float uTime, uDpr, uCell, uBulge;
+      uniform vec2 uRes, uPointer;
+      uniform vec3 uTap;
+      uniform vec3 uInkA, uInkB, uPaper;
+
+      float hash(vec2 p) { vec3 p3 = fract(vec3(p.xyx) * 0.1031); p3 += dot(p3, p3.yzx + 33.33); return fract((p3.x + p3.y) * p3.z); }
+      float vnoise(vec2 p) {
+        vec2 i = floor(p), f = fract(p);
+        vec2 u = f * f * (3.0 - 2.0 * f);
+        return mix(mix(hash(i), hash(i + vec2(1, 0)), u.x), mix(hash(i + vec2(0, 1)), hash(i + vec2(1, 1)), u.x), u.y);
+      }
+
+      // tone field in 0..1 at a position given in CSS pixels
+      float tone(vec2 px, float shift) {
+        vec2 q = px / 520.0;
+        float t = uTime * 0.12;
+        float v = 0.5 + 0.22 * sin(q.x * 2.1 + t + shift) * cos(q.y * 1.7 - t * 0.8);
+        v += 0.32 * (vnoise(q * 1.6 + vec2(t * 0.6, -t * 0.3) + shift) - 0.5);
+        v += 0.18 * (vnoise(q * 3.4 - vec2(t * 0.4, t * 0.5) + shift * 2.0) - 0.5);
+        return v;
+      }
+
+      // one halftone screen: returns ink coverage 0..1
+      float screen(vec2 px, float ang, float shift, float boost) {
+        mat2 r = mat2(cos(ang), -sin(ang), sin(ang), cos(ang));
+        vec2 g = r * px / uCell;
+        vec2 cellC = floor(g) + 0.5;
+        vec2 centerPx = transpose(r) * (cellC * uCell);    // dot centre back in pixel space
+        float v = clamp(tone(centerPx, shift), 0.0, 1.0);
+        // bulge + ripple measured at the dot centre so whole dots grow
+        vec2 res = uRes / uDpr;
+        vec2 d = centerPx - uPointer * res;
+        float bul = exp(-dot(d, d) / (2.0 * pow(min(res.x, res.y) * 0.16, 2.0))) * uBulge;
+        float age = uTime - uTap.z;
+        float ring = 0.0;
+        if (age > 0.0 && age < 2.5) {
+          float dist = length(centerPx - uTap.xy * res);
+          ring = exp(-pow((dist - age * 340.0) / 38.0, 2.0)) * (1.0 - age / 2.5);
+        }
+        v = smoothstep(0.22, 0.95, v) * 0.5;                  // mostly small dots, paper shows through
+        v = clamp(v * (1.0 - 0.8 * boost) + bul * 0.7 + ring * 0.5, 0.0, 1.0);
+        float radius = sqrt(v) * 0.6;                        // area-proportional dot size
+        float dist = length(fract(g) - 0.5);
+        float aa = 1.2 / uCell;
+        return 1.0 - smoothstep(radius - aa, radius + aa, dist);
+      }
+
+      void main() {
+        vec2 px = gl_FragCoord.xy / uDpr;                    // CSS pixels
+        vec2 uv = gl_FragCoord.xy / uRes;
+        float aspect = uRes.x / uRes.y;
+
+        // calm zone behind the headline (top-left) and a little at the bottom
+        float calm = smoothstep(0.8, 0.1, uv.x) * smoothstep(0.5, 0.92, uv.y);
+        if (aspect < 1.0) calm = smoothstep(0.6, 1.0, uv.y);
+
+        float a = screen(px, radians(15.0), 0.0, calm);
+        float b = screen(px + vec2(2.5, -1.5), radians(75.0), 4.7, calm);   // slight misregistration
+
+        vec3 inkA = mix(vec3(1.0), uInkA, 0.82);
+        vec3 inkB = mix(vec3(1.0), uInkB, 0.62);
+        vec3 col = uPaper;
+        col *= mix(vec3(1.0), inkA, a);
+        col *= mix(vec3(1.0), inkB, b);
+
+        // paper fibers and a soft uneven ink density
+        float fib = vnoise(px * vec2(0.9, 0.05)) * 0.5 + vnoise(px * 0.35) * 0.5;
+        col *= 0.975 + fib * 0.04;
+        col = mix(col, uPaper, calm * 0.35);
+        gl_FragColor = vec4(col, 1.0);
+        #include <colorspace_fragment>
+      }
+    `
+  });
+  const quad = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), material);
+  scene.add(quad);
+
+  const target = new THREE.Vector2(0.8, 0.74);
+  let bulgeTarget = 0.8, lastMove = -1e9;
+  const toLocal = e => {
+    const r = container.getBoundingClientRect();
+    const x = (e.clientX - r.left) / r.width, y = 1 - (e.clientY - r.top) / r.height;
+    return (x < 0 || x > 1 || y < 0 || y > 1) ? null : [x, y];
+  };
+  const onMove = e => {
+    const q = toLocal(e);
+    if (!q) { bulgeTarget = 0; return; }
+    target.set(q[0], q[1]);
+    bulgeTarget = 1;
+    lastMove = performance.now();
+    if (reduceMotion) { uniforms.uPointer.value.copy(target); uniforms.uBulge.value = 1; render(); }
+  };
+  const onDown = e => {
+    const q = toLocal(e); if (!q) return;
+    uniforms.uTap.value.set(q[0], q[1], uniforms.uTime.value - (reduceMotion ? 0.5 : 0));
+    if (reduceMotion) render();
+  };
+  window.addEventListener('pointermove', onMove, { passive: true });
+  window.addEventListener('pointerdown', onDown, { passive: true });
+
+  const render = () => renderer.render(scene, camera);
+
+  const resize = () => {
+    const w = Math.max(1, container.clientWidth), h = Math.max(1, container.clientHeight);
+    renderer.setSize(w, h, false);
+    renderer.getDrawingBufferSize(uniforms.uRes.value);
+    uniforms.uDpr.value = renderer.getPixelRatio();
+    uniforms.uCell.value = w < 600 ? cell * 0.85 : cell;
+    render();
+  };
+  const ro = new ResizeObserver(resize);
+  ro.observe(container);
+
+  let last = performance.now(), visible = true, time = uniforms.uTime.value;
+  uniforms.uBulge.value = 0.8;
+  const frame = now => {
+    const dt = Math.min((now - last) / 1000, 0.1); last = now;
+    time += dt * speed;
+    uniforms.uTime.value = time;
+    if (now - lastMove > 3000) {             // idle: the bulge drifts lazily through the open top-right area
+      target.set(0.8 + Math.sin(time * 0.21) * 0.12, 0.74 + Math.cos(time * 0.16) * 0.1);
+      bulgeTarget = 0.8;
+    }
+    uniforms.uPointer.value.lerp(target, Math.min(1, dt * 4));
+    uniforms.uBulge.value += (bulgeTarget - uniforms.uBulge.value) * Math.min(1, dt * 3);
+    render();
+  };
+  const updateLoop = () => {
+    const run = visible && !document.hidden && !reduceMotion;
+    if (run) last = performance.now();
+    renderer.setAnimationLoop(run ? frame : null);
+  };
+  const io = new IntersectionObserver(([entry]) => { visible = entry.isIntersecting; updateLoop(); });
+  io.observe(container);
+  document.addEventListener('visibilitychange', updateLoop);
+
+  resize();
+  updateLoop();
+
+  return {
+    destroy() {
+      renderer.setAnimationLoop(null);
+      io.disconnect();
+      ro.disconnect();
+      document.removeEventListener('visibilitychange', updateLoop);
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerdown', onDown);
+      quad.geometry.dispose();
+      material.dispose();
+      renderer.dispose();
+      renderer.domElement.remove();
+    }
+  };
+}
+
+mount(document.querySelector('[data-fx]'));
+</script>
+</body>
+</html>

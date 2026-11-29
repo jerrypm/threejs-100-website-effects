@@ -1,0 +1,458 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>064 · Curved Gallery</title>
+<!--
+@title Curved Gallery
+@category Cards & Galleries
+@use Museum or exhibition page, a virtual walk along a curved gallery wall with wall labels
+@prompt Create a virtual exhibition for a museum website in Three.js: nine framed paintings hang inside a curved gallery wall that the visitor slides along. Bend every PlaneGeometry onto the cylinder, paint the artworks with their frames on 2D canvases (stand-ins for the real collection images), and bake spotlight pools and frame shadows into one wide wall CanvasTexture; a ShaderMaterial adds a picture light and dims off-centre works, and a plank floor turns with the wall. Drag with inertia and snap (touch-action: pan-y), sideways trackpad scroll, arrow keys, a click, HTML prev/next buttons or a range slider; the HTML wall label follows the centred work. Make it website-ready: mount it into a container element with a ResizeObserver, cap the pixel ratio, pause rendering when it is off-screen or the tab is hidden, show a still frame for prefers-reduced-motion, and return a destroy() function that cleans everything up. One HTML file, Three.js from a CDN import map, no external assets.
+@tech Cylinder-bent PlaneGeometry, baked lighting in a wide CanvasTexture, ShaderMaterial picture light, inertia + snap scrolling, Raycaster picking
+@stat 9 paintings + wall + floor, 11 draw calls, 1,062 vertices
+@controls Drag or swipe sideways along the wall · Click a painting to centre it · Prev/next, slider and arrow keys
+-->
+<style>
+  :root { --bg: #151b21; --ink: #f1ece2; --muted: #a59f93; --gold: #d8b36a; --line: rgba(241,236,226,.16); --panel: #1c242b; }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; background: var(--bg); color: var(--ink); font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+  a { color: inherit; text-decoration: none; }
+  button, input { font: inherit; color: inherit; }
+
+  .nav { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 20px clamp(16px, 4vw, 48px); border-bottom: 1px solid var(--line); }
+  .logo { font-family: ui-serif, Georgia, serif; font-size: 20px; letter-spacing: .02em; display: flex; align-items: center; gap: 12px; }
+  .logo i { width: 26px; height: 26px; display: block; border: 2px solid var(--ink); border-radius: 50% 50% 0 0; }
+  .links { display: flex; gap: 26px; font-size: 14px; color: var(--muted); }
+  .links a:hover, .links a[aria-current] { color: var(--ink); }
+  .tix { background: var(--gold); color: #1b1610; padding: 10px 16px; border-radius: 4px; font-weight: 700; font-size: 14px; }
+
+  .exhibit { position: relative; }
+  .intro { position: absolute; z-index: 2; top: 0; left: 0; right: 0; padding: 26px clamp(16px, 4vw, 48px) 60px; background: linear-gradient(rgba(14,19,23,.82), rgba(14,19,23,.45) 60%, rgba(14,19,23,0)); display: flex; justify-content: space-between; align-items: flex-start; gap: 24px; pointer-events: none; }
+  .eyebrow { font-size: 12px; letter-spacing: .2em; text-transform: uppercase; color: var(--gold); margin: 0 0 10px; font-weight: 600; }
+  h1 { font-family: ui-serif, Georgia, serif; font-weight: 500; font-size: clamp(1.8rem, 3.3vw, 2.7rem); line-height: 1.06; letter-spacing: -0.01em; margin: 0; max-width: 21ch; text-shadow: 0 2px 20px rgba(0,0,0,.5); }
+  .when { text-align: right; font-size: 14px; color: var(--muted); line-height: 1.6; text-shadow: 0 2px 12px rgba(0,0,0,.6); }
+  .when b { color: var(--ink); font-weight: 600; display: block; }
+
+  .stage { position: relative; height: clamp(460px, 74vh, 760px); touch-action: pan-y; cursor: grab; outline: none; }
+  .stage:active { cursor: grabbing; }
+  .stage canvas { display: block; width: 100%; height: 100%; }
+  .stage:focus-visible { box-shadow: inset 0 0 0 2px var(--gold); }
+
+  .bar { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 24px 40px; align-items: center; padding: 22px clamp(16px, 4vw, 48px) 44px; border-top: 1px solid var(--line); }
+  .label { display: grid; grid-template-columns: auto 1fr; gap: 4px 18px; align-items: baseline; }
+  .label .no { grid-row: span 3; font-family: ui-monospace, Menlo, Consolas, monospace; color: var(--gold); font-size: 13px; padding-top: 6px; }
+  .label h2 { margin: 0; font-family: ui-serif, Georgia, serif; font-weight: 500; font-style: italic; font-size: clamp(1.3rem, 2.2vw, 1.7rem); }
+  .label .artist { font-size: 15px; }
+  .label .medium { font-size: 13px; color: var(--muted); }
+  .nav2 { display: flex; align-items: center; gap: 14px; }
+  .nav2 button { width: 46px; height: 46px; border-radius: 50%; border: 1px solid var(--line); background: var(--panel); cursor: pointer; display: grid; place-items: center; }
+  .nav2 button:hover { border-color: rgba(241,236,226,.4); }
+  .nav2 button:disabled { opacity: .35; cursor: default; }
+  .nav2 svg { width: 18px; height: 18px; stroke: currentColor; fill: none; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+  .scrub { display: flex; flex-direction: column; gap: 6px; font-size: 12px; color: var(--muted); }
+  input[type=range] { width: 220px; accent-color: var(--gold); }
+  a:focus-visible, button:focus-visible, input:focus-visible { outline: 2px solid var(--gold); outline-offset: 3px; }
+
+  @media (max-width: 760px) {
+    .links { display: none; }
+    .when { display: none; }
+    .logo { font-size: 17px; gap: 9px; white-space: nowrap; }
+    .logo i { width: 22px; height: 22px; }
+    .tix { padding: 9px 12px; white-space: nowrap; }
+    .stage { height: 520px; }
+    .bar { grid-template-columns: 1fr; }
+    .nav2 { flex-wrap: wrap; }
+    input[type=range] { width: 100%; }
+    .scrub { flex: 1 1 100%; order: 3; }
+  }
+</style>
+</head>
+<body>
+<nav class="nav" aria-label="Main">
+  <a class="logo" href="#"><i></i>Halden Museum of Art</a>
+  <div class="links"><a href="#" aria-current="page">Exhibitions</a><a href="#">Collection</a><a href="#">Visit</a><a href="#">Members</a></div>
+  <a class="tix" href="#">Book tickets</a>
+</nav>
+
+<section class="exhibit" aria-labelledby="ex-title">
+  <div class="intro">
+    <div>
+      <p class="eyebrow">Hall 3 · Now showing</p>
+      <h1 id="ex-title">Quiet Geometries: the modern room, 1921–1968</h1>
+    </div>
+    <p class="when"><b>Until 14 March 2027</b>Tue–Sun · 10:00–18:00<br>Free for members</p>
+  </div>
+
+  <div class="stage" data-fx tabindex="0" role="group" aria-roledescription="gallery" aria-label="Curved gallery wall. Use left and right arrow keys to walk along the wall."></div>
+
+  <div class="bar">
+    <div class="label" aria-live="polite">
+      <span class="no" id="no">03/09</span>
+      <h2 id="art-title">Small Dreams of a Circle</h2>
+      <span class="artist" id="art-artist">Ines Albrecht, 1926</span>
+      <span class="medium" id="art-medium">Oil on board · 70 × 98 cm · Bequest of R. Holm</span>
+    </div>
+    <div class="nav2">
+      <button type="button" id="prev" aria-label="Previous painting"><svg viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7"/></svg></button>
+      <button type="button" id="next" aria-label="Next painting"><svg viewBox="0 0 24 24"><path d="M9 5l7 7-7 7"/></svg></button>
+      <label class="scrub">Walk the wall<input type="range" id="scrub" min="0" max="8" step="0.01" value="2" aria-valuetext="Small Dreams of a Circle"></label>
+    </div>
+  </div>
+</section>
+
+<script type="importmap">
+{
+  "imports": {
+    "three": "https://cdn.jsdelivr.net/npm/three@0.186.1/build/three.module.js",
+    "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.186.1/examples/jsm/"
+  }
+}
+</script>
+
+<script type="module">
+import * as THREE from 'three';
+
+/* ---------- The collection (invented) and painting generator: stand-ins for real collection images ---------- */
+const WORKS = [
+  { title: 'Composition with Three Reds', artist: 'Hedda Lorne, 1929', medium: 'Oil on canvas · 92 × 92 cm · Gift of the Aalto Family', kind: 'grid', w: 2.2, h: 2.2, frame: 'white' },
+  { title: 'Two Fields, Ochre', artist: 'Matteo Varga, 1958', medium: 'Oil on linen · 180 × 140 cm · Museum purchase', kind: 'field', w: 2.1, h: 2.7, frame: 'oak' },
+  { title: 'Small Dreams of a Circle', artist: 'Ines Albrecht, 1926', medium: 'Oil on board · 70 × 98 cm · Bequest of R. Holm', kind: 'circles', w: 3.0, h: 2.15, frame: 'black' },
+  { title: 'Harbour at Noon', artist: 'Okon Bryce, 1934', medium: 'Oil on canvas · 81 × 100 cm · On loan from a private collection', kind: 'facets', w: 2.7, h: 2.2, frame: 'gold' },
+  { title: 'Cut-outs for a Summer Room', artist: 'Lise Tamm, 1952', medium: 'Gouache on paper, cut and pasted · 120 × 160 cm', kind: 'cutouts', w: 2.1, h: 2.75, frame: 'white' },
+  { title: 'Study in Concentric Blue', artist: 'Rafael Oduya, 1961', medium: 'Acrylic on masonite · 76 × 76 cm · Museum purchase', kind: 'squares', w: 2.0, h: 2.0, frame: 'oak' },
+  { title: 'Dune, Seven Bands', artist: 'Wren Halvorsen, 1966', medium: 'Acrylic on canvas · 100 × 150 cm · Gift of the artist', kind: 'bands', w: 3.1, h: 2.1, frame: 'black' },
+  { title: 'Night Garden', artist: 'Saski Mendel, 1947', medium: 'Oil on canvas · 110 × 90 cm · Bequest of A. Strand', kind: 'dots', w: 2.2, h: 2.65, frame: 'gold' },
+  { title: 'Red Arc over Water', artist: 'Tomo Ishiba, 1968', medium: 'Acrylic on canvas · 120 × 120 cm · Museum purchase', kind: 'arc', w: 2.4, h: 2.4, frame: 'white' }
+];
+function rng(seed) { let a = seed >>> 0; return () => { a = (a + 0x6D2B79F5) | 0; let t = Math.imul(a ^ (a >>> 15), 1 | a); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; }; }
+
+function paintWork(i) {
+  const wk = WORKS[i], r = rng(400 + i * 97);
+  const PX = 240;                                   // pixels per world unit
+  const W = Math.round(wk.w * PX), H = Math.round(wk.h * PX);
+  const c = document.createElement('canvas'); c.width = W; c.height = H;
+  const g = c.getContext('2d');
+  // frame + mat
+  const fw = 16, mat = wk.frame === 'white' ? 30 : 0;
+  const frameCol = { white: ['#f3efe6', '#d8d2c6'], oak: ['#a07445', '#6f4b28'], black: ['#26262a', '#0d0d10'], gold: ['#d9b46a', '#8c6a2c'] }[wk.frame];
+  const fg = g.createLinearGradient(0, 0, W, H); fg.addColorStop(0, frameCol[0]); fg.addColorStop(1, frameCol[1]);
+  g.fillStyle = fg; g.fillRect(0, 0, W, H);
+  g.fillStyle = 'rgba(0,0,0,.25)'; g.fillRect(fw - 3, fw - 3, W - fw * 2 + 6, H - fw * 2 + 6);
+  if (mat) { g.fillStyle = '#f7f4ee'; g.fillRect(fw, fw, W - fw * 2, H - fw * 2); }
+  const x0 = fw + mat, y0 = fw + mat, w = W - (fw + mat) * 2, h = H - (fw + mat) * 2;
+  g.save(); g.beginPath(); g.rect(x0, y0, w, h); g.clip(); g.translate(x0, y0);
+
+  const fill = (col, x, y, ww, hh) => { g.fillStyle = col; g.fillRect(x, y, ww, hh); };
+  switch (wk.kind) {
+    case 'grid': {
+      fill('#f2eee3', 0, 0, w, h);
+      const xs = [0, .22, .64, .8, 1].map(v => v * w), ys = [0, .3, .58, .86, 1].map(v => v * h);
+      fill('#c8302a', xs[1], 0, xs[2] - xs[1], ys[1]); fill('#c8302a', 0, ys[2], xs[1], ys[3] - ys[2]); fill('#c8302a', xs[3], ys[3], w - xs[3], h - ys[3]);
+      fill('#f0c419', xs[2], ys[2], xs[3] - xs[2], ys[3] - ys[2]); fill('#1d4fa0', 0, 0, xs[1], ys[1]);
+      g.fillStyle = '#141414'; [xs[1], xs[2], xs[3]].forEach(x => g.fillRect(x - 5, 0, 10, h)); [ys[1], ys[2], ys[3]].forEach(y => g.fillRect(0, y - 5, w, 10));
+      break; }
+    case 'field': {
+      fill('#b4572b', 0, 0, w, h);
+      const blob = (y, hh, col) => { g.save(); g.filter = 'blur(6px)'; fill(col, w * .08, y, w * .84, hh); g.restore(); };
+      blob(h * .07, h * .46, '#e3a83c'); blob(h * .6, h * .32, '#5c2416');
+      break; }
+    case 'circles': {
+      const lg = g.createLinearGradient(0, 0, w, h); lg.addColorStop(0, '#efe2c4'); lg.addColorStop(1, '#d9c39a'); g.fillStyle = lg; g.fillRect(0, 0, w, h);
+      const C = [['#1e3d73', .3, .45, .2], ['#d9442b', .62, .3, .12], ['#e8b923', .72, .64, .16], ['#2a2a2a', .48, .7, .06], ['#3c8a6e', .16, .78, .08]];
+      C.forEach(([col, x, y, rr]) => { g.fillStyle = col; g.globalAlpha = .9; g.beginPath(); g.arc(x * w, y * h, rr * w, 0, 7); g.fill(); g.globalAlpha = 1; g.strokeStyle = '#1b1b1b'; g.lineWidth = 2; g.beginPath(); g.arc(x * w, y * h, rr * w * 1.15, 0, 7); g.stroke(); });
+      g.strokeStyle = '#1b1b1b'; g.lineWidth = 3; for (let k = 0; k < 6; k++) { g.beginPath(); g.moveTo(r() * w, r() * h); g.lineTo(r() * w, r() * h); g.stroke(); }
+      g.lineWidth = 2; g.beginPath(); for (let x = 0; x < w; x += 4) g.lineTo(x, h * .88 + Math.sin(x * .05) * 8); g.stroke();
+      break; }
+    case 'facets': {
+      fill('#7ea3b8', 0, 0, w, h);
+      const P = ['#e7d6b0', '#c98d4f', '#55707f', '#9fb9c4', '#2f4250', '#d7b77c', '#a4643a'];
+      for (let k = 0; k < 26; k++) { g.fillStyle = P[k % P.length]; g.globalAlpha = .82; g.beginPath(); const cx = r() * w, cy = r() * h, s = 40 + r() * 120; g.moveTo(cx, cy - s * r()); g.lineTo(cx + s, cy + s * (r() - .5)); g.lineTo(cx - s * r(), cy + s); g.closePath(); g.fill(); }
+      g.globalAlpha = 1; g.strokeStyle = 'rgba(30,30,30,.6)'; g.lineWidth = 2;
+      for (let k = 0; k < 9; k++) { g.beginPath(); g.moveTo(r() * w, 0); g.lineTo(r() * w, h); g.stroke(); }
+      g.fillStyle = '#f2ead7'; g.beginPath(); g.moveTo(w * .55, h * .2); g.lineTo(w * .58, h * .62); g.lineTo(w * .42, h * .62); g.fill();
+      break; }
+    case 'cutouts': {
+      fill('#1f4fa8', 0, 0, w, h);
+      const leaf = (x, y, s, rot, col) => { g.save(); g.translate(x, y); g.rotate(rot); g.fillStyle = col; g.beginPath(); g.moveTo(0, -s);
+        for (let k = 0; k <= 10; k++) { const a = k / 10 * Math.PI; g.quadraticCurveTo(Math.sin(a) * s * .7 + (k % 2 ? s * .25 : 0), -s + k * s * .2, Math.sin(a) * s * .4, -s + (k + .5) * s * .2); }
+        for (let k = 10; k >= 0; k--) { const a = k / 10 * Math.PI; g.quadraticCurveTo(-Math.sin(a) * s * .7 - (k % 2 ? s * .25 : 0), -s + k * s * .2, -Math.sin(a) * s * .4, -s + (k - .5) * s * .2); }
+        g.fill(); g.restore(); };
+      leaf(w * .3, h * .3, w * .22, -.3, '#f4efe2'); leaf(w * .72, h * .55, w * .26, .4, '#f2b632'); leaf(w * .36, h * .78, w * .18, .9, '#e2553b'); leaf(w * .78, h * .16, w * .12, -.8, '#f4efe2');
+      break; }
+    case 'squares': {
+      const cols = ['#173a6b', '#2c5f9e', '#5e93c9', '#a9c9e6'];
+      cols.forEach((col, k) => { const inset = k * w * .12; fill(col, inset, inset * 1.25, w - inset * 2, h - inset * 1.9); });
+      break; }
+    case 'bands': {
+      const cols = ['#f2dcb3', '#e9b97a', '#d98b52', '#b8613a', '#8c432d', '#5d2e25', '#2e1a1a'];
+      cols.forEach((col, k) => { g.fillStyle = col; g.beginPath(); g.moveTo(0, h); for (let x = 0; x <= w; x += 6) g.lineTo(x, h * (k / 7) + Math.sin(x / w * 5 + k * .6) * h * .05); g.lineTo(w, h); g.fill(); });
+      break; }
+    case 'dots': {
+      fill('#0e1a17', 0, 0, w, h);
+      for (let k = 0; k < 1500; k++) { const x = r() * w, y = r() * h; const v = Math.sin(x * .02) + Math.cos(y * .018) + r() * .8; const col = v > 1.2 ? '#e9c46a' : v > .4 ? '#2a9d8f' : v > -.2 ? '#e76f51' : '#264653'; g.fillStyle = col; g.beginPath(); g.arc(x, y, 2 + r() * 3.5, 0, 7); g.fill(); }
+      break; }
+    case 'arc': {
+      fill('#ece4d4', 0, 0, w, h); fill('#2b4c6f', 0, h * .62, w, h * .38);
+      g.strokeStyle = '#c63a2c'; g.lineWidth = w * .12; g.beginPath(); g.arc(w * .5, h * .62, w * .32, Math.PI, 0); g.stroke();
+      g.fillStyle = 'rgba(198,58,44,.35)'; for (let k = 0; k < 5; k++) g.fillRect(w * .12 + k * 6, h * (.66 + k * .06), w * .24 - k * 12, 6); for (let k = 0; k < 5; k++) g.fillRect(w * .64 + k * 6, h * (.66 + k * .06), w * .24 - k * 12, 6);
+      break; }
+  }
+  // canvas texture: subtle weave
+  g.globalAlpha = .05; g.fillStyle = '#000'; for (let y = 0; y < h; y += 3) g.fillRect(0, y, w, 1); g.globalAlpha = 1;
+  g.restore();
+  return c;
+}
+
+/**
+ * Curved gallery wall.
+ * Usage: const g = mount(el, { radius, onChange(i) }); g.goTo(3); g.setPosition(2.5); later g.destroy();
+ */
+function mount(container, { radius = 7.5, gap = 1.25, wallColor = '#26323b', start = 2, onChange = () => {}, onMove = () => {} } = {}) {
+  const reduceMotion = matchMedia('(prefers-reduced-motion: reduce)').matches;
+  const N = WORKS.length, R = radius, CY = 2.35;
+
+  const renderer = new THREE.WebGLRenderer({ antialias: true });
+  renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+  renderer.setClearColor('#151b21', 1);
+  container.appendChild(renderer.domElement);
+  const scene = new THREE.Scene();
+  const camera = new THREE.PerspectiveCamera(32, 1, 0.1, 60);
+  const world = new THREE.Group();
+  scene.add(world);
+
+  // bend a plane (local x = arc length) onto the inside of the cylinder
+  const bend = (geo, rr) => { const p = geo.attributes.position; for (let k = 0; k < p.count; k++) { const a = p.getX(k) / rr; p.setXYZ(k, Math.sin(a) * rr, p.getY(k), -Math.cos(a) * rr); } geo.computeBoundingSphere(); return geo; };
+
+  // arc positions (centre of each painting) along the wall
+  const s = []; let acc = 0;
+  WORKS.forEach((wk, i) => { if (i) acc += WORKS[i - 1].w / 2 + gap + wk.w / 2; s.push(acc); });
+  const sMin = s[0], sMax = s[N - 1];
+
+  // ---- wall: a full cylinder band with baked light pools + frame shadows ----
+  const RW = R + 0.06, wallLen = Math.PI * 2 * RW, wallH = 7.2, mid = (sMin + sMax) / 2;
+  const wallCanvas = document.createElement('canvas'); wallCanvas.width = 4096; wallCanvas.height = 640;
+  {
+    const g = wallCanvas.getContext('2d'), WW = wallCanvas.width, WH = wallCanvas.height, kx = WW / wallLen, ky = WH / wallH;
+    const lg = g.createLinearGradient(0, 0, 0, WH); lg.addColorStop(0, '#0e1317'); lg.addColorStop(.35, wallColor); lg.addColorStop(.955, wallColor); lg.addColorStop(.956, '#11171c'); lg.addColorStop(1, '#0d1216');
+    g.fillStyle = lg; g.fillRect(0, 0, WW, WH);
+    g.fillStyle = 'rgba(255,214,150,.10)'; g.fillRect(0, WH * .07, WW, 3);                       // light cove line
+    WORKS.forEach((wk, i) => {
+      const cx = (((s[i] - mid) / R) / (Math.PI * 2) + 0.5) * WW, cy = WH - CY * ky;
+      // warm light pool from the ceiling spot
+      g.save(); g.translate(cx, cy - wk.h * ky * .25); g.scale(1, 1.55);
+      const rg = g.createRadialGradient(0, 0, 0, 0, 0, wk.w * kx * 1.0);
+      rg.addColorStop(0, 'rgba(255,222,170,.34)'); rg.addColorStop(.55, 'rgba(255,210,150,.12)'); rg.addColorStop(1, 'rgba(255,210,150,0)');
+      g.fillStyle = rg; g.beginPath(); g.arc(0, 0, wk.w * kx * 1.0, 0, 7); g.fill(); g.restore();
+      // soft frame shadow, cast down and slightly right
+      g.save(); g.filter = 'blur(10px)'; g.fillStyle = 'rgba(0,0,0,.55)';
+      g.fillRect(cx - wk.w * kx / 2 + 4, cy - wk.h * ky / 2 + 14, wk.w * kx, wk.h * ky); g.restore();
+    });
+    // plaster noise
+    const r = rng(3), img = g.getImageData(0, 0, WW, WH), d = img.data;
+    for (let p = 0; p < d.length; p += 4) { const n = (r() - .5) * 7; d[p] += n; d[p + 1] += n; d[p + 2] += n; }
+    g.putImageData(img, 0, 0);
+  }
+  const wallTex = new THREE.CanvasTexture(wallCanvas); wallTex.colorSpace = THREE.SRGBColorSpace; wallTex.anisotropy = 8;
+  const wallGeo = bend(new THREE.PlaneGeometry(wallLen, wallH, 256, 1), RW);
+  wallGeo.translate(0, wallH / 2, 0);
+  const wallMat = new THREE.MeshBasicMaterial({ map: wallTex });
+  const wall = new THREE.Mesh(wallGeo, wallMat);
+  wall.rotation.y = -mid / R;                  // canvas centre sits behind the middle of the hang
+  world.add(wall);
+
+  // ---- floor: plank texture on a disc that turns with the wall ----
+  const floorCanvas = document.createElement('canvas'); floorCanvas.width = 1024; floorCanvas.height = 1024;
+  {
+    const g = floorCanvas.getContext('2d'), r = rng(9);
+    g.fillStyle = '#1c1612'; g.fillRect(0, 0, 1024, 1024);
+    for (let y = 0; y < 1024; y += 64) { let x = -r() * 400; while (x < 1024) { const len = 380 + r() * 420; const v = 52 + r() * 12;
+      const lg = g.createLinearGradient(0, y, 0, y + 62); lg.addColorStop(0, `rgb(${v + 30},${v + 16},${v})`); lg.addColorStop(1, `rgb(${v + 18},${v + 8},${v - 6})`);
+      g.fillStyle = lg; g.fillRect(x + 1, y + 1, len - 2, 62); x += len; } }
+    g.globalAlpha = .05; for (let k = 0; k < 1400; k++) { g.fillStyle = '#000'; g.fillRect(r() * 1024, r() * 1024, 40 + r() * 120, 1); } g.globalAlpha = 1;
+  }
+  const floorTex = new THREE.CanvasTexture(floorCanvas); floorTex.colorSpace = THREE.SRGBColorSpace; floorTex.wrapS = floorTex.wrapT = THREE.RepeatWrapping; floorTex.repeat.set(3, 3); floorTex.anisotropy = 8;
+  const floorGeo = new THREE.CircleGeometry(R + 0.1, 96);
+  const floorMat = new THREE.ShaderMaterial({
+    uniforms: { uTex: { value: floorTex }, uR: { value: R } },
+    vertexShader: `varying vec2 vUv; varying vec3 vW; void main(){ vUv = uv * 3.0; vW = (modelMatrix * vec4(position,1.0)).xyz; gl_Position = projectionMatrix * viewMatrix * vec4(vW,1.0); }`,
+    fragmentShader: `uniform sampler2D uTex; uniform float uR; varying vec2 vUv; varying vec3 vW;
+      void main(){ vec3 col = texture2D(uTex, vUv).rgb;
+        float d = length(vW.xz); float nearWall = smoothstep(uR - 2.5, uR, d);
+        col *= 0.5 + nearWall * 0.45;                        // light spilling down the wall
+        col *= 0.35 + 0.65 * smoothstep(-2.0, 5.0, -vW.z);    // darker towards the viewer
+        gl_FragColor = vec4(col, 1.0);
+        #include <colorspace_fragment>
+      }`
+  });
+  const floor = new THREE.Mesh(floorGeo, floorMat);
+  floor.rotation.x = -Math.PI / 2;
+  world.add(floor);
+
+  // ---- paintings ----
+  const paintVS = /* glsl */`
+    varying vec2 vUv; varying float vX;
+    void main() { vUv = uv; vec4 w = modelMatrix * vec4(position, 1.0); vX = w.x; gl_Position = projectionMatrix * viewMatrix * w; }`;
+  const paintFS = /* glsl */`
+    uniform sampler2D uTex; uniform float uHover, uFocusW;
+    varying vec2 vUv; varying float vX;
+    void main() {
+      vec3 col = texture2D(uTex, vUv).rgb;
+      float light = 0.72 + 0.42 * exp(-pow((vUv.y - 1.05) * 1.6, 2.0)) * (1.0 - pow(abs(vUv.x - 0.5) * 1.4, 2.0));
+      float focus = mix(0.55, 1.0, exp(-pow(vX / uFocusW, 2.0)));
+      col *= light * focus * (1.0 + uHover * 0.12);
+      gl_FragColor = vec4(col, 1.0);
+      #include <colorspace_fragment>
+    }`;
+  const paintings = WORKS.map((wk, i) => {
+    const tex = new THREE.CanvasTexture(paintWork(i)); tex.colorSpace = THREE.SRGBColorSpace; tex.anisotropy = 8;
+    const geo = bend(new THREE.PlaneGeometry(wk.w, wk.h, 24, 1), R - 0.02);
+    const mat = new THREE.ShaderMaterial({ uniforms: { uTex: { value: tex }, uHover: { value: 0 }, uFocusW: { value: 5 } }, vertexShader: paintVS, fragmentShader: paintFS });
+    const mesh = new THREE.Mesh(geo, mat);
+    mesh.position.y = CY; mesh.rotation.y = -s[i] / R; mesh.userData.index = i;
+    world.add(mesh);
+    return { tex, geo, mat, mesh };
+  });
+
+  // ---- state & motion ----
+  let pos = start, target = start, vel = 0, dragging = false, current = -1, hovered = -1;
+  const sAt = p => { const i = Math.max(0, Math.min(N - 1, Math.floor(p))); const f = Math.max(0, Math.min(1, p - i)); return i < N - 1 ? s[i] + (s[i + 1] - s[i]) * f : s[N - 1]; };
+  const render = () => {
+    world.rotation.y = sAt(pos) / R;
+    const i = Math.round(Math.max(0, Math.min(N - 1, pos)));
+    if (i !== current) { current = i; onChange(i); }
+    onMove(pos);
+    renderer.render(scene, camera);
+  };
+  let pending = 0;
+  const kick = () => { if (!running && !pending) pending = requestAnimationFrame(() => { pending = 0; if (reduceMotion) pos = target; render(); }); };
+  const clampP = p => Math.max(0, Math.min(N - 1, p));
+  const goTo = i => { target = clampP(Math.round(i)); vel = 0; kick(); };
+
+  // ---- layout ----
+  const resize = () => {
+    const w = Math.max(1, container.clientWidth), h = Math.max(1, container.clientHeight);
+    renderer.setSize(w, h, false);
+    camera.aspect = w / h;
+    const tanV = Math.tan(THREE.MathUtils.degToRad(camera.fov / 2));
+    // distance so the front painting fills ~46% of the height, or ~72% of the width on narrow screens
+    const dV = 2.9 / (2 * tanV * 0.46), dW = 3.1 / (2 * tanV * camera.aspect * 0.78);
+    const d = Math.max(dV, dW);
+    camera.position.set(0, CY + 0.3, d - R);
+    camera.lookAt(0, CY + 0.32, -R);
+    camera.updateProjectionMatrix();
+    paintings.forEach(p => p.mat.uniforms.uFocusW.value = Math.max(3.2, d * tanV * camera.aspect * 1.1));
+    render();
+  };
+  const ro = new ResizeObserver(resize);
+  ro.observe(container);
+
+  // ---- input ----
+  const raycaster = new THREE.Raycaster(), ndc = new THREE.Vector2();
+  const pick = e => { const r = container.getBoundingClientRect(); ndc.set(((e.clientX - r.left) / r.width) * 2 - 1, -((e.clientY - r.top) / r.height) * 2 + 1); raycaster.setFromCamera(ndc, camera); const hit = raycaster.intersectObjects(paintings.map(p => p.mesh))[0]; return hit ? hit.object.userData.index : -1; };
+  let pid = null, lx = 0, lt = 0, moved = 0;
+  const unitsPerPx = () => 1 / Math.max(240, container.clientWidth * 0.32);
+  const down = e => { if (e.button !== undefined && e.button !== 0) return; dragging = true; pid = e.pointerId; lx = e.clientX; lt = performance.now(); moved = 0; vel = 0; container.setPointerCapture(pid); };
+  const move = e => {
+    if (!dragging) { if (e.pointerType === 'mouse') { const h = pick(e); if (h !== hovered) { hovered = h; paintings.forEach((p, k) => p.mat.uniforms.uHover.value = k === h ? 1 : 0); container.style.cursor = h >= 0 ? 'pointer' : ''; kick(); } } return; }
+    if (e.pointerId !== pid) return;
+    const dx = e.clientX - lx, now = performance.now();
+    const dp = -dx * unitsPerPx();
+    let np = pos + dp; if (np < 0 || np > N - 1) np = pos + dp * 0.35;   // rubber band at the ends
+    pos = target = Math.max(-0.4, Math.min(N - 0.6, np));
+    vel = dp / Math.max(0.008, (now - lt) / 1000);
+    lx = e.clientX; lt = now; moved += Math.abs(dx);
+    kick();
+  };
+  const up = e => {
+    if (!dragging || e.pointerId !== pid) return;
+    dragging = false; try { container.releasePointerCapture(pid); } catch (_) {}
+    if (moved < 6) { const h = pick(e); if (h >= 0) goTo(h); return; }
+    if (performance.now() - lt > 90) vel = 0;
+    target = clampP(Math.round(pos + THREE.MathUtils.clamp(vel * 0.3, -2, 2)));
+    kick();
+  };
+  const leave = () => { if (hovered !== -1) { hovered = -1; paintings.forEach(p => p.mat.uniforms.uHover.value = 0); kick(); } };
+  let wheelTimer = 0;
+  const wheel = e => {
+    if (Math.abs(e.deltaX) <= Math.abs(e.deltaY)) return;          // vertical wheel keeps scrolling the page
+    e.preventDefault();
+    pos = target = clampP(pos + e.deltaX * 0.004);
+    clearTimeout(wheelTimer); wheelTimer = setTimeout(() => { target = clampP(Math.round(pos)); kick(); }, 160);
+    kick();
+  };
+  const key = e => { if (e.key === 'ArrowLeft') { e.preventDefault(); goTo(target - 1); } else if (e.key === 'ArrowRight') { e.preventDefault(); goTo(target + 1); } };
+  container.addEventListener('pointerdown', down);
+  container.addEventListener('pointermove', move);
+  container.addEventListener('pointerup', up);
+  container.addEventListener('pointercancel', up);
+  container.addEventListener('pointerleave', leave);
+  container.addEventListener('wheel', wheel, { passive: false });
+  container.addEventListener('keydown', key);
+
+  // ---- loop ----
+  let last = performance.now(), visible = true, running = false;
+  const frame = now => {
+    const dt = Math.min((now - last) / 1000, 0.1); last = now;
+    if (!dragging) pos += (target - pos) * Math.min(1, dt * 5);
+    render();
+  };
+  const updateLoop = () => {
+    const run = visible && !document.hidden && !reduceMotion;
+    if (run && !running) last = performance.now();
+    running = run;
+    renderer.setAnimationLoop(run ? frame : null);
+  };
+  const io = new IntersectionObserver(([entry]) => { visible = entry.isIntersecting; updateLoop(); });
+  io.observe(container);
+  document.addEventListener('visibilitychange', updateLoop);
+
+  resize();
+  updateLoop();
+
+  return {
+    goTo, get index() { return Math.round(target); },
+    setPosition(p) { pos = target = clampP(p); kick(); },
+    settle() { target = clampP(Math.round(pos)); kick(); },
+    destroy() {
+      renderer.setAnimationLoop(null);
+      cancelAnimationFrame(pending); clearTimeout(wheelTimer);
+      io.disconnect(); ro.disconnect();
+      document.removeEventListener('visibilitychange', updateLoop);
+      container.removeEventListener('pointerdown', down);
+      container.removeEventListener('pointermove', move);
+      container.removeEventListener('pointerup', up);
+      container.removeEventListener('pointercancel', up);
+      container.removeEventListener('pointerleave', leave);
+      container.removeEventListener('wheel', wheel);
+      container.removeEventListener('keydown', key);
+      paintings.forEach(p => { p.tex.dispose(); p.geo.dispose(); p.mat.dispose(); });
+      wallGeo.dispose(); wallMat.dispose(); wallTex.dispose(); floorGeo.dispose(); floorMat.dispose(); floorTex.dispose();
+      renderer.dispose();
+      renderer.domElement.remove();
+    }
+  };
+}
+
+const $ = id => document.getElementById(id);
+const scrub = $('scrub');
+let scrubbing = false;
+const gallery = mount(document.querySelector('[data-fx]'), {
+  onChange(i) {
+    const wk = WORKS[i];
+    $('no').textContent = `${String(i + 1).padStart(2, '0')}/${String(WORKS.length).padStart(2, '0')}`;
+    $('art-title').textContent = wk.title;
+    $('art-artist').textContent = wk.artist;
+    $('art-medium').textContent = wk.medium;
+    scrub.setAttribute('aria-valuetext', `${wk.title}, ${wk.artist}`);
+    $('prev').disabled = i === 0; $('next').disabled = i === WORKS.length - 1;
+  },
+  onMove(p) { if (!scrubbing) scrub.value = String(p); }
+});
+$('prev').addEventListener('click', () => gallery.goTo(gallery.index - 1));
+$('next').addEventListener('click', () => gallery.goTo(gallery.index + 1));
+scrub.addEventListener('input', () => { scrubbing = true; gallery.setPosition(parseFloat(scrub.value)); });
+scrub.addEventListener('change', () => { scrubbing = false; gallery.settle(); });
+</script>
+</body>
+</html>

@@ -1,0 +1,511 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>073 · Integration Graph</title>
+<!--
+@title Integration Graph
+@category Data & SaaS Visuals
+@use Integrations or marketplace page, the hero visual that shows every connector around the product
+@prompt Build a force-directed 3D integration graph for a workflow SaaS integrations page in Three.js, dark graphite theme. Read fictional connectors (name, category, daily syncs) and links from mount() options and run a small spring-and-repulsion simulation, pre-settled so the first frame is laid out, hub in the centre. Nodes are one InstancedMesh with a fresnel ShaderMaterial, colored by category, sphere area matching daily syncs; links are a dynamic LineSegments buffer with Points pulses flowing to the hub. Names are HTML labels placed with Vector3.project. Tap a node for a detail card, drag a node to pull the graph, drag empty space to rotate. Make it website-ready: mount it into a container element with a ResizeObserver, cap the pixel ratio, pause rendering when it is off-screen or the tab is hidden, show a still frame for prefers-reduced-motion, and return a destroy() function that cleans everything up. One HTML file, Three.js from a CDN import map, no external assets.
+@tech Force-directed layout in JS, InstancedMesh with fresnel ShaderMaterial, dynamic LineSegments, Points pulses, Vector3.project HTML labels
+@stat 23 nodes in 1 instanced draw call, 34 links, 68 pulse points, 3 draw calls
+@controls Tap or click a node for details · Drag a node to pull the graph · Drag empty space to rotate · Legend buttons dim other categories
+-->
+<style>
+  :root { --bg: #0d0f12; --panel: #15181d; --ink: #f1f2f4; --muted: #9aa0ab; --line: rgba(255,255,255,.1); --accent: #c7f36b; }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; background: var(--bg); color: var(--ink); font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+  a { color: inherit; text-decoration: none; }
+  .page { overflow: hidden; background:
+    radial-gradient(800px 520px at 50% 62%, rgba(57,135,229,.12), rgba(57,135,229,0) 70%),
+    linear-gradient(rgba(255,255,255,.025) 1px, transparent 1px) 0 0 / 40px 40px,
+    linear-gradient(90deg, rgba(255,255,255,.025) 1px, transparent 1px) 0 0 / 40px 40px, var(--bg); }
+  .nav { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 20px clamp(16px, 5vw, 64px); }
+  .logo { font-weight: 800; letter-spacing: -0.02em; font-size: 18px; display: flex; align-items: center; gap: 10px; }
+  .logo i { width: 22px; height: 22px; display: block; border-radius: 6px; background: radial-gradient(circle at 50% 50%, var(--bg) 0 3px, transparent 3.5px), conic-gradient(var(--accent) 0 25%, #3987e5 0 50%, var(--accent) 0 75%, #3987e5 0); }
+  .links { display: flex; gap: 26px; font-size: 14px; color: var(--muted); }
+  .btn { display: inline-flex; align-items: center; padding: 12px 18px; border-radius: 10px; font-weight: 600; font-size: 15px; }
+  .btn.primary { background: var(--accent); color: #151a07; }
+  .btn.ghost { border: 1px solid var(--line); background: rgba(255,255,255,.03); }
+  .btn:focus-visible, button:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+
+  .wrap { display: grid; grid-template-columns: minmax(0, 0.9fr) minmax(0, 1.25fr); gap: clamp(20px, 3vw, 44px); align-items: center; padding: 12px clamp(16px, 5vw, 64px) 56px; }
+  .eyebrow { display: inline-block; font: 600 12px/1 ui-monospace, Menlo, Consolas, monospace; letter-spacing: .08em; text-transform: uppercase; color: var(--accent); margin: 0 0 16px; }
+  h1 { font-size: clamp(2.1rem, 4.2vw, 3.5rem); line-height: 1.05; letter-spacing: -0.035em; margin: 0 0 16px; font-weight: 750; text-wrap: balance; }
+  .sub { font-size: clamp(1rem, 1.3vw, 1.1rem); line-height: 1.6; color: var(--muted); margin: 0 0 24px; max-width: 52ch; }
+  .cta { display: flex; flex-wrap: wrap; gap: 10px; }
+  .legend-head { margin: 34px 0 10px; font-size: 12px; color: var(--muted); display: flex; flex-wrap: wrap; justify-content: space-between; gap: 6px 12px; }
+  .legend { display: flex; flex-wrap: wrap; gap: 6px; }
+  .legend button { display: inline-flex; align-items: center; gap: 7px; border: 1px solid var(--line); background: rgba(255,255,255,.03); color: var(--ink);
+                   font: 500 13px/1 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; padding: 7px 11px; border-radius: 999px; cursor: pointer; }
+  .legend button i { width: 9px; height: 9px; border-radius: 50%; display: block; }
+  .legend button[aria-pressed="true"] { border-color: rgba(255,255,255,.55); background: rgba(255,255,255,.08); }
+  .scale { display: inline-flex; align-items: center; gap: 6px; }
+  .scale i { display: inline-block; border-radius: 50%; border: 1px solid #7d8390; }
+  .stage { position: relative; height: clamp(460px, 76svh, 640px); border: 1px solid var(--line); border-radius: 20px; overflow: hidden;
+           background: radial-gradient(70% 70% at 50% 50%, #161a21, #0f1115); touch-action: pan-y; user-select: none; -webkit-user-select: none; cursor: grab; }
+  .stage.dragging { cursor: grabbing; }
+  .stage canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
+  .fx-labels { position: absolute; inset: 0; pointer-events: none; }
+  .fx-labels span { position: absolute; left: 0; top: 0; font-size: 12px; font-weight: 550; color: var(--ink); white-space: nowrap; text-shadow: 0 1px 3px #0d0f12, 0 0 8px #0d0f12; will-change: transform, opacity; }
+  .fx-labels span.hub { font-size: 14px; font-weight: 750; }
+  .detail { position: absolute; left: 14px; bottom: 14px; width: min(290px, calc(100% - 28px)); padding: 14px 16px; border-radius: 14px; border: 1px solid var(--line);
+            background: rgba(21,24,29,.94); backdrop-filter: blur(8px); -webkit-backdrop-filter: blur(8px); pointer-events: none; z-index: 2; }
+  .detail .k { font-size: 12px; color: var(--muted); display: flex; align-items: center; gap: 7px; }
+  .detail .k i { width: 9px; height: 9px; border-radius: 50%; display: block; background: var(--ink); }
+  .detail strong { display: block; font-size: 18px; margin: 4px 0 2px; letter-spacing: -0.01em; }
+  .detail .v { font-size: 13px; color: var(--ink); }
+  .detail .n { font-size: 12px; color: var(--muted); margin-top: 6px; line-height: 1.45; }
+
+  .stats { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 14px; margin-top: 30px; padding-top: 20px; border-top: 1px solid var(--line); }
+  .stats b { display: block; font-size: clamp(1.3rem, 2vw, 1.7rem); font-weight: 700; letter-spacing: -0.02em; }
+  .stats span { font-size: 12.5px; color: var(--muted); line-height: 1.45; display: block; margin-top: 2px; }
+  @media (max-width: 960px) {
+    .wrap { grid-template-columns: 1fr; gap: 0; }
+    .copy { display: contents; }
+    .stage { order: 5; margin-top: 28px; }
+    .legend-head { order: 6; margin-top: 16px; } .legend { order: 7; } .stats { order: 8; }
+  }
+  @media (max-width: 640px) {
+    .links { display: none; } .nav .btn { padding: 9px 14px; font-size: 14px; }
+    .stage { height: 460px; }
+    .detail { padding: 11px 13px; } .detail strong { font-size: 16px; }
+    .stats span { font-size: 12px; }
+  }
+</style>
+</head>
+<body>
+<div class="page">
+  <nav class="nav" aria-label="Main">
+    <a class="logo" href="#"><i></i>Junction</a>
+    <div class="links"><a href="#">Product</a><a href="#">Integrations</a><a href="#">Pricing</a><a href="#">Developers</a></div>
+    <a class="btn ghost" href="#">Sign in</a>
+  </nav>
+
+  <div class="wrap">
+    <div class="copy">
+      <p class="eyebrow">22 connectors · 5 categories</p>
+      <h1>Plug Junction into the tools you already run.</h1>
+      <p class="sub">Two-way syncs for your CRM, billing, warehouse, messaging and deploy tools. Pick a connector, map the fields once, and Junction keeps every record in step.</p>
+      <div class="cta"><a class="btn primary" href="#">Browse all connectors</a><a class="btn ghost" href="#">Build your own with the SDK</a></div>
+      <div class="legend-head"><span>Highlight a category</span><span class="scale" aria-hidden="true"><i style="width:7px;height:7px"></i><i style="width:13px;height:13px"></i>sphere area = syncs per day</span></div>
+      <div class="legend" data-legend role="group" aria-label="Highlight a category"></div>
+      <div class="stats">
+        <div><b>9.8M</b><span>records synced per day</span></div>
+        <div><b>&lt; 60 s</b><span>from change to sync</span></div>
+        <div><b>4 min</b><span>median connector setup</span></div>
+      </div>
+    </div>
+    <div class="stage" data-fx>
+      <div class="detail" data-detail aria-live="polite"></div>
+    </div>
+  </div>
+</div>
+
+<script type="importmap">
+{
+  "imports": {
+    "three": "https://cdn.jsdelivr.net/npm/three@0.186.1/build/three.module.js",
+    "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.186.1/examples/jsm/"
+  }
+}
+</script>
+
+<script type="module">
+import * as THREE from 'three';
+
+// Fictional connectors. syncs = records synced per day (sample data). links = extra connector-to-connector flows.
+const GRAPH = {
+  hub: { name: 'Junction', syncs: 18400 },
+  categories: [
+    { name: 'CRM', color: '#3987e5' }, { name: 'Billing', color: '#d95926' }, { name: 'Data', color: '#199e70' },
+    { name: 'Messaging', color: '#c98500' }, { name: 'DevOps', color: '#d55181' }
+  ],
+  nodes: [
+    { name: 'Pipedeck', cat: 0, syncs: 2400 }, { name: 'Leadloom', cat: 0, syncs: 1650 }, { name: 'Clientry', cat: 0, syncs: 980 }, { name: 'Dealhaven', cat: 0, syncs: 620 },
+    { name: 'Billow', cat: 1, syncs: 2100 }, { name: 'Mintledger', cat: 1, syncs: 1320 }, { name: 'Chargewell', cat: 1, syncs: 760 }, { name: 'Subsly', cat: 1, syncs: 410 },
+    { name: 'Quarrystore', cat: 2, syncs: 2900 }, { name: 'Lakeform', cat: 2, syncs: 1800 }, { name: 'Metricate', cat: 2, syncs: 1100 }, { name: 'Rowhouse', cat: 2, syncs: 690 }, { name: 'Tidepool', cat: 2, syncs: 380 },
+    { name: 'Pingpost', cat: 3, syncs: 1500 }, { name: 'Mailmoth', cat: 3, syncs: 1240 }, { name: 'Ringbell', cat: 3, syncs: 560 }, { name: 'Notefold', cat: 3, syncs: 330 },
+    { name: 'Logwell', cat: 4, syncs: 1420 }, { name: 'Gatekeep', cat: 4, syncs: 870 }, { name: 'Deploybird', cat: 4, syncs: 640 }, { name: 'Cronjar', cat: 4, syncs: 290 }, { name: 'Tracewise', cat: 4, syncs: 520 }
+  ],
+  links: [[0, 4], [0, 13], [1, 14], [4, 8], [5, 9], [8, 10], [9, 10], [2, 15], [17, 8], [18, 19], [13, 20], [6, 11]]
+};
+
+/**
+ * Force-directed integration graph with HTML labels and a detail card.
+ * Usage: const fx = mount(element, { graph, legend, detail, speed }); later fx.destroy();
+ */
+function mount(container, { graph = GRAPH, legend = document.querySelector('[data-legend]'), detail = document.querySelector('[data-detail]'), speed = 1 } = {}) {
+  const reduceMotion = matchMedia('(prefers-reduced-motion: reduce)').matches;
+  const fmt = new Intl.NumberFormat('en-US');
+  const cats = graph.categories;
+  // node 0 is the hub; connectors follow
+  const nodes = [{ name: graph.hub.name, cat: -1, syncs: graph.hub.syncs }, ...graph.nodes];
+  const N = nodes.length;
+  const links = [...graph.nodes.map((_, i) => [0, i + 1]), ...graph.links.map(([a, b]) => [a + 1, b + 1])];
+  const neighbors = nodes.map(() => new Set());
+  links.forEach(([a, b]) => { neighbors[a].add(b); neighbors[b].add(a); });
+  const maxSync = Math.max(...graph.nodes.map(n => n.syncs));
+  const radius = nodes.map((n, i) => i === 0 ? 0.5 : 0.34 * Math.sqrt(n.syncs / maxSync)); // area ∝ syncs
+
+  // ---- Force simulation (positions in graph space) ----
+  const P = new Float32Array(N * 3), V = new Float32Array(N * 3);
+  nodes.forEach((n, i) => {
+    if (i === 0) return;
+    const a = (n.cat / cats.length) * Math.PI * 2 + i * 0.37, y = ((i * 0.618) % 1 - 0.5) * 2.4;
+    P[i * 3] = Math.cos(a) * 3; P[i * 3 + 1] = y; P[i * 3 + 2] = Math.sin(a) * 3;
+  });
+  let grabbed = -1;
+  const grabPos = new THREE.Vector3();
+  const step = () => {
+    for (let i = 1; i < N; i++) {
+      let fx = 0, fy = 0, fz = 0;
+      const ix = P[i * 3], iy = P[i * 3 + 1], iz = P[i * 3 + 2];
+      for (let j = 0; j < N; j++) {
+        if (j === i) continue;
+        const dx = ix - P[j * 3], dy = iy - P[j * 3 + 1], dz = iz - P[j * 3 + 2];
+        const d2 = dx * dx + dy * dy + dz * dz + 0.01, d = Math.sqrt(d2);
+        const rep = (j === 0 ? 1.6 : 0.55) / d2;
+        fx += dx / d * rep; fy += dy / d * rep; fz += dz / d * rep;
+        if (j > 0 && nodes[j].cat === nodes[i].cat) { fx -= dx * 0.012; fy -= dy * 0.012; fz -= dz * 0.012; }
+      }
+      fx -= ix * 0.008; fy -= iy * 0.016; fz -= iz * 0.008;
+      V[i * 3] = (V[i * 3] + fx * 0.06) * 0.86; V[i * 3 + 1] = (V[i * 3 + 1] + fy * 0.06) * 0.86; V[i * 3 + 2] = (V[i * 3 + 2] + fz * 0.06) * 0.86;
+    }
+    for (const [a, b] of links) {
+      const dx = P[b * 3] - P[a * 3], dy = P[b * 3 + 1] - P[a * 3 + 1], dz = P[b * 3 + 2] - P[a * 3 + 2];
+      const d = Math.sqrt(dx * dx + dy * dy + dz * dz) + 1e-4, rest = a === 0 ? 3.3 : 1.7;
+      const f = (d - rest) * 0.05 / d;
+      if (a !== 0) { V[a * 3] += dx * f; V[a * 3 + 1] += dy * f; V[a * 3 + 2] += dz * f; }
+      V[b * 3] -= dx * f; V[b * 3 + 1] -= dy * f; V[b * 3 + 2] -= dz * f;
+    }
+    for (let i = 1; i < N; i++) {
+      if (i === grabbed) { P[i * 3] = grabPos.x; P[i * 3 + 1] = grabPos.y; P[i * 3 + 2] = grabPos.z; V[i * 3] = V[i * 3 + 1] = V[i * 3 + 2] = 0; continue; }
+      P[i * 3] += V[i * 3]; P[i * 3 + 1] += V[i * 3 + 1]; P[i * 3 + 2] += V[i * 3 + 2];
+    }
+  };
+  for (let k = 0; k < 420; k++) step(); // settle before the first frame
+
+  // ---- Three.js scene ----
+  const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
+  renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+  renderer.setClearColor(0x000000, 0);
+  renderer.domElement.setAttribute('aria-hidden', 'true');
+  container.prepend(renderer.domElement);
+  const scene = new THREE.Scene();
+  const camera = new THREE.PerspectiveCamera(36, 1, 0.1, 100);
+  camera.position.set(0, 1.2, 13);
+  camera.lookAt(0, 0, 0);
+  const group = new THREE.Group();
+  group.rotation.set(0.18, 0.4, 0);
+  scene.add(group);
+
+  const nodeGeo = new THREE.SphereGeometry(1, 28, 18);
+  const nodeMat = new THREE.ShaderMaterial({
+    uniforms: {},
+    vertexShader: /* glsl */`
+      varying vec3 vN; varying vec3 vV; varying vec3 vC;
+      void main() {
+        vec4 wp = modelMatrix * instanceMatrix * vec4(position, 1.0);
+        vN = normalize(mat3(modelMatrix) * mat3(instanceMatrix) * normal);
+        vV = normalize(cameraPosition - wp.xyz);
+        vC = instanceColor;
+        gl_Position = projectionMatrix * viewMatrix * wp;
+      }`,
+    fragmentShader: /* glsl */`
+      varying vec3 vN; varying vec3 vV; varying vec3 vC;
+      void main() {
+        vec3 n = normalize(vN);
+        float f = pow(1.0 - max(dot(n, normalize(vV)), 0.0), 2.2);
+        float l = 0.55 + 0.45 * max(dot(n, normalize(vec3(-0.4, 0.8, 0.6))), 0.0);
+        gl_FragColor = vec4(vC * l + f * (vC * 0.6 + 0.25), 1.0);
+        #include <colorspace_fragment>
+      }`
+  });
+  const nodeMesh = new THREE.InstancedMesh(nodeGeo, nodeMat, N);
+  nodeMesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+  group.add(nodeMesh);
+  const baseColor = nodes.map((n, i) => new THREE.Color(i === 0 ? '#eef0f3' : cats[n.cat].color));
+  const dimColor = new THREE.Color('#2a2e36');
+
+  const linkGeo = new THREE.BufferGeometry();
+  const linkPos = new Float32Array(links.length * 6), linkCol = new Float32Array(links.length * 6);
+  linkGeo.setAttribute('position', new THREE.BufferAttribute(linkPos, 3).setUsage(THREE.DynamicDrawUsage));
+  linkGeo.setAttribute('color', new THREE.BufferAttribute(linkCol, 3));
+  const linkMat = new THREE.LineBasicMaterial({ vertexColors: true, transparent: true, opacity: 0.9, depthWrite: false });
+  const linkLines = new THREE.LineSegments(linkGeo, linkMat);
+  group.add(linkLines);
+
+  const PULSES = links.length * 2;
+  const pulseGeo = new THREE.BufferGeometry();
+  const pulsePos = new Float32Array(PULSES * 3), pulseCol = new Float32Array(PULSES * 3);
+  pulseGeo.setAttribute('position', new THREE.BufferAttribute(pulsePos, 3).setUsage(THREE.DynamicDrawUsage));
+  pulseGeo.setAttribute('aColor', new THREE.BufferAttribute(pulseCol, 3));
+  const uScale = { value: 400 };
+  const pulseMat = new THREE.ShaderMaterial({
+    uniforms: { uScale },
+    vertexShader: /* glsl */`
+      attribute vec3 aColor; uniform float uScale; varying vec3 vC;
+      void main() { vC = aColor; vec4 mv = modelViewMatrix * vec4(position, 1.0); gl_Position = projectionMatrix * mv; gl_PointSize = 0.14 * uScale / -mv.z; }`,
+    fragmentShader: /* glsl */`
+      varying vec3 vC;
+      void main() {
+        float d = length(gl_PointCoord - 0.5); if (d > 0.5) discard;
+        gl_FragColor = vec4(vC, smoothstep(0.5, 0.0, d));
+        #include <colorspace_fragment>
+      }`,
+    transparent: true, depthWrite: false, blending: THREE.AdditiveBlending
+  });
+  const pulses = new THREE.Points(pulseGeo, pulseMat);
+  pulses.frustumCulled = false; linkLines.frustumCulled = false;
+  group.add(pulses);
+  const pulseSeed = Array.from({ length: PULSES }, (_, k) => ({ link: k % links.length, off: (k * 0.618) % 1, rate: 0.18 + (k % 5) * 0.03 }));
+
+  // ---- HTML labels, legend, detail card ----
+  const layer = document.createElement('div'); layer.className = 'fx-labels';
+  const labels = nodes.map((n, i) => { const s = document.createElement('span'); s.textContent = n.name; if (i === 0) s.className = 'hub'; layer.appendChild(s); return s; });
+  container.appendChild(layer);
+
+  let sel = -1, solo = -1;
+  const legendBtns = cats.map((c, k) => {
+    const b = document.createElement('button'); b.type = 'button'; b.setAttribute('aria-pressed', 'false');
+    const dot = document.createElement('i'); dot.style.background = c.color;
+    const t = document.createElement('span'); t.textContent = c.name;
+    b.append(dot, t);
+    b.addEventListener('click', () => { solo = solo === k ? -1 : k; legendBtns.forEach((x, j) => x.setAttribute('aria-pressed', String(j === solo))); if (solo >= 0 && sel > 0 && nodes[sel].cat !== solo) sel = -1; refresh(); });
+    legend && legend.appendChild(b);
+    return b;
+  });
+
+  const fillDetail = () => {
+    if (!detail) return;
+    detail.replaceChildren();
+    const k = document.createElement('div'); k.className = 'k';
+    const dot = document.createElement('i'); const kt = document.createElement('span');
+    const strong = document.createElement('strong'); const v = document.createElement('div'); v.className = 'v';
+    const n = document.createElement('div'); n.className = 'n';
+    if (sel <= 0) {
+      kt.textContent = 'Hub'; strong.textContent = graph.hub.name;
+      v.textContent = `${graph.nodes.length} connectors · ${fmt.format(graph.hub.syncs)} syncs per day`;
+      n.textContent = 'Tap or click any node to see what it syncs with. Drag a node to pull the graph around.';
+    } else {
+      const node = nodes[sel];
+      dot.style.background = cats[node.cat].color; kt.textContent = cats[node.cat].name;
+      strong.textContent = node.name;
+      v.textContent = `${fmt.format(node.syncs)} syncs per day`;
+      n.textContent = 'Syncs with ' + [...neighbors[sel]].map(j => nodes[j].name).join(', ');
+    }
+    k.append(dot, kt); detail.append(k, strong, v, n);
+  };
+
+  const refresh = () => {
+    const tmp = new THREE.Color();
+    for (let i = 0; i < N; i++) {
+      let on = true;
+      if (sel >= 0) on = i === sel || neighbors[sel].has(i);
+      if (solo >= 0 && i > 0 && nodes[i].cat !== solo) on = false;
+      tmp.copy(baseColor[i]); if (!on) tmp.lerp(dimColor, 0.8);
+      nodeMesh.setColorAt(i, tmp);
+      labels[i].dataset.on = on ? '1' : '0';
+    }
+    nodeMesh.instanceColor.needsUpdate = true;
+    links.forEach(([a, b], k) => {
+      let on = sel < 0 || a === sel || b === sel;
+      if (solo >= 0) on = on && (a === 0 || nodes[a].cat === solo) && nodes[b].cat === solo;
+      const c = b > 0 ? baseColor[b] : baseColor[a];
+      const s = on ? (sel >= 0 ? 0.9 : 0.42) : 0.08;
+      for (const o of [0, 3]) { linkCol[k * 6 + o] = c.r * s + 0.05; linkCol[k * 6 + o + 1] = c.g * s + 0.05; linkCol[k * 6 + o + 2] = c.b * s + 0.06; }
+    });
+    linkGeo.attributes.color.needsUpdate = true;
+    pulseSeed.forEach((p, k) => {
+      const [a, b] = links[p.link];
+      let on = sel < 0 || a === sel || b === sel;
+      if (solo >= 0) on = on && nodes[b].cat === solo;
+      const c = baseColor[b], s = on ? 1 : 0;
+      pulseCol[k * 3] = c.r * s; pulseCol[k * 3 + 1] = c.g * s; pulseCol[k * 3 + 2] = c.b * s;
+    });
+    pulseGeo.attributes.aColor.needsUpdate = true;
+    fillDetail();
+    invalidate();
+  };
+
+  // ---- per-frame geometry update ----
+  const m4 = new THREE.Matrix4(), q = new THREE.Quaternion(), s3 = new THREE.Vector3(), p3 = new THREE.Vector3();
+  const D = new Float32Array(N * 3); // displayed positions (sim + gentle breathing)
+  let t = 0, W = 1, H = 1, narrow = false;
+  const updateGeometry = () => {
+    for (let i = 0; i < N; i++) {
+      const b = i === 0 ? 0 : 0.06;
+      D[i * 3] = P[i * 3] + Math.sin(t * 0.7 + i * 1.3) * b;
+      D[i * 3 + 1] = P[i * 3 + 1] + Math.sin(t * 0.9 + i * 2.1) * b;
+      D[i * 3 + 2] = P[i * 3 + 2] + Math.cos(t * 0.6 + i * 0.7) * b;
+      p3.set(D[i * 3], D[i * 3 + 1], D[i * 3 + 2]); s3.setScalar(radius[i]);
+      nodeMesh.setMatrixAt(i, m4.compose(p3, q, s3));
+    }
+    nodeMesh.instanceMatrix.needsUpdate = true;
+    nodeMesh.computeBoundingSphere();
+    links.forEach(([a, b], k) => { for (let c = 0; c < 3; c++) { linkPos[k * 6 + c] = D[a * 3 + c]; linkPos[k * 6 + 3 + c] = D[b * 3 + c]; } });
+    linkGeo.attributes.position.needsUpdate = true;
+    pulseSeed.forEach((p, k) => {
+      const [a, b] = links[p.link];
+      const u = (p.off + t * p.rate) % 1;
+      const from = a === 0 ? b : a, to = a === 0 ? a : b; // data flows from the connector into the hub
+      for (let c = 0; c < 3; c++) pulsePos[k * 3 + c] = D[from * 3 + c] + (D[to * 3 + c] - D[from * 3 + c]) * u;
+    });
+    pulseGeo.attributes.position.needsUpdate = true;
+  };
+
+  const v = new THREE.Vector3(), camDir = new THREE.Vector3();
+  const updateLabels = () => {
+    group.updateMatrixWorld();
+    for (let i = 0; i < N; i++) {
+      v.set(D[i * 3], D[i * 3 + 1], D[i * 3 + 2]).applyMatrix4(group.matrixWorld);
+      const depth = THREE.MathUtils.clamp((v.z + 4) / 8, 0, 1); // 0 far, 1 near
+      const pxR = radius[i] * H / (2 * Math.tan(THREE.MathUtils.degToRad(camera.fov / 2)) * camera.position.distanceTo(v));
+      v.project(camera);
+      const x = (v.x * 0.5 + 0.5) * W, y = (-v.y * 0.5 + 0.5) * H;
+      const on = labels[i].dataset.on === '1';
+      let o = on ? 0.45 + depth * 0.55 : 0.12;
+      if (narrow && i !== 0 && !(sel >= 0 && on)) o = 0;
+      const el = labels[i];
+      el.style.opacity = o.toFixed(2);
+      if (i === 0) el.style.transform = `translate(${(x - (el._w || (el._w = el.offsetWidth)) / 2).toFixed(1)}px, ${(y + pxR + 4).toFixed(1)}px)`;
+      else el.style.transform = `translate(${(x + pxR + 5).toFixed(1)}px, ${(y - 8).toFixed(1)}px)`;
+    }
+  };
+
+  function fitCamera(k) {
+    let r = 0; for (let i = 0; i < N; i++) r = Math.max(r, Math.hypot(P[i * 3], P[i * 3 + 1], P[i * 3 + 2]));
+    const vf = THREE.MathUtils.degToRad(camera.fov / 2), hf = Math.atan(Math.tan(vf) * camera.aspect);
+    const want = (r + (narrow ? 0.5 : 0.9)) / Math.sin(Math.min(vf, hf)) * 0.9;
+    camera.position.setLength(camera.position.length() + (want - camera.position.length()) * k);
+    camera.updateProjectionMatrix();
+  }
+  const render = () => { updateGeometry(); renderer.render(scene, camera); updateLabels(); };
+  let running = false;
+  function invalidate() { if (!running) render(); }
+
+  const resize = () => {
+    W = Math.max(1, container.clientWidth); H = Math.max(1, container.clientHeight);
+    narrow = W < 600;
+    renderer.setSize(W, H, false);
+    camera.aspect = W / H;
+    const vf = THREE.MathUtils.degToRad(camera.fov / 2);
+    const lift = detail ? Math.min(detail.offsetHeight * 0.45, H * 0.12) : 0; // keep the graph clear of the detail card
+    camera.setViewOffset(W, H, 0, lift, W, H);
+    fitCamera(1);
+    uScale.value = renderer.getPixelRatio() * H / (2 * Math.tan(vf));
+    render();
+  };
+  const ro = new ResizeObserver(resize);
+  ro.observe(container);
+
+  // ---- Interaction ----
+  const ndc = new THREE.Vector2(), ray = new THREE.Raycaster(), plane = new THREE.Plane(), hitP = new THREE.Vector3(), inv = new THREE.Matrix4();
+  const nearest = (cx, cy) => {
+    const r = container.getBoundingClientRect(); let best = -1, bd = 1e9;
+    for (let i = 0; i < N; i++) {
+      v.set(D[i * 3], D[i * 3 + 1], D[i * 3 + 2]).applyMatrix4(group.matrixWorld).project(camera);
+      const d = Math.hypot((v.x * 0.5 + 0.5) * r.width - (cx - r.left), (-v.y * 0.5 + 0.5) * r.height - (cy - r.top));
+      if (d < bd) { bd = d; best = i; }
+    }
+    return bd < 26 ? best : -1;
+  };
+  let mode = null, startX = 0, startY = 0, lastX = 0, lastY = 0, moved = false, downNode = -1, spin = 0.06;
+  const onDown = e => {
+    if (e.target.closest('.detail')) return;
+    startX = lastX = e.clientX; startY = lastY = e.clientY; moved = false;
+    downNode = nearest(e.clientX, e.clientY);
+    mode = downNode > 0 ? 'node' : 'rotate';
+    container.setPointerCapture(e.pointerId);
+    container.classList.add('dragging');
+  };
+  const onMove = e => {
+    if (!mode) {
+      if (e.pointerType === 'mouse') container.style.cursor = nearest(e.clientX, e.clientY) >= 0 ? 'pointer' : '';
+      return;
+    }
+    if (Math.hypot(e.clientX - startX, e.clientY - startY) > 6) moved = true;
+    if (mode === 'rotate') {
+      group.rotation.y += (e.clientX - lastX) * 0.006;
+      group.rotation.x = THREE.MathUtils.clamp(group.rotation.x + (e.clientY - lastY) * 0.004, -0.8, 0.8);
+      invalidate();
+    } else if (moved) {
+      if (grabbed < 0) {
+        grabbed = downNode;
+        v.set(D[grabbed * 3], D[grabbed * 3 + 1], D[grabbed * 3 + 2]).applyMatrix4(group.matrixWorld);
+        camera.getWorldDirection(camDir);
+        plane.setFromNormalAndCoplanarPoint(camDir, v);
+      }
+      const r = container.getBoundingClientRect();
+      ndc.set(((e.clientX - r.left) / r.width) * 2 - 1, -((e.clientY - r.top) / r.height) * 2 + 1);
+      ray.setFromCamera(ndc, camera);
+      if (ray.ray.intersectPlane(plane, hitP)) { grabPos.copy(hitP).applyMatrix4(inv.copy(group.matrixWorld).invert()); }
+      if (reduceMotion) { for (let k = 0; k < 6; k++) step(); invalidate(); }
+    }
+    lastX = e.clientX; lastY = e.clientY;
+  };
+  const onUp = e => {
+    if (!mode) return;
+    if (!moved) { const k = nearest(e.clientX, e.clientY); sel = k === sel || k === 0 ? -1 : k; if (k > 0 && solo >= 0 && nodes[k].cat !== solo) { solo = -1; legendBtns.forEach(b => b.setAttribute('aria-pressed', 'false')); } refresh(); }
+    if (reduceMotion && grabbed > 0) { grabbed = -1; for (let k = 0; k < 160; k++) step(); invalidate(); }
+    grabbed = -1; mode = null;
+    container.classList.remove('dragging');
+    if (container.hasPointerCapture(e.pointerId)) container.releasePointerCapture(e.pointerId);
+  };
+  container.addEventListener('pointerdown', onDown);
+  container.addEventListener('pointermove', onMove);
+  container.addEventListener('pointerup', onUp);
+  container.addEventListener('pointercancel', onUp);
+
+  // ---- Loop ----
+  let last = performance.now(), visible = true;
+  const frame = now => {
+    const dt = Math.min((now - last) / 1000, 0.1); last = now;
+    t += dt * speed;
+    step();
+    if (grabbed < 0) fitCamera(Math.min(1, dt * 1.5));
+    if (mode !== 'rotate') group.rotation.y += spin * dt * speed;
+    render();
+  };
+  const updateLoop = () => {
+    const run = visible && !document.hidden && !reduceMotion;
+    if (run) last = performance.now();
+    running = run;
+    renderer.setAnimationLoop(run ? frame : null);
+  };
+  const io = new IntersectionObserver(([entry]) => { visible = entry.isIntersecting; updateLoop(); });
+  io.observe(container);
+  document.addEventListener('visibilitychange', updateLoop);
+
+  refresh();
+  resize();
+  updateLoop();
+
+  return {
+    destroy() {
+      renderer.setAnimationLoop(null);
+      io.disconnect(); ro.disconnect();
+      document.removeEventListener('visibilitychange', updateLoop);
+      container.removeEventListener('pointerdown', onDown);
+      container.removeEventListener('pointermove', onMove);
+      container.removeEventListener('pointerup', onUp);
+      container.removeEventListener('pointercancel', onUp);
+      legendBtns.forEach(b => b.remove());
+      [nodeGeo, linkGeo, pulseGeo].forEach(g => g.dispose());
+      [nodeMat, linkMat, pulseMat].forEach(m => m.dispose());
+      nodeMesh.dispose();
+      renderer.dispose();
+      renderer.domElement.remove();
+      layer.remove();
+      if (detail) detail.replaceChildren();
+    }
+  };
+}
+
+mount(document.querySelector('[data-fx]'));
+</script>
+</body>
+</html>

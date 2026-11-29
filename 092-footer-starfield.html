@@ -1,0 +1,353 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>092 · Footer Horizon</title>
+<!--
+@title Footer Horizon
+@category Ambient & Brand
+@use Site footer for a space or connectivity company, behind the link columns, newsletter form and legal line
+@prompt Create a footer background for a satellite connectivity startup in Three.js. Behind the link columns, newsletter form and legal line, draw twinkling stars (THREE.Points with a ShaderMaterial, per-star size and phase attributes, three depth layers) and a planet edge rising from the bottom on a full-size quad shader: dark night side with city lights, thin bright limb, rim glow shifting from teal to amber where the sun rises, and a blinking satellite. The pointer adds star parallax and slides the sunrise. Keep the legal line on the dark planet body. Make it website-ready: mount it into a container element with a ResizeObserver, cap the pixel ratio, pause rendering when it is off-screen or the tab is hidden, show a still frame for prefers-reduced-motion, and return a destroy() function that cleans everything up. One HTML file, Three.js from a CDN import map, no external assets.
+@tech THREE.Points with ShaderMaterial, premultiplied-alpha fullscreen quad, signed-distance planet limb, pointer parallax
+@stat 2,400 stars + 1 quad, 2 draw calls
+@controls Move the cursor to shift the stars and slide the sunrise · Animates on its own when idle
+-->
+<style>
+  :root { --night: #050914; --ink: #eef2fb; --muted: #95a1bd; --accent: #ffbf7a; --line: rgba(255,255,255,.12); --paper: #f5f6f9; --paper-ink: #121827; }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; background: var(--paper); color: var(--paper-ink); font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+  a { color: inherit; text-decoration: none; }
+
+  /* page content above the footer */
+  .closing { padding: 56px clamp(16px, 5vw, 64px) 52px; display: grid; grid-template-columns: 1.2fr 1fr; gap: 32px; align-items: end; max-width: 1240px; margin: 0 auto; }
+  .closing .eyebrow { font-size: 12px; letter-spacing: .14em; text-transform: uppercase; color: #5b6478; margin: 0 0 10px; }
+  .closing h2 { margin: 0; font-size: clamp(1.6rem, 3vw, 2.3rem); letter-spacing: -0.025em; line-height: 1.1; }
+  .stats { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; }
+  .stats div { background: #fff; border: 1px solid #e3e6ee; border-radius: 14px; padding: 14px 16px; }
+  .stats b { display: block; font-size: 22px; letter-spacing: -0.02em; }
+  .stats span { font-size: 12.5px; color: #5b6478; }
+
+  /* footer */
+  .footer { position: relative; isolation: isolate; overflow: hidden; color: var(--ink); background: var(--night); }
+  .fx { position: absolute; inset: 0; z-index: -1; pointer-events: none; }
+  .fx canvas { display: block; width: 100%; height: 100%; }
+  .wrap { max-width: 1240px; margin: 0 auto; padding: 72px clamp(16px, 5vw, 64px) 0; }
+  .top { display: grid; grid-template-columns: minmax(260px, 1.1fr) 2fr; gap: 56px; }
+  .top > * { min-width: 0; }
+  .brand { display: flex; align-items: center; gap: 10px; font-weight: 750; font-size: 19px; letter-spacing: -0.01em; }
+  .brand i { width: 24px; height: 24px; border-radius: 50%; display: block; background: radial-gradient(circle at 35% 30%, #ffd9a8, #ff9a4d 45%, #3a1d0b 72%); box-shadow: 0 0 0 3px rgba(255,191,122,.18); }
+  .pitch { color: var(--muted); line-height: 1.6; font-size: 15px; margin: 14px 0 22px; max-width: 38ch; }
+  form { display: flex; gap: 8px; max-width: 400px; }
+  label.sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
+  input { flex: 1; min-width: 0; padding: 13px 14px; border-radius: 10px; border: 1px solid var(--line); background: rgba(5,9,20,.6); color: var(--ink); font: inherit; font-size: 14px; }
+  input::placeholder { color: #6f7a95; }
+  button { padding: 13px 16px; border-radius: 10px; border: 0; background: var(--accent); color: #2a1503; font: inherit; font-weight: 650; font-size: 14px; cursor: pointer; white-space: nowrap; }
+  input:focus-visible, button:focus-visible, .cols a:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  .note { font-size: 12.5px; color: #6f7a95; margin: 10px 0 0; }
+
+  .cols { display: grid; grid-template-columns: repeat(4, 1fr); gap: 24px; }
+  .cols h3 { font-size: 12px; letter-spacing: .14em; text-transform: uppercase; color: #c9d1e4; margin: 4px 0 16px; font-weight: 600; }
+  .cols ul { list-style: none; margin: 0; padding: 0; display: grid; gap: 11px; font-size: 14.5px; color: var(--muted); }
+  .cols a:hover { color: var(--ink); }
+  .tag { font-size: 10.5px; padding: 2px 7px; border-radius: 999px; background: rgba(255,191,122,.16); color: var(--accent); margin-left: 6px; vertical-align: 1px; }
+
+  .space { height: clamp(150px, 20vw, 230px); }
+  .legal { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 12px 24px; padding: 22px 0 30px; font-size: 13px; color: #8d98b3; }
+  .legal nav { display: flex; flex-wrap: wrap; gap: 8px 20px; }
+  .legal a:hover { color: var(--ink); }
+
+  @media (max-width: 900px) {
+    .closing { grid-template-columns: 1fr; }
+    .top { grid-template-columns: minmax(0, 1fr); gap: 44px; }
+  }
+  @media (max-width: 560px) {
+    .cols { grid-template-columns: repeat(2, 1fr); gap: 32px 20px; }
+    .stats b { font-size: 18px; }
+    .stats div { padding: 12px; }
+    .wrap { padding-top: 56px; }
+    .space { height: 120px; }
+  }
+</style>
+</head>
+<body>
+<section class="closing" aria-label="Network status">
+  <div>
+    <p class="eyebrow">Network status · updated every 60 s</p>
+    <h2>412 satellites in orbit, relaying for crews on every ocean.</h2>
+  </div>
+  <div class="stats">
+    <div><b>38 ms</b><span>median latency</span></div>
+    <div><b>99.97%</b><span>uptime in 2026</span></div>
+    <div><b>186</b><span>countries served</span></div>
+  </div>
+</section>
+
+<footer class="footer">
+  <div class="fx" data-fx aria-hidden="true"></div>
+  <div class="wrap">
+    <div class="top">
+      <div>
+        <a class="brand" href="#"><i></i>Halcyon Relay</a>
+        <p class="pitch">Low-orbit connectivity for ships, field stations and remote clinics. One antenna, set up in ten minutes.</p>
+        <form onsubmit="event.preventDefault(); this.querySelector('button').textContent = 'Subscribed';">
+          <label class="sr" for="email">Email address</label>
+          <input id="email" type="email" placeholder="you@company.com" autocomplete="email">
+          <button type="submit">Get launch notes</button>
+        </form>
+        <p class="note">One email per launch window. No spam, unsubscribe anytime.</p>
+      </div>
+      <nav class="cols" aria-label="Footer">
+        <div><h3>Product</h3><ul><li><a href="#">Maritime kit</a></li><li><a href="#">Field terminal</a></li><li><a href="#">Coverage map</a></li><li><a href="#">Pricing</a></li></ul></div>
+        <div><h3>Company</h3><ul><li><a href="#">About</a></li><li><a href="#">Careers <span class="tag">9 open</span></a></li><li><a href="#">Launch log</a></li><li><a href="#">Press</a></li></ul></div>
+        <div><h3>Support</h3><ul><li><a href="#">Help center</a></li><li><a href="#">Network status</a></li><li><a href="#">Install guides</a></li><li><a href="#">Contact</a></li></ul></div>
+        <div><h3>Developers</h3><ul><li><a href="#">API reference</a></li><li><a href="#">Telemetry SDK</a></li><li><a href="#">Changelog</a></li><li><a href="#">Ground stations</a></li></ul></div>
+      </nav>
+    </div>
+    <div class="space"></div>
+    <div class="legal" data-horizon>
+      <span>© 2026 Halcyon Relay Inc. · Licensed for orbital operation</span>
+      <nav aria-label="Legal"><a href="#">Privacy</a><a href="#">Terms</a><a href="#">Cookie settings</a><a href="#">Accessibility</a></nav>
+    </div>
+  </div>
+</footer>
+
+<script type="importmap">
+{
+  "imports": {
+    "three": "https://cdn.jsdelivr.net/npm/three@0.186.1/build/three.module.js",
+    "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.186.1/examples/jsm/"
+  }
+}
+</script>
+
+<script type="module">
+import * as THREE from 'three';
+
+/**
+ * Starfield + planet horizon footer background.
+ * Usage: const fx = mount(element, { horizonEl, starCount, rimColors }); later fx.destroy();
+ * horizonEl: the planet edge sits just above this element (falls back to 24% from the bottom).
+ */
+function mount(container, { horizonEl = null, starCount = 2400, rimColors = ['#4fd2ff', '#ffb067'], night = '#050914' } = {}) {
+  const reduceMotion = matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+  const renderer = new THREE.WebGLRenderer({ antialias: false });
+  renderer.setPixelRatio(Math.min(devicePixelRatio, 1.5));
+  renderer.setClearColor(night);
+  container.appendChild(renderer.domElement);
+
+  const scene = new THREE.Scene();
+  const camera = new THREE.PerspectiveCamera(50, 1, 0.1, 100);
+
+  // ---- Stars ----
+  const pos = new Float32Array(starCount * 3), aSize = new Float32Array(starCount), aPhase = new Float32Array(starCount), aTint = new Float32Array(starCount);
+  for (let i = 0; i < starCount; i++) {
+    const layer = i % 3;                     // three depth layers for parallax
+    const z = -6 - layer * 7 - Math.random() * 4;
+    const span = -z * 1.1;
+    pos[i * 3] = (Math.random() * 2 - 1) * span * 1.6;
+    pos[i * 3 + 1] = (Math.random() * 2 - 1) * span * 0.7;
+    pos[i * 3 + 2] = z;
+    const big = Math.random() < 0.04;
+    aSize[i] = (big ? 3.4 : 1.1 + Math.random() * 1.5) * (1.3 - layer * 0.25);
+    aPhase[i] = Math.random() * 100;
+    aTint[i] = Math.random();
+  }
+  const starGeo = new THREE.BufferGeometry();
+  starGeo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+  starGeo.setAttribute('aSize', new THREE.BufferAttribute(aSize, 1));
+  starGeo.setAttribute('aPhase', new THREE.BufferAttribute(aPhase, 1));
+  starGeo.setAttribute('aTint', new THREE.BufferAttribute(aTint, 1));
+
+  const starUniforms = { uTime: { value: 0 }, uPR: { value: renderer.getPixelRatio() } };
+  const starMat = new THREE.ShaderMaterial({
+    uniforms: starUniforms,
+    transparent: true, depthWrite: false, blending: THREE.AdditiveBlending,
+    vertexShader: /* glsl */`
+      attribute float aSize, aPhase, aTint;
+      uniform float uTime, uPR;
+      varying float vAlpha; varying vec3 vCol;
+      void main() {
+        vec4 mv = modelViewMatrix * vec4(position, 1.0);
+        gl_Position = projectionMatrix * mv;
+        float tw = 0.6 + 0.4 * sin(uTime * (0.8 + fract(aPhase) * 2.2) + aPhase);
+        vAlpha = tw * smoothstep(-28.0, -8.0, mv.z) * 0.75 + 0.25 * tw;
+        vCol = mix(vec3(0.7, 0.82, 1.0), vec3(1.0, 0.86, 0.7), aTint);
+        gl_PointSize = aSize * uPR * (0.85 + 0.3 * tw);
+      }`,
+    fragmentShader: /* glsl */`
+      varying float vAlpha; varying vec3 vCol;
+      void main() {
+        vec2 c = gl_PointCoord - 0.5;
+        float d = length(c);
+        float a = smoothstep(0.5, 0.0, d);
+        a = a * a;
+        gl_FragColor = vec4(vCol * a * vAlpha, 1.0);
+      }`
+  });
+  const stars = new THREE.Points(starGeo, starMat);
+  scene.add(stars);
+
+  // ---- Planet limb, atmosphere and satellite (screen-space quad drawn over the stars) ----
+  const uniforms = {
+    uTime: { value: 12 },
+    uRes: { value: new THREE.Vector2(1, 1) },
+    uHorizon: { value: 0.24 },
+    uSun: { value: 0.35 },
+    uRimA: { value: new THREE.Color(rimColors[0]) },
+    uRimB: { value: new THREE.Color(rimColors[1]) },
+    uBody: { value: new THREE.Color('#03060d') }
+  };
+  const planetMat = new THREE.ShaderMaterial({
+    uniforms, transparent: true, premultipliedAlpha: true, depthTest: false, depthWrite: false,
+    vertexShader: `void main() { gl_Position = vec4(position.xy, 0.0, 1.0); }`,
+    fragmentShader: /* glsl */`
+      uniform float uTime, uHorizon, uSun;
+      uniform vec2 uRes;
+      uniform vec3 uRimA, uRimB, uBody;
+      float hash(vec2 p) { p = fract(p * vec2(123.34, 456.21)); p += dot(p, p + 45.32); return fract(p.x * p.y); }
+      float vnoise(vec2 p) {
+        vec2 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f);
+        return mix(mix(hash(i), hash(i + vec2(1, 0)), f.x), mix(hash(i + vec2(0, 1)), hash(i + vec2(1, 1)), f.x), f.y);
+      }
+      void main() {
+        vec2 uv = gl_FragCoord.xy / uRes;
+        float asp = uRes.x / uRes.y;
+        // work in pixels / 700 so the limb looks the same in tall and wide footers
+        float S = 700.0;
+        vec2 p = vec2(gl_FragCoord.x - uRes.x * 0.5, gl_FragCoord.y) / S;
+        float R = max(uRes.x / S * 1.25, 1.4);
+        float halfW = min(uRes.x * 0.5 / S, R * 0.95);
+        // uHorizon is where the limb meets the left/right edges, so the whole limb stays above it
+        float hy = uHorizon * uRes.y / S + (R - sqrt(R * R - halfW * halfW));
+        vec2 q = p - vec2(0.0, hy - R);
+        float r = length(q);
+        float d = r - R;                                   // signed distance to the limb
+        float ang = atan(q.x, q.y);
+        float sunAng = uSun * 0.5 * (uRes.x / S) / R;
+        float sunSpot = exp(-pow((ang - sunAng) / 0.16, 2.0));
+        float sunCore = exp(-pow((ang - sunAng) / 0.045, 2.0));
+        vec3 rim = mix(uRimA, uRimB, sunSpot);
+
+        vec3 col = vec3(0.0); float alpha = 0.0;
+        if (d > 0.0) {
+          // atmosphere glow above the limb (additive, alpha 0 keeps the stars)
+          float g = exp(-d / 0.03) * (0.55 + 1.6 * sunSpot) + exp(-d / 0.16) * (0.16 + 0.5 * sunSpot) + exp(-d / 0.5) * 0.06;
+          g += exp(-d / 0.012) * sunCore * 1.4;
+          col = rim * g;
+          // faint milky band
+          float band = vnoise(p * 3.0 + vec2(uTime * 0.01, 0.0)) * vnoise(p * 7.0 - 3.0);
+          col += vec3(0.12, 0.16, 0.3) * band * 0.18 * smoothstep(0.3, 1.2, p.y - hy + 0.6);
+          // satellite: a blinking dot on a slow arc
+          float st = fract(uTime / 26.0);
+          vec2 sp = vec2(mix(-0.75, 0.75, st) * uRes.x / S, hy + 0.12 + 0.42 * sin(st * 3.14159) * min(1.0, uRes.y / S));
+          float sd = length(p - sp);
+          float blink = step(0.5, fract(uTime * 0.9)) * 0.7 + 0.3;
+          col += vec3(1.0, 0.95, 0.85) * smoothstep(0.004, 0.0, sd) * blink;
+          col += vec3(0.6, 0.8, 1.0) * exp(-sd / 0.01) * 0.25 * blink;
+        } else {
+          float depth = -d;
+          // fake sphere shading: thin lit crescent near the limb, dark night side below
+          vec3 body = uBody;
+          body += rim * exp(-depth / 0.018) * (0.25 + 1.4 * sunSpot);
+          body += uRimA * exp(-depth / 0.09) * 0.07;
+          // clouds catching a little light near the edge
+          float cl = vnoise(vec2(ang * 40.0 + uTime * 0.02, depth * 18.0)) * vnoise(vec2(ang * 90.0, depth * 40.0 - uTime * 0.03));
+          body += rim * cl * exp(-depth / 0.05) * 0.25;
+          // city lights: sparse flickering dots, squashed toward the limb
+          vec2 cp = vec2(ang * R * 220.0, pow(depth, 0.7) * 160.0);
+          vec2 cell = floor(cp), f = fract(cp) - 0.5;
+          float h = hash(cell);
+          float lit = step(0.93, h) * smoothstep(0.32, 0.0, length(f)) * (0.6 + 0.4 * sin(uTime * 3.0 + h * 50.0));
+          float cluster = smoothstep(0.45, 0.75, vnoise(cell * 0.12));
+          body += vec3(1.0, 0.7, 0.38) * lit * cluster * 0.9 * smoothstep(0.004, 0.03, depth) * exp(-depth / 0.5);
+          col = body; alpha = 1.0;
+        }
+        // bright limb line
+        col += rim * exp(-abs(d) / 0.0025) * (0.5 + sunSpot);
+        gl_FragColor = vec4(col, alpha);
+        #include <colorspace_fragment>
+      }`
+  });
+  const quad = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), planetMat);
+  quad.frustumCulled = false;
+  quad.renderOrder = 1;
+  scene.add(quad);
+
+  // ---- Pointer (relative to the container) ----
+  const target = new THREE.Vector2(0.62, 0.5), ptr = target.clone();
+  const onPointer = e => {
+    const r = container.getBoundingClientRect();
+    target.set(THREE.MathUtils.clamp((e.clientX - r.left) / r.width, 0, 1), THREE.MathUtils.clamp((e.clientY - r.top) / r.height, 0, 1));
+  };
+  window.addEventListener('pointermove', onPointer, { passive: true });
+
+  let time = 0;
+  const update = dt => {
+    time += dt;
+    ptr.lerp(target, Math.min(1, dt * 1.5));
+    uniforms.uTime.value = 12 + time;
+    starUniforms.uTime.value = time;
+    uniforms.uSun.value = (ptr.x - 0.5) * 1.4 + Math.sin(time * 0.05) * 0.08;
+    camera.position.x = (ptr.x - 0.5) * 1.2;
+    camera.position.y = -(ptr.y - 0.5) * 0.6;
+    stars.rotation.z = time * 0.004;
+    camera.lookAt(camera.position.x * 0.3, camera.position.y * 0.3, -20);
+  };
+
+  const render = () => renderer.render(scene, camera);
+
+  const resize = () => {
+    const w = Math.max(1, container.clientWidth), h = Math.max(1, container.clientHeight);
+    renderer.setSize(w, h, false);
+    renderer.getDrawingBufferSize(uniforms.uRes.value);
+    camera.aspect = w / h;
+    camera.updateProjectionMatrix();
+    if (horizonEl) {
+      const cr = container.getBoundingClientRect(), hr = horizonEl.getBoundingClientRect();
+      uniforms.uHorizon.value = THREE.MathUtils.clamp((cr.bottom - hr.top + 10) / cr.height, 0.06, 0.6);
+    }
+    update(0);
+    render();
+  };
+  const ro = new ResizeObserver(resize);
+  ro.observe(container);
+
+  let last = performance.now(), visible = true;
+  const frame = now => {
+    const dt = Math.min((now - last) / 1000, 0.1); last = now;
+    update(dt);
+    render();
+  };
+  const updateLoop = () => {
+    const run = visible && !document.hidden && !reduceMotion;
+    if (run) last = performance.now();
+    renderer.setAnimationLoop(run ? frame : null);
+  };
+  const io = new IntersectionObserver(([entry]) => { visible = entry.isIntersecting; updateLoop(); });
+  io.observe(container);
+  document.addEventListener('visibilitychange', updateLoop);
+
+  resize();
+  updateLoop();
+
+  return {
+    destroy() {
+      renderer.setAnimationLoop(null);
+      io.disconnect();
+      ro.disconnect();
+      document.removeEventListener('visibilitychange', updateLoop);
+      window.removeEventListener('pointermove', onPointer);
+      starGeo.dispose(); starMat.dispose();
+      quad.geometry.dispose(); planetMat.dispose();
+      renderer.dispose();
+      renderer.domElement.remove();
+    }
+  };
+}
+
+mount(document.querySelector('[data-fx]'), { horizonEl: document.querySelector('[data-horizon]') });
+</script>
+</body>
+</html>

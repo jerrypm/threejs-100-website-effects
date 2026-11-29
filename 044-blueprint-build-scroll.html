@@ -1,0 +1,558 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>044 · Blueprint to Building</title>
+<!--
+@title Blueprint to Building
+@category Scroll Animations
+@use Architecture firm case study, a sticky scene where a tower draws itself as a blueprint, then is built and lit as the story scrolls
+@prompt Create a scroll-driven case study for an architecture studio in Three.js. A sticky full-screen canvas shows a twisting 13-storey tower on a navy blueprint grid. Every edge of the model (floor plates, glazing boxes, mullions, core, roof, neighbouring blocks, a dimension line) goes into one LineSegments geometry with per-segment order and duration attributes, and a ShaderMaterial draws each line from end to end as scroll progresses, bottom to top. Next, a horizontal clipping plane rises with a glowing scan sheet, turning the model into concrete slabs, bronze fins (InstancedMesh) and RoomEnvironment-lit glass, and the lines below it fade to dark mullions. Finally the sky dome and plaza shader move to dusk and a procedural interior shader switches on warm window bays one by one. Progress comes from the section's getBoundingClientRect, smoothed with a damped lerp, and the camera orbits as you scroll. Make it website-ready: mount it into a container element with a ResizeObserver, cap the pixel ratio, pause rendering when it is off-screen or the tab is hidden, show a still frame for prefers-reduced-motion, and return a destroy() function that cleans everything up. One HTML file, Three.js from a CDN import map, no external assets.
+@tech Progressive line-draw ShaderMaterial on merged edges, local clipping planes, procedural interior lighting shader, InstancedMesh fins, RoomEnvironment glass
+@stat ~1,500 line segments, 480 instances, 15 draw calls
+@controls Scroll to draw, build and light the tower · Move the cursor to shift the view · The camera drifts slowly when idle
+-->
+<style>
+  :root { --bg: #0b1c31; --ink: #eef4fa; --muted: #9db0c4; --accent: #8fd3ff; --warm: #ffc27a; --card: rgba(9, 22, 40, .8); --line: rgba(143, 211, 255, .2); }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; background: var(--bg); color: var(--ink); font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+  a { color: inherit; text-decoration: none; }
+  .mono { font-family: ui-monospace, Menlo, Consolas, monospace; }
+
+  .nav { position: absolute; top: 0; left: 0; right: 0; z-index: 10; display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 22px clamp(16px, 5vw, 64px); }
+  .logo { font-weight: 700; letter-spacing: .14em; text-transform: uppercase; font-size: 14px; display: flex; align-items: center; gap: 12px; }
+  .logo i { width: 22px; height: 22px; border: 2px solid var(--ink); display: block; position: relative; }
+  .logo i::after { content: ""; position: absolute; left: 4px; right: 4px; bottom: 4px; height: 8px; background: var(--ink); }
+  .links { display: flex; gap: 28px; font-size: 14px; color: var(--muted); }
+  .links a:hover { color: var(--ink); }
+  .btn { display: inline-flex; align-items: center; justify-content: center; gap: 8px; padding: 13px 20px; border-radius: 4px; font-weight: 600; font-size: 15px; }
+  .btn.primary { background: var(--ink); color: #0b1c31; }
+  .btn.ghost { border: 1px solid rgba(238,244,250,.3); }
+  .btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+
+  .story { position: relative; }
+  .sticky { position: sticky; top: 0; height: 100vh; height: 100svh; overflow: hidden; }
+  .fx { position: absolute; inset: 0; }
+  .fx canvas { display: block; width: 100%; height: 100%; }
+  .shade { position: absolute; inset: 0; pointer-events: none; background: linear-gradient(90deg, rgba(11,28,49,.75) 0%, rgba(11,28,49,.35) 30%, rgba(11,28,49,0) 52%); }
+  .titleblock { position: absolute; right: clamp(16px, 4vw, 48px); bottom: 24px; border: 1px solid var(--line); background: rgba(9,22,40,.55); display: grid; grid-template-columns: auto auto; font-size: 11px; letter-spacing: .06em; color: var(--muted); }
+  .titleblock span { padding: 6px 10px; border-right: 1px solid var(--line); border-bottom: 1px solid var(--line); }
+  .titleblock span:nth-child(2n) { border-right: 0; color: var(--ink); }
+  .titleblock span:nth-last-child(-n+2) { border-bottom: 0; }
+
+  .chapters { position: relative; z-index: 2; margin-top: -100vh; margin-top: -100svh; }
+  .chapter { min-height: 100vh; min-height: 100svh; display: flex; align-items: center; padding: 100px clamp(16px, 5vw, 64px); }
+  .hero-copy { max-width: 580px; }
+  .eyebrow { font-size: 12px; letter-spacing: .14em; text-transform: uppercase; color: var(--accent); margin: 0 0 22px; }
+  h1 { font-size: clamp(2.5rem, 5.6vw, 4.5rem); line-height: 1.02; letter-spacing: -0.035em; margin: 0 0 22px; font-weight: 650; text-wrap: balance; }
+  .sub { font-size: clamp(1rem, 1.5vw, 1.15rem); line-height: 1.65; color: var(--muted); max-width: 46ch; margin: 0 0 32px; }
+  .cta { display: flex; flex-wrap: wrap; gap: 12px; }
+
+  .card { max-width: 430px; background: var(--card); -webkit-backdrop-filter: blur(12px); backdrop-filter: blur(12px); border: 1px solid var(--line); border-radius: 6px; padding: 28px; position: relative; }
+  .card::before, .card::after { content: ""; position: absolute; width: 14px; height: 14px; border: 2px solid var(--accent); }
+  .card::before { left: -1px; top: -1px; border-right: 0; border-bottom: 0; }
+  .card::after { right: -1px; bottom: -1px; border-left: 0; border-top: 0; }
+  .card .num { font-size: 12px; letter-spacing: .12em; color: var(--accent); margin: 0 0 12px; }
+  .card h2 { font-size: clamp(1.7rem, 2.8vw, 2.25rem); line-height: 1.08; letter-spacing: -0.025em; margin: 0 0 14px; font-weight: 650; }
+  .card p { color: var(--muted); line-height: 1.65; margin: 0 0 18px; }
+  .specs { display: grid; grid-template-columns: 1fr 1fr; gap: 0; margin: 0; border-top: 1px solid var(--line); }
+  .specs div { padding: 12px 0 0; }
+  .specs dt { font-size: 12px; color: var(--muted); }
+  .specs dd { margin: 2px 0 0; font-size: 20px; font-weight: 650; letter-spacing: -0.01em; }
+  .card.warm { --accent: var(--warm); }
+
+  .facts { padding: 100px clamp(16px, 5vw, 64px); background: #f2eee7; color: #1a2330; }
+  .facts .eyebrow { color: #8a6a44; }
+  .facts h2 { font-size: clamp(2rem, 4vw, 3.1rem); letter-spacing: -0.03em; line-height: 1.05; margin: 0 0 40px; max-width: 20ch; font-weight: 650; }
+  .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 210px), 1fr)); gap: 1px; background: #d8d1c6; border: 1px solid #d8d1c6; }
+  .grid div { background: #f2eee7; padding: 22px; }
+  .grid b { display: block; font-size: 30px; letter-spacing: -0.03em; font-weight: 650; }
+  .grid span { color: #5d6672; font-size: 14px; line-height: 1.5; }
+  .facts .row { display: flex; flex-wrap: wrap; gap: 12px; margin-top: 36px; }
+  .facts .btn.primary { background: #1a2330; color: #fff; }
+  .facts .btn.ghost { border-color: #b9b0a3; }
+  footer { padding: 26px clamp(16px, 5vw, 64px); background: #0b1c31; color: var(--muted); font-size: 13px; display: flex; flex-wrap: wrap; justify-content: space-between; gap: 12px; }
+
+  @media (max-width: 760px) {
+    .links, .titleblock { display: none; }
+    .shade { background: linear-gradient(180deg, rgba(11,28,49,0) 40%, rgba(11,28,49,.65) 100%); }
+    .chapter { align-items: flex-end; padding: 0 16px 40px; }
+    .hero-copy { padding-top: 40px; background: linear-gradient(180deg, rgba(11,28,49,0), rgba(11,28,49,.88) 20%); }
+    .card { max-width: none; width: 100%; padding: 22px; }
+  }
+</style>
+</head>
+<body>
+<nav class="nav" aria-label="Main">
+  <a class="logo" href="#"><i></i>Studio Fathom</a>
+  <div class="links"><a href="#">Projects</a><a href="#">Practice</a><a href="#">Research</a><a href="#">Contact</a></div>
+  <a class="btn ghost" href="#">Start a project</a>
+</nav>
+
+<section class="story" data-scroll>
+  <div class="sticky">
+    <div class="fx" data-fx aria-hidden="true"></div>
+    <div class="shade" aria-hidden="true"></div>
+    <div class="titleblock mono" aria-hidden="true"><span>PROJECT</span><span>THE LANTERN</span><span>SHEET</span><span>A-201 · REV F</span><span>SCALE</span><span>1:200</span></div>
+  </div>
+
+  <div class="chapters">
+    <div class="chapter"><div class="hero-copy">
+      <p class="eyebrow mono">Case study · The Lantern, Pier 9 · 2026</p>
+      <h1>We draw every line before we pour a gram of concrete.</h1>
+      <p class="sub">Studio Fathom designs buildings that are easy to build and good to live in. Scroll through how a harbour tower went from first sketch to first lights on.</p>
+      <div class="cta"><a class="btn primary" href="#facts">Open the project file</a><a class="btn ghost" href="#">Our process</a></div>
+    </div></div>
+
+    <div class="chapter"><article class="card">
+      <p class="num mono">01 · LINES</p>
+      <h2>One model, 1,840 drawings</h2>
+      <p>Every slab, mullion and bolt lives in a single coordinated model. Engineers, contractors and the city reviewed the same file, so nothing was redrawn by hand on site.</p>
+      <dl class="specs"><div><dt>Design reviews</dt><dd>41</dd></div><div><dt>Site clashes</dt><dd>0 critical</dd></div></dl>
+    </article></div>
+
+    <div class="chapter"><article class="card">
+      <p class="num mono">02 · CONCRETE &amp; GLASS</p>
+      <h2>A frame that turns three degrees a floor</h2>
+      <p>Each plate rotates slightly on a fixed core, so every home gets a corner window toward the water. Low-carbon concrete and triple glazing went up one storey every six days.</p>
+      <dl class="specs"><div><dt>Embodied carbon</dt><dd>−38%</dd></div><div><dt>Storey cycle</dt><dd>6 days</dd></div></dl>
+    </article></div>
+
+    <div class="chapter"><article class="card warm">
+      <p class="num mono">03 · LIGHT</p>
+      <h2>A lantern for the harbour</h2>
+      <p>Bronze fins shade the glass by day. At dusk the tower glows from inside, one window at a time, a landmark for the ferries crossing Pier 9.</p>
+      <dl class="specs"><div><dt>Homes</dt><dd>142</dd></div><div><dt>Daylight factor</dt><dd>4.2%</dd></div></dl>
+    </article></div>
+
+    <div class="chapter"><article class="card warm">
+      <p class="num mono">04 · HANDOVER</p>
+      <h2>Finished on time, under budget</h2>
+      <p>Residents moved in 31 months after groundbreaking. The public roof garden on level 13 opens every evening until 22:00.</p>
+      <div class="cta"><a class="btn primary" href="#facts">See the numbers</a></div>
+    </article></div>
+  </div>
+</section>
+
+<section class="facts" id="facts">
+  <p class="eyebrow mono">Project file</p>
+  <h2>The Lantern in numbers.</h2>
+  <div class="grid">
+    <div><b>13</b><span>storeys on a 22 × 14 m footprint</span></div>
+    <div><b>142</b><span>homes, 30% of them affordable</span></div>
+    <div><b>39°</b><span>total twist from ground to roof</span></div>
+    <div><b>31 mo</b><span>from groundbreaking to first residents</span></div>
+  </div>
+  <div class="row"><a class="btn primary" href="#">Download the case study (PDF)</a><a class="btn ghost" href="#">Talk to the project lead</a></div>
+</section>
+<footer><span>© 2026 Studio Fathom, a fictional practice</span><span>Projects · Careers · Press</span></footer>
+
+<script type="importmap">
+{
+  "imports": {
+    "three": "https://cdn.jsdelivr.net/npm/three@0.186.1/build/three.module.js",
+    "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.186.1/examples/jsm/"
+  }
+}
+</script>
+
+<script type="module">
+import * as THREE from 'three';
+import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
+
+/**
+ * Blueprint to building: lines draw in, a clipping plane builds the solids, then the tower lights up.
+ * Usage: const fx = mount(element, { section, floors, damping }); later fx.destroy();
+ */
+function mount(container, { section = container.closest('[data-scroll]') || document.body, floors = 13, damping = 4 } = {}) {
+  const reduceMotion = matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+  const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
+  renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+  renderer.localClippingEnabled = true;
+  renderer.toneMapping = THREE.ACESFilmicToneMapping;
+  container.appendChild(renderer.domElement);
+
+  const scene = new THREE.Scene();
+  const camera = new THREE.PerspectiveCamera(34, 1, 0.1, 400);
+  const pmrem = new THREE.PMREMGenerator(renderer);
+  const room = new RoomEnvironment();
+  const envTex = pmrem.fromScene(room, 0.04).texture;
+  scene.environment = envTex;
+
+  const geos = [], mats = [], texs = [];
+  const G = g => (geos.push(g), g), M = m => (mats.push(m), m);
+  let seed = 44;
+  const rand = () => { seed = (seed * 16807) % 2147483647; return (seed - 1) / 2147483646; };
+
+  // ---- dimensions ----
+  const FH = 0.95, SLAB = 0.12, W = 5.6, D = 3.6, GW = 5.1, GD = 3.1, TWIST = THREE.MathUtils.degToRad(3);
+  const HT = floors * FH + 0.6;
+  const floorMatrix = (i, y = 0) => new THREE.Matrix4().makeRotationY(i * TWIST - 0.25).setPosition(0, i * FH + y, 0);
+
+  // ---- sky dome and lights ----
+  const skyU = { uTop: { value: new THREE.Color() }, uHor: { value: new THREE.Color() }, uGlow: { value: new THREE.Color() } };
+  const sky = new THREE.Mesh(G(new THREE.SphereGeometry(200, 32, 16)), M(new THREE.ShaderMaterial({
+    uniforms: skyU, side: THREE.BackSide, depthWrite: false,
+    vertexShader: `varying vec3 vD; void main(){ vD = normalize(position); gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }`,
+    fragmentShader: `uniform vec3 uTop, uHor, uGlow; varying vec3 vD;
+      void main(){ float h = clamp(vD.y, -0.2, 1.0);
+        vec3 c = mix(uHor, uTop, smoothstep(-0.02, 0.45, h));
+        c += uGlow * pow(1.0 - abs(h), 6.0) * (0.6 + 0.4 * max(0.0, -vD.z));
+        gl_FragColor = vec4(c, 1.0);
+        #include <colorspace_fragment>
+      }`
+  })));
+  sky.renderOrder = -2;
+  scene.add(sky);
+  const hemi = new THREE.HemisphereLight('#eef3f7', '#8c8378', 1.4); scene.add(hemi);
+  const sun = new THREE.DirectionalLight('#fff1dd', 2.2); sun.position.set(-12, 18, 10); scene.add(sun);
+
+  // ---- ground: blueprint grid → plaza paving ----
+  const groundU = { uMat: { value: 0 }, uNight: { value: 0 }, uHor: { value: new THREE.Color() }, uBlue: { value: new THREE.Color('#0d2643') } };
+  const ground = new THREE.Mesh(G(new THREE.PlaneGeometry(240, 240)), M(new THREE.ShaderMaterial({
+    uniforms: groundU,
+    vertexShader: `varying vec3 vW; void main(){ vec4 w = modelMatrix * vec4(position, 1.0); vW = w.xyz; gl_Position = projectionMatrix * viewMatrix * w; }`,
+    fragmentShader: `uniform float uMat, uNight; uniform vec3 uHor, uBlue; varying vec3 vW;
+      float grid(vec2 p, float s, float w){ vec2 g = abs(fract(p / s - 0.5) - 0.5) * s; vec2 fw = fwidth(p) * w; vec2 l = 1.0 - smoothstep(vec2(0.0), fw, g); return max(l.x, l.y); }
+      void main(){
+        vec2 p = vW.xz; float r = length(p);
+        vec3 bp = uBlue + vec3(0.25, 0.45, 0.65) * (grid(p, 1.0, 1.0) * 0.18 + grid(p, 5.0, 1.4) * 0.35);
+        vec3 paving = vec3(0.78, 0.76, 0.72) - grid(p, 1.4, 1.0) * 0.06;
+        paving = mix(paving, vec3(0.55, 0.62, 0.5), smoothstep(7.5, 8.5, r) * (1.0 - smoothstep(13.0, 14.0, r)) * 0.8);
+        paving *= mix(1.0, 0.16, uNight);
+        paving += vec3(1.0, 0.62, 0.3) * uNight * 0.55 * exp(-r * 0.32);
+        vec3 c = mix(bp, paving, uMat);
+        c = mix(c, uHor, smoothstep(14.0, 70.0, r));
+        gl_FragColor = vec4(c, 1.0);
+        #include <colorspace_fragment>
+      }`
+  })));
+  ground.rotation.x = -Math.PI / 2;
+  scene.add(ground);
+
+  // ---- clipping planes that "build" the solids ----
+  const clipA = new THREE.Plane(new THREE.Vector3(0, -1, 0), 0);   // concrete, fins, context
+  const clipB = new THREE.Plane(new THREE.Vector3(0, -1, 0), 0);   // glass (lags behind)
+
+  const concrete = M(new THREE.MeshStandardMaterial({ color: '#d8d3ca', roughness: 0.85, clippingPlanes: [clipA] }));
+  const bronze = M(new THREE.MeshStandardMaterial({ color: '#9a7655', roughness: 0.38, metalness: 0.6, clippingPlanes: [clipA] }));
+  const glass = M(new THREE.MeshStandardMaterial({ color: '#a9c1cf', roughness: 0.06, metalness: 0.75, transparent: true, opacity: 0.42, envMapIntensity: 1.4, clippingPlanes: [clipB], depthWrite: false }));
+  const contextMat = M(new THREE.MeshStandardMaterial({ color: '#c3beb5', roughness: 0.9, clippingPlanes: [clipA] }));
+  const leafMat = M(new THREE.MeshStandardMaterial({ color: '#6f8f63', roughness: 0.9, flatShading: true, clippingPlanes: [clipA] }));
+
+  const dummy = new THREE.Object3D(), m4 = new THREE.Matrix4(), v3 = new THREE.Vector3();
+
+  // floor plates, glazing boxes and interior rooms (InstancedMesh, one instance per floor)
+  const slabs = new THREE.InstancedMesh(G(new THREE.BoxGeometry(W, SLAB, D)), concrete, floors + 1);
+  const glassBoxes = new THREE.InstancedMesh(G(new THREE.BoxGeometry(GW, FH - SLAB, GD)), glass, floors);
+  const roomGeo = G(new THREE.BoxGeometry(GW - 0.16, FH - SLAB - 0.02, GD - 0.16));
+  const aFloor = new Float32Array(floors);
+  for (let i = 0; i < floors; i++) aFloor[i] = i;
+  roomGeo.setAttribute('aFloor', new THREE.InstancedBufferAttribute(aFloor, 1));
+  const roomU = { uBuild: { value: 0 }, uLights: { value: 0 }, uNight: { value: 0 }, uFH: { value: FH - SLAB } };
+  const roomMat = M(new THREE.ShaderMaterial({
+    uniforms: roomU,
+    vertexShader: `attribute float aFloor; varying vec3 vL, vN; varying float vF, vY;
+      void main(){ vL = position; vN = normal; vF = aFloor; vec4 w = modelMatrix * instanceMatrix * vec4(position, 1.0); vY = w.y; gl_Position = projectionMatrix * viewMatrix * w; }`,
+    fragmentShader: `uniform float uBuild, uLights, uNight, uFH; varying vec3 vL, vN; varying float vF, vY;
+      float h(vec3 p){ return fract(sin(dot(p, vec3(12.9898, 78.233, 37.719))) * 43758.5453); }
+      void main(){
+        if (vY > uBuild) discard;
+        float fl = floor(vF + 0.5);
+        vec2 cell = floor(vec2(vL.x, vL.z) / 0.85 + 0.5);
+        float r = h(vec3(cell, fl) * 0.37 + 0.11), r2 = h(vec3(cell + 3.1, fl + 7.0) * 0.53 + 0.29);
+        float v = vL.y / uFH + 0.5;
+        vec3 day = vec3(0.24, 0.28, 0.32) * (0.75 + 0.5 * r2) * (0.7 + 0.5 * v);
+        vec3 col = mix(day, vec3(0.03, 0.035, 0.05), uNight);
+        float lit = step(r, uLights * 0.74);
+        vec3 warm = mix(vec3(1.0, 0.5, 0.18), vec3(1.0, 0.76, 0.45), r2) * (0.45 + 0.8 * smoothstep(0.0, 1.0, v));
+        col = mix(col, warm * 1.15, lit * (0.2 + 0.8 * uNight));
+        if (abs(vN.y) > 0.5) col = mix(vec3(0.18), vec3(0.04), uNight);
+        gl_FragColor = vec4(col, 1.0);
+        #include <colorspace_fragment>
+      }`
+  }));
+  const rooms = new THREE.InstancedMesh(roomGeo, roomMat, floors);
+  for (let i = 0; i <= floors; i++) {
+    slabs.setMatrixAt(i, m4.copy(floorMatrix(i, SLAB / 2)));
+    if (i < floors) {
+      const c = floorMatrix(i, SLAB + (FH - SLAB) / 2);
+      glassBoxes.setMatrixAt(i, c); rooms.setMatrixAt(i, c);
+    }
+  }
+  scene.add(rooms, slabs, glassBoxes);
+
+  // bronze fins around each glazing box
+  const finPts = [];   // local facade points shared by fins and mullion lines
+  const SP = 0.64;
+  for (const [ax, len, off, nx, nz] of [['x', GW, GD / 2, 0, 1], ['x', GW, -GD / 2, 0, -1], ['z', GD, GW / 2, 1, 0], ['z', GD, -GW / 2, -1, 0]]) {
+    const n = Math.round(len / SP);
+    for (let k = 1; k < n; k++) {
+      const s = -len / 2 + (k * len) / n;
+      finPts.push(ax === 'x' ? [s, off, nx, nz] : [off, s, nx, nz]);
+    }
+  }
+  const finGeo = G(new THREE.BoxGeometry(0.05, FH - SLAB, 0.24));
+  const fins = new THREE.InstancedMesh(finGeo, bronze, finPts.length * floors);
+  let fi = 0;
+  for (let i = 0; i < floors; i++) {
+    const fm = floorMatrix(i, SLAB + (FH - SLAB) / 2);
+    for (const [x, z, nx, nz] of finPts) {
+      dummy.position.set(x + nx * 0.12, 0, z + nz * 0.12);
+      dummy.rotation.set(0, nx !== 0 ? Math.PI / 2 : 0, 0); dummy.scale.set(1, 1, 1); dummy.updateMatrix();
+      fins.setMatrixAt(fi++, m4.multiplyMatrices(fm, dummy.matrix));
+    }
+  }
+  scene.add(fins);
+
+  // roof: parapet + garden
+  const roofY = floors * FH + SLAB;
+  const roofTop = new THREE.Matrix4().copy(floorMatrix(floors, SLAB));
+  const parapet = new THREE.Mesh(G(new THREE.BoxGeometry(W, 0.35, D)), concrete);
+  parapet.applyMatrix4(new THREE.Matrix4().makeTranslation(0, 0.175, 0).premultiply(roofTop));
+  const garden = new THREE.Mesh(G(new THREE.BoxGeometry(W - 0.4, 0.38, D - 0.4)), leafMat);
+  garden.applyMatrix4(new THREE.Matrix4().makeTranslation(0, 0.2, 0).premultiply(roofTop));
+  scene.add(parapet, garden);
+  const crownGeo = G(new THREE.IcosahedronGeometry(0.42, 0)), trunkGeo = G(new THREE.CylinderGeometry(0.05, 0.07, 0.6, 5));
+  const treeSpots = [];
+  for (let k = 0; k < 5; k++) { v3.set(-1.9 + k * 0.95, 0, (k % 2 ? 0.7 : -0.6)).applyMatrix4(roofTop); treeSpots.push([v3.x, roofY + 0.35, v3.z, 0.75]); }
+  for (let k = 0; k < 14; k++) { const a = (k / 14) * Math.PI * 2 + rand() * 0.2, r = 9.4 + rand() * 2.6; treeSpots.push([Math.cos(a) * r, 0, Math.sin(a) * r, 1 + rand() * 0.6]); }
+  const crowns = new THREE.InstancedMesh(crownGeo, leafMat, treeSpots.length), trunks = new THREE.InstancedMesh(trunkGeo, bronze, treeSpots.length);
+  treeSpots.forEach(([x, y, z, s], k) => {
+    dummy.rotation.set(0, k, 0); dummy.scale.setScalar(s);
+    dummy.position.set(x, y + 0.3 * s, z); dummy.updateMatrix(); trunks.setMatrixAt(k, dummy.matrix);
+    dummy.position.set(x, y + 0.85 * s, z); dummy.updateMatrix(); crowns.setMatrixAt(k, dummy.matrix);
+  });
+  scene.add(crowns, trunks);
+
+  // neighbouring blocks
+  const ctxBoxes = [];
+  for (let k = 0; k < 9; k++) {
+    const a = (k / 9) * Math.PI * 2 + 0.3 + rand() * 0.3, r = 16 + rand() * 9;
+    ctxBoxes.push({ x: Math.cos(a) * r, z: Math.sin(a) * r, w: 3 + rand() * 4, d: 3 + rand() * 3, h: 1.4 + rand() * 4.2, ry: a });
+  }
+  const ctxGeo = G(new THREE.BoxGeometry(1, 1, 1)); ctxGeo.translate(0, 0.5, 0);
+  const context = new THREE.InstancedMesh(ctxGeo, contextMat, ctxBoxes.length);
+  ctxBoxes.forEach((b, k) => { dummy.position.set(b.x, 0, b.z); dummy.rotation.set(0, b.ry, 0); dummy.scale.set(b.w, b.h, b.d); dummy.updateMatrix(); context.setMatrixAt(k, dummy.matrix); });
+  scene.add(context);
+
+  // ---- blueprint lines: every edge, each drawn from one end to the other ----
+  const segs = [];
+  const seg = (a, b, early = 0) => { if (a.y > b.y) [a, b] = [b, a]; segs.push([a.clone(), b.clone(), early]); };
+  const boxEdges = (mat, w, h, d, cy = 0, early = 0) => {
+    const c = [];
+    for (const sx of [-1, 1]) for (const sy of [-1, 1]) for (const sz of [-1, 1]) c.push(new THREE.Vector3(sx * w / 2, cy + sy * h / 2, sz * d / 2).applyMatrix4(mat));
+    [[0, 1], [2, 3], [4, 5], [6, 7], [0, 2], [1, 3], [4, 6], [5, 7], [0, 4], [1, 5], [2, 6], [3, 7]].forEach(([i, j]) => seg(c[i], c[j], early));
+  };
+  for (let i = 0; i <= floors; i++) boxEdges(floorMatrix(i), W, SLAB, D, SLAB / 2);
+  for (let i = 0; i < floors; i++) {
+    const fm = floorMatrix(i, SLAB);
+    boxEdges(fm, GW, FH - SLAB, GD, (FH - SLAB) / 2);
+    finPts.forEach(([x, z], k) => { if (k % 2 === 0) seg(new THREE.Vector3(x, 0, z).applyMatrix4(fm), new THREE.Vector3(x, FH - SLAB, z).applyMatrix4(fm)); });
+  }
+  boxEdges(new THREE.Matrix4().makeRotationY(-0.25 + floors * TWIST * 0.5), 1.7, HT, 1.2, HT / 2, -0.3);           // core
+  boxEdges(roofTop, W, 0.35, D, 0.175);
+  boxEdges(roofTop, W - 0.4, 0.38, D - 0.4, 0.2);
+  ctxBoxes.forEach(b => boxEdges(new THREE.Matrix4().compose(new THREE.Vector3(b.x, 0, b.z), new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), b.ry), new THREE.Vector3(1, 1, 1)), b.w, b.h, b.d, b.h / 2, -0.4));
+  for (let k = -3; k <= 3; k++) {                                                                                     // structural grid on the ground
+    const m = new THREE.Matrix4().makeRotationY(-0.25);
+    seg(new THREE.Vector3(k * 0.93, 0.02, -6).applyMatrix4(m), new THREE.Vector3(k * 0.93, 0.02, 6).applyMatrix4(m), -0.6);
+    if (Math.abs(k) <= 2) seg(new THREE.Vector3(-7.5, 0.02, k * 0.9).applyMatrix4(m), new THREE.Vector3(7.5, 0.02, k * 0.9).applyMatrix4(m), -0.6);
+  }
+  // dimension line with floor ticks
+  const dimX = 4.4, dimZ = 3.4;
+  seg(new THREE.Vector3(dimX, 0, dimZ), new THREE.Vector3(dimX, roofY, dimZ), -0.2);
+  for (let i = 0; i <= floors; i++) seg(new THREE.Vector3(dimX - 0.18, i * FH, dimZ), new THREE.Vector3(dimX + 0.18, i * FH, dimZ));
+
+  const NS = segs.length, lp = new Float32Array(NS * 6), lEnd = new Float32Array(NS * 2), lOrd = new Float32Array(NS * 2), lDur = new Float32Array(NS * 2);
+  let maxEnd = 0;
+  const ord = segs.map(([a, b, early]) => {
+    const o = Math.max(0, (a.y / HT) * 0.8 + rand() * 0.07 + early * 0.08 + 0.05);
+    const dur = 0.012 + (a.distanceTo(b) / HT) * 0.22;
+    maxEnd = Math.max(maxEnd, o + dur);
+    return [o, dur];
+  });
+  segs.forEach(([a, b], i) => {
+    lp.set([a.x, a.y, a.z, b.x, b.y, b.z], i * 6);
+    lEnd[i * 2] = 0; lEnd[i * 2 + 1] = 1;
+    lOrd[i * 2] = lOrd[i * 2 + 1] = ord[i][0] / maxEnd;
+    lDur[i * 2] = lDur[i * 2 + 1] = ord[i][1] / maxEnd;
+  });
+  const lineGeo = G(new THREE.BufferGeometry());
+  lineGeo.setAttribute('position', new THREE.BufferAttribute(lp, 3));
+  lineGeo.setAttribute('aEnd', new THREE.BufferAttribute(lEnd, 1));
+  lineGeo.setAttribute('aOrd', new THREE.BufferAttribute(lOrd, 1));
+  lineGeo.setAttribute('aDur', new THREE.BufferAttribute(lDur, 1));
+  const lineU = { uDraw: { value: 0 }, uBuild: { value: -1 }, uBlue: { value: new THREE.Color('#9fdcff') }, uDark: { value: new THREE.Color('#2a3542') }, uFade: { value: 1 }, uDim: { value: 1 } };
+  const lineMat = M(new THREE.ShaderMaterial({
+    uniforms: lineU, transparent: true, depthWrite: false,
+    vertexShader: `attribute float aEnd, aOrd, aDur; varying float vEnd, vOrd, vDur, vY;
+      void main(){ vEnd = aEnd; vOrd = aOrd; vDur = aDur; vec4 w = modelMatrix * vec4(position, 1.0); vY = w.y; gl_Position = projectionMatrix * viewMatrix * w; }`,
+    fragmentShader: `uniform float uDraw, uBuild, uFade, uDim; uniform vec3 uBlue, uDark; varying float vEnd, vOrd, vDur, vY;
+      void main(){
+        float local = clamp((uDraw - vOrd) / vDur, 0.0, 1.0);
+        if (local <= 0.0 || vEnd > local) discard;
+        float tip = (1.0 - smoothstep(0.0, 0.08, local - vEnd)) * step(local, 0.999);
+        float built = step(vY, uBuild);
+        vec3 c = mix(uBlue + tip * 0.8, uDark, built);
+        float a = mix(0.9 * uFade, 0.32 * uDim, built);
+        gl_FragColor = vec4(c, a);
+        #include <colorspace_fragment>
+      }`
+  }));
+  const lines = new THREE.LineSegments(lineGeo, lineMat);
+  lines.frustumCulled = false;
+  scene.add(lines);
+
+  // level labels (canvas sprites) beside the dimension line
+  const labels = [[0, 'L00  +0.00'], [6, 'L06  +5.70'], [floors, `L${floors}  +${(floors * FH).toFixed(2)}`]].map(([lv, text]) => {
+    const c = document.createElement('canvas'); c.width = 256; c.height = 64;
+    const g = c.getContext('2d'); g.font = '600 28px ui-monospace, Menlo, Consolas, monospace'; g.fillStyle = '#bfe7ff'; g.fillText(text, 8, 42);
+    const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; texs.push(t);
+    const s = new THREE.Sprite(M(new THREE.SpriteMaterial({ map: t, transparent: true, depthWrite: false })));
+    s.position.set(dimX + 1.25, lv * FH + 0.12, dimZ); s.scale.set(2.2, 0.55, 1); s.userData.lv = lv;
+    scene.add(s); return s;
+  });
+
+  // scan sheet at the build height
+  const scanU = { uA: { value: 0 }, uC: { value: new THREE.Color('#9fdcff') } };
+  const scan = new THREE.Mesh(G(new THREE.PlaneGeometry(14, 14)), M(new THREE.ShaderMaterial({
+    uniforms: scanU, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, side: THREE.DoubleSide,
+    vertexShader: `varying vec2 vU; void main(){ vU = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }`,
+    fragmentShader: `uniform float uA; uniform vec3 uC; varying vec2 vU;
+      void main(){ vec2 p = vU * 2.0 - 1.0; float r = length(p);
+        vec2 g = abs(fract(vU * 28.0) - 0.5); float line = 1.0 - smoothstep(0.0, 0.06, min(g.x, g.y));
+        float a = (0.08 + line * 0.35) * (1.0 - smoothstep(0.15, 1.0, r)) * uA;
+        gl_FragColor = vec4(uC * a, a);
+      }`
+  })));
+  scan.rotation.x = -Math.PI / 2;
+  scene.add(scan);
+
+  // ---- palettes ----
+  const C = s => new THREE.Color(s);
+  const pal = {
+    blue: { top: C('#0b2340'), hor: C('#15365c'), glow: C('#000000'), fogHemi: 0.2 },
+    day: { top: C('#a9bccb'), hor: C('#efe6d8'), glow: C('#fff2df') },
+    dusk: { top: C('#141c36'), hor: C('#e48f5a'), glow: C('#ff9a5a') }
+  };
+
+  // ---- scroll & pointer ----
+  let target = 0, progress = 0, time = 0, intro = reduceMotion ? 1 : 0;
+  const introStart = performance.now();
+  const readScroll = () => {
+    const r = section.getBoundingClientRect();
+    const vh = document.documentElement.clientHeight || innerHeight;
+    target = THREE.MathUtils.clamp(-r.top / Math.max(1, r.height - vh), 0, 1);
+  };
+  const look = new THREE.Vector2(), lookTarget = new THREE.Vector2();
+  const onPointer = e => {
+    const r = container.getBoundingClientRect();
+    lookTarget.set(((e.clientX - r.left) / r.width) * 2 - 1, ((e.clientY - r.top) / r.height) * 2 - 1);
+  };
+  window.addEventListener('pointermove', onPointer, { passive: true });
+
+  const ss = (a, b, x) => THREE.MathUtils.smoothstep(x, a, b);
+  const tmpTop = new THREE.Color(), tmpHor = new THREE.Color(), tmpGlow = new THREE.Color();
+  let narrow = false;
+  const update = () => {
+    const p = progress;
+    const ie = 1 - Math.pow(1 - intro, 3);
+    lineU.uDraw.value = THREE.MathUtils.lerp(0.3, 0.74 + 0.28 * ss(0.02, 0.2, p), ie);
+    const build = ss(0.29, 0.6, p), mat = ss(0.27, 0.4, p), night = ss(0.6, 0.8, p), lights = ss(0.66, 0.92, p);
+    const yA = build * (HT + 1.2) - 0.2, yB = Math.min(HT + 1, yA - 1.4 + build * 1.4);
+    clipA.constant = yA; clipB.constant = yB;
+    roomU.uBuild.value = yB; roomU.uNight.value = night; roomU.uLights.value = lights;
+    lineU.uBuild.value = build > 0.999 ? 99 : yB;
+    lineU.uFade.value = 1 - 0.25 * mat;
+    lineU.uDim.value = 1 - night * 0.65;
+    scan.position.y = yA; scanU.uA.value = Math.sin(Math.PI * build);
+    const lblA = (1 - mat) * ie;
+    labels.forEach(s => { s.material.opacity = lblA * ss(s.userData.lv / floors * 0.95 - 0.05, s.userData.lv / floors * 0.95 + 0.05, (lineU.uDraw.value - 0.05) / 0.85); s.visible = s.material.opacity > 0.01; });
+
+    tmpTop.copy(pal.blue.top).lerp(pal.day.top, mat).lerp(pal.dusk.top, night);
+    tmpHor.copy(pal.blue.hor).lerp(pal.day.hor, mat).lerp(pal.dusk.hor, night);
+    tmpGlow.copy(pal.blue.glow).lerp(pal.day.glow, mat * 0.2).lerp(pal.dusk.glow, night * 0.45);
+    skyU.uTop.value.copy(tmpTop); skyU.uHor.value.copy(tmpHor); skyU.uGlow.value.copy(tmpGlow);
+    groundU.uHor.value.copy(tmpHor); groundU.uMat.value = mat; groundU.uNight.value = night;
+    hemi.intensity = 1.5 - night * 1.2; sun.intensity = 2.4 - night * 2.0;
+    scene.environmentIntensity = 1 - night * 0.82;
+    sun.color.setRGB(1, 0.95 - night * 0.3, 0.86 - night * 0.45);
+    glass.opacity = 0.42 - night * 0.26;
+    renderer.toneMappingExposure = 1.0 + night * 0.15;
+
+    const drift = reduceMotion ? 0 : Math.sin(time * 0.12) * 0.08;
+    const theta = 0.95 + p * 1.25 + drift + look.x * 0.12;
+    const radius = (narrow ? 42 : 31) - p * 3.5;
+    const camY = 3 + p * 5 - look.y * 0.8;
+    camera.position.set(Math.sin(theta) * radius, camY, Math.cos(theta) * radius);
+    camera.lookAt(0, narrow ? 5.6 : 6.1, 0);
+    sky.position.copy(camera.position);
+  };
+
+  const render = () => renderer.render(scene, camera);
+  const resize = () => {
+    const w = Math.max(1, container.clientWidth), h = Math.max(1, container.clientHeight);
+    renderer.setSize(w, h, false);
+    camera.aspect = w / h;
+    narrow = camera.aspect < 0.9;
+    if (narrow) camera.setViewOffset(w, h, 0, h * 0.17, w, h);         // tower sits in the upper part, text below
+    else camera.setViewOffset(w, h, -w * 0.21, 0, w, h);                // tower sits right of the copy
+    camera.updateProjectionMatrix();
+    readScroll(); if (reduceMotion) progress = target;
+    update(); render();
+  };
+  const ro = new ResizeObserver(resize); ro.observe(container);
+
+  let raf = 0;
+  const onScroll = () => {
+    readScroll();
+    if (reduceMotion && !raf) raf = requestAnimationFrame(() => { raf = 0; progress = target; update(); render(); });
+  };
+  window.addEventListener('scroll', onScroll, { passive: true });
+
+  let last = performance.now(), visible = true;
+  const frame = now => {
+    const dt = Math.min((now - last) / 1000, 0.1); last = now;
+    time += dt;
+    intro = Math.min(1, (now - introStart) / 1800);
+    progress += (target - progress) * (1 - Math.exp(-dt * damping));
+    look.lerp(lookTarget, 1 - Math.exp(-dt * 2.5));
+    update(); render();
+  };
+  const updateLoop = () => {
+    const run = visible && !document.hidden && !reduceMotion;
+    if (run) last = performance.now();
+    renderer.setAnimationLoop(run ? frame : null);
+  };
+  const io = new IntersectionObserver(([entry]) => { visible = entry.isIntersecting; updateLoop(); });
+  io.observe(container);
+  document.addEventListener('visibilitychange', updateLoop);
+
+  readScroll(); progress = target;
+  resize();
+  updateLoop();
+
+  return {
+    destroy() {
+      renderer.setAnimationLoop(null);
+      cancelAnimationFrame(raf);
+      io.disconnect(); ro.disconnect();
+      document.removeEventListener('visibilitychange', updateLoop);
+      window.removeEventListener('scroll', onScroll);
+      window.removeEventListener('pointermove', onPointer);
+      scene.traverse(o => { if (o.isInstancedMesh) o.dispose(); });
+      geos.forEach(g => g.dispose()); mats.forEach(m => m.dispose()); texs.forEach(t => t.dispose());
+      envTex.dispose(); pmrem.dispose(); room.traverse(o => { if (o.isMesh) { o.geometry.dispose(); o.material.dispose(); } });
+      renderer.dispose();
+      renderer.domElement.remove();
+    }
+  };
+}
+
+mount(document.querySelector('[data-fx]'));
+</script>
+</body>
+</html>

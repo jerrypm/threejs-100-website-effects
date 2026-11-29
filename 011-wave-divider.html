@@ -1,0 +1,313 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>011 · Wave Divider</title>
+<!--
+@title Wave Divider
+@category Section Backgrounds
+@use Animated transition band between a dark stats section and a light pricing section on a SaaS marketing page
+@prompt Build an animated 3D wave divider in Three.js that sits between two sections of a payroll SaaS page: a dark navy "by the numbers" section above and a cream pricing section below. Render four stacked wave curtains with a PerspectiveCamera; each is a PlaneGeometry whose top edge is displaced in a ShaderMaterial vertex shader by summed sine waves, with a little depth undulation, a bright lip lit from the wave slope and a soft transparent shadow strip that falls on the layer behind. Colors step from navy through blue and sea green to the exact cream of the next section, so the band blends into both sections. Moving the cursor along the divider raises a smooth swell under it; when idle the swell travels on its own. Make it website-ready: mount it into a container element with a ResizeObserver, cap the pixel ratio, pause rendering when it is off-screen or the tab is hidden, show a still frame for prefers-reduced-motion, and return a destroy() function that cleans everything up. One HTML file, Three.js from a CDN import map, no external assets.
+@tech ShaderMaterial vertex displacement, layered transparent curtains, slope-based lighting, soft contact shadows
+@stat 4 wave meshes, 2,892 vertices, 4 draw calls
+@controls Move the cursor along the divider to raise a swell · The swell travels on its own when idle
+-->
+<style>
+  :root { --navy: #0b1530; --cream: #f6f1e7; --ink: #13203a; --muted: #5d6679; --on-dark: #eef2ff; --on-dark-muted: #9aa6c7; --sea: #5cc3ad; }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; background: var(--cream); color: var(--ink); font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+  a { color: inherit; text-decoration: none; }
+
+  .top { background: var(--navy); color: var(--on-dark); }
+  .nav { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 16px clamp(16px, 5vw, 64px); border-bottom: 1px solid rgba(255,255,255,.08); }
+  .logo { display: flex; align-items: center; gap: 10px; font-weight: 750; letter-spacing: -0.02em; font-size: 17px; }
+  .logo svg { display: block; }
+  .links { display: flex; gap: 26px; font-size: 14px; color: var(--on-dark-muted); }
+  .links a[aria-current] { color: var(--on-dark); }
+  .btn { display: inline-flex; align-items: center; justify-content: center; padding: 11px 18px; border-radius: 10px; font-weight: 600; font-size: 14px; }
+  .btn.light { background: var(--on-dark); color: var(--navy); }
+  .btn:focus-visible { outline: 2px solid var(--sea); outline-offset: 3px; }
+
+  .numbers { padding: 44px clamp(16px, 5vw, 64px) 6px; display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.25fr); gap: 32px 56px; align-items: end; }
+  .eyebrow { font-size: 13px; font-weight: 600; letter-spacing: .08em; text-transform: uppercase; color: var(--sea); margin: 0 0 12px; }
+  .numbers h2 { margin: 0; font-size: clamp(1.8rem, 3.4vw, 2.7rem); line-height: 1.08; letter-spacing: -0.03em; font-weight: 720; text-wrap: balance; }
+  .stats { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 20px; margin: 0; }
+  .stats div { border-left: 1px solid rgba(255,255,255,.14); padding-left: 14px; }
+  .stats dt { font-size: 13px; color: var(--on-dark-muted); margin-top: 6px; line-height: 1.4; }
+  .stats dd { margin: 0; font-size: clamp(1.4rem, 2.4vw, 2rem); font-weight: 700; letter-spacing: -0.02em; font-variant-numeric: tabular-nums; }
+
+  .divider { position: relative; height: clamp(150px, 19vw, 250px); background: var(--navy); margin-bottom: -1px; }
+  .divider canvas { display: block; width: 100%; height: 100%; pointer-events: none; }
+
+  .plans { background: var(--cream); padding: 4px clamp(16px, 5vw, 64px) 96px; }
+  .plans header { max-width: 640px; margin: 0 auto 36px; text-align: center; }
+  .plans .eyebrow { color: #1f6f8b; }
+  .plans h2 { margin: 0 0 12px; font-size: clamp(1.8rem, 3.6vw, 2.6rem); letter-spacing: -0.03em; line-height: 1.1; }
+  .plans header p { margin: 0; color: var(--muted); line-height: 1.6; }
+  .grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 20px; max-width: 1080px; margin: 0 auto; }
+  .card { background: #fffdf8; border: 1px solid #e6dece; border-radius: 18px; padding: 26px; display: flex; flex-direction: column; gap: 14px; }
+  .card.pop { background: var(--navy); color: var(--on-dark); border-color: var(--navy); }
+  .card h3 { margin: 0; font-size: 17px; }
+  .price { font-size: 34px; font-weight: 750; letter-spacing: -0.03em; }
+  .price small { font-size: 14px; font-weight: 500; color: var(--muted); letter-spacing: 0; }
+  .card.pop .price small, .card.pop li { color: var(--on-dark-muted); }
+  .card ul { list-style: none; padding: 0; margin: 0; display: grid; gap: 8px; font-size: 14px; color: var(--muted); }
+  .card li::before { content: ""; display: inline-block; width: 7px; height: 7px; border-radius: 50%; background: var(--sea); margin-right: 10px; vertical-align: 1px; }
+  .card .btn { margin-top: auto; border: 1px solid #d9cfbb; }
+  .card.pop .btn { background: var(--sea); color: var(--navy); border-color: var(--sea); }
+  .tag { align-self: flex-start; font-size: 12px; font-weight: 600; background: rgba(92,195,173,.18); color: var(--sea); padding: 4px 10px; border-radius: 999px; }
+
+  @media (max-width: 860px) {
+    .numbers { grid-template-columns: 1fr; }
+    .stats { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .grid { grid-template-columns: 1fr; max-width: 460px; }
+  }
+  @media (max-width: 640px) { .links { display: none; } .numbers { padding-top: 32px; } }
+</style>
+</head>
+<body>
+<div class="top">
+  <nav class="nav" aria-label="Main">
+    <a class="logo" href="#"><svg width="22" height="22" viewBox="0 0 22 22" aria-hidden="true"><rect width="22" height="22" rx="6" fill="#5cc3ad"/><path d="M4 13c2.5-3 4.5-3 7 0s4.5 3 7 0" stroke="#0b1530" stroke-width="2.2" fill="none" stroke-linecap="round"/></svg>Tidewell</a>
+    <div class="links"><a href="#">Product</a><a href="#">Customers</a><a href="#" aria-current="page">Pricing</a><a href="#">Help center</a></div>
+    <a class="btn light" href="#">Book a demo</a>
+  </nav>
+
+  <section class="numbers" aria-labelledby="num-title">
+    <div>
+      <p class="eyebrow">Tidewell in numbers</p>
+      <h2 id="num-title">Payroll that lands on time, every single run.</h2>
+    </div>
+    <dl class="stats">
+      <div><dd>$4.8B</dd><dt>paid to employees in 2025</dt></div>
+      <div><dd>11,200</dd><dt>companies run payroll here</dt></div>
+      <div><dd>38</dd><dt>countries with local tax filing</dt></div>
+      <div><dd>99.98%</dd><dt>of runs settled on schedule</dt></div>
+    </dl>
+  </section>
+</div>
+
+<div class="divider" data-fx aria-hidden="true"></div>
+
+<section class="plans" aria-labelledby="plans-title">
+  <header>
+    <p class="eyebrow">Pricing</p>
+    <h2 id="plans-title">Pick the plan that fits your crew</h2>
+    <p>Every plan includes unlimited pay runs, automatic tax filings and direct deposit in two business days. Switch or cancel any month.</p>
+  </header>
+  <div class="grid">
+    <article class="card">
+      <h3>Starter</h3>
+      <div class="price">$6 <small>/ employee / month</small></div>
+      <ul><li>Up to 25 employees</li><li>Federal &amp; state filings</li><li>Employee self-service app</li></ul>
+      <a class="btn" href="#">Start free for 30 days</a>
+    </article>
+    <article class="card pop">
+      <span class="tag">Most popular</span>
+      <h3>Growth</h3>
+      <div class="price">$10 <small>/ employee / month</small></div>
+      <ul><li>Unlimited employees</li><li>Contractors in 38 countries</li><li>PTO, benefits &amp; time tracking</li></ul>
+      <a class="btn" href="#">Start free for 30 days</a>
+    </article>
+    <article class="card">
+      <h3>Scale</h3>
+      <div class="price">Custom</div>
+      <ul><li>Multi-entity payroll</li><li>Dedicated payroll specialist</li><li>SSO, audit log &amp; API access</li></ul>
+      <a class="btn" href="#">Talk to sales</a>
+    </article>
+  </div>
+</section>
+
+<script type="importmap">
+{
+  "imports": {
+    "three": "https://cdn.jsdelivr.net/npm/three@0.186.1/build/three.module.js",
+    "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.186.1/examples/jsm/"
+  }
+}
+</script>
+
+<script type="module">
+import * as THREE from 'three';
+
+/**
+ * Wave divider band.
+ * Usage: const fx = mount(element, { top, bottom, layers, speed }); later fx.destroy();
+ * `top` should equal the section above, `bottom` the section below.
+ */
+function mount(container, {
+  top = '#0b1530',
+  bottom = '#f6f1e7',
+  layers = ['#17336a', '#1f6f8b', '#5cc3ad'],
+  speed = 1
+} = {}) {
+  const reduceMotion = matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+  const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true, powerPreference: 'high-performance' });
+  renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+  renderer.setClearColor(0x000000, 0);
+  container.style.background = top;
+  container.appendChild(renderer.domElement);
+
+  const scene = new THREE.Scene();
+  const FOV = 30, CAM_Z = 6;
+  const camera = new THREE.PerspectiveCamera(FOV, 1, 0.1, 50);
+  camera.position.set(0, 0, CAM_Z);
+  const tanHalf = Math.tan(THREE.MathUtils.degToRad(FOV / 2));
+
+  // shared uniforms (same objects referenced by every layer)
+  const shared = {
+    uTime: { value: 14 },
+    uPx: { value: 0.3 },      // pointer x in NDC (-1..1)
+    uSwell: { value: 0.5 }
+  };
+
+  const vertexShader = /* glsl */`
+    uniform float uTime, uPx, uSwell;
+    uniform float uBase, uZ, uAmp, uPhase, uHalfW, uSwellK;
+    varying float vDist;
+    varying float vSlope;
+
+    float wave(float x) {
+      float t = uTime;
+      return 0.55 * sin(x * 0.62 + t * 0.55 + uPhase)
+           + 0.30 * sin(x * 1.31 - t * 0.83 + uPhase * 1.7)
+           + 0.15 * sin(x * 2.70 + t * 1.21 + uPhase * 0.6);
+    }
+    float edgeY(float x) {
+      float d = (x - uPx * uHalfW) * 0.6;
+      return uBase + uAmp * wave(x) + uSwell * uSwellK * exp(-d * d);
+    }
+    void main() {
+      float x = position.x * uHalfW * 2.4;
+      float e = edgeY(x);
+      vSlope = (edgeY(x + 0.04) - edgeY(x - 0.04)) / 0.08;
+      float y;
+      if (uv.y > 0.75)      { y = e + 0.42; vDist = -0.42; }  // shadow strip above the edge
+      else if (uv.y > 0.25) { y = e;        vDist = 0.0; }    // the edge itself
+      else                  { y = -4.0;     vDist = e + 4.0; } // far below the view
+      float z = uZ + 0.16 * sin(x * 0.45 + uTime * 0.4 + uPhase);
+      gl_Position = projectionMatrix * modelViewMatrix * vec4(x, y, z, 1.0);
+    }
+  `;
+
+  const fragmentShader = /* glsl */`
+    uniform vec3 uColor, uRim, uShadowColor;
+    uniform float uShadow, uDepthShade, uRimK;
+    varying float vDist;
+    varying float vSlope;
+    void main() {
+      if (vDist < 0.0) {
+        float s = clamp(1.0 + vDist / 0.42, 0.0, 1.0);
+        gl_FragColor = vec4(uShadowColor, s * s * s * uShadow);
+      } else {
+        float lit = clamp(0.5 + vSlope * 0.8, 0.0, 1.0);   // light from the upper left
+        float lip = exp(-vDist * uRimK);
+        vec3 col = mix(uColor, uRim, lip * (0.3 + 0.7 * lit));
+        col *= 1.0 + (lit - 0.5) * 0.16 * exp(-vDist * 2.5) * uDepthShade * 3.0;
+        col *= 1.0 - uDepthShade * smoothstep(0.05, 1.3, vDist);
+        gl_FragColor = vec4(col, 1.0);
+      }
+      #include <colorspace_fragment>
+    }
+  `;
+
+  const specs = [
+    { z: -1.4, base: 0.95,  amp: 0.30, phase: 0.0, color: layers[0], rim: '#3f68b3', depth: 0.22, shadow: 0.0,  rimK: 10, swellK: 0.16 },
+    { z: -0.7, base: 0.42,  amp: 0.32, phase: 1.9, color: layers[1], rim: '#63c0d2', depth: 0.25, shadow: 0.38, rimK: 12, swellK: 0.24 },
+    { z:  0.0, base: -0.08, amp: 0.28, phase: 3.7, color: layers[2], rim: '#c4f5e6', depth: 0.18, shadow: 0.34, rimK: 14, swellK: 0.30 },
+    { z:  0.7, base: -0.56, amp: 0.24, phase: 5.1, color: bottom,    rim: '#ffffff', depth: 0.0,  shadow: 0.30, rimK: 26, swellK: 0.34 }
+  ];
+
+  const geometry = new THREE.PlaneGeometry(1, 1, 240, 2);
+  const shadowColor = new THREE.Color('#06102a');
+  const meshes = specs.map((s, i) => {
+    const material = new THREE.ShaderMaterial({
+      uniforms: {
+        ...shared,
+        uBase: { value: s.base }, uZ: { value: s.z }, uAmp: { value: s.amp }, uPhase: { value: s.phase },
+        uHalfW: { value: 4 }, uSwellK: { value: s.swellK },
+        uColor: { value: new THREE.Color(s.color) }, uRim: { value: new THREE.Color(s.rim) },
+        uShadowColor: { value: shadowColor }, uShadow: { value: s.shadow }, uDepthShade: { value: s.depth }, uRimK: { value: s.rimK }
+      },
+      vertexShader, fragmentShader,
+      transparent: true, depthWrite: false
+    });
+    const mesh = new THREE.Mesh(geometry, material);
+    mesh.frustumCulled = false;
+    mesh.renderOrder = i;
+    scene.add(mesh);
+    return mesh;
+  });
+
+  // Pointer: only reacts when the cursor is near the band
+  let pointerSeen = -1e9, targetPx = 0.3, targetSwell = 0.5, time = shared.uTime.value;
+  const onPointer = e => {
+    const r = container.getBoundingClientRect();
+    const near = e.clientY > r.top - 140 && e.clientY < r.bottom + 140;
+    if (!near) return;
+    targetPx = THREE.MathUtils.clamp(((e.clientX - r.left) / r.width) * 2 - 1, -1.2, 1.2);
+    targetSwell = 1;
+    pointerSeen = performance.now();
+  };
+  window.addEventListener('pointermove', onPointer, { passive: true });
+
+  const render = () => renderer.render(scene, camera);
+
+  const resize = () => {
+    const w = Math.max(1, container.clientWidth), h = Math.max(1, container.clientHeight);
+    renderer.setSize(w, h, false);
+    camera.aspect = w / h;
+    camera.updateProjectionMatrix();
+    meshes.forEach((m, i) => { m.material.uniforms.uHalfW.value = (CAM_Z - specs[i].z) * tanHalf * camera.aspect; });
+    render();
+  };
+  const ro = new ResizeObserver(resize);
+  ro.observe(container);
+
+  let last = performance.now(), visible = true;
+  const frame = now => {
+    const dt = Math.min((now - last) / 1000, 0.1); last = now;
+    time += dt * speed;
+    shared.uTime.value = time;
+    if (now - pointerSeen > 2500) {          // idle: let the swell wander along the band
+      targetPx = Math.sin(time * 0.23) * 0.75;
+      targetSwell = 0.55;
+    }
+    const k = Math.min(1, dt * 2.5);
+    shared.uPx.value += (targetPx - shared.uPx.value) * k;
+    shared.uSwell.value += (targetSwell - shared.uSwell.value) * k;
+    render();
+  };
+  const updateLoop = () => {
+    const run = visible && !document.hidden && !reduceMotion;
+    if (run) last = performance.now();
+    renderer.setAnimationLoop(run ? frame : null);
+  };
+  const io = new IntersectionObserver(([entry]) => { visible = entry.isIntersecting; updateLoop(); });
+  io.observe(container);
+  document.addEventListener('visibilitychange', updateLoop);
+
+  resize();
+  updateLoop();
+
+  return {
+    destroy() {
+      renderer.setAnimationLoop(null);
+      io.disconnect();
+      ro.disconnect();
+      document.removeEventListener('visibilitychange', updateLoop);
+      window.removeEventListener('pointermove', onPointer);
+      geometry.dispose();
+      meshes.forEach(m => m.material.dispose());
+      renderer.dispose();
+      renderer.domElement.remove();
+    }
+  };
+}
+
+mount(document.querySelector('[data-fx]'));
+</script>
+</body>
+</html>

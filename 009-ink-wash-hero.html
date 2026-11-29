@@ -1,0 +1,393 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>009 · Ink Wash Mountains</title>
+<!--
+@title Ink Wash Mountains
+@category Hero Backgrounds
+@use Tea house / travel brand hero, an ink-wash landscape painted on rice paper behind the headline and booking bar
+@prompt Create an East Asian ink-wash landscape for a tea-journey travel brand hero in Three.js. One full-screen ShaderMaterial quad paints on rice paper (a tileable CanvasTexture of grain and fibers): five mountain ridges from ridged 1D noise, each with a dark wet rim, ink thinning downward, stretched-noise brush texture and bled edges, far ridges pale blue-grey and near ones almost black, every base dissolving into drifting fbm mist. Add a vermilion sun and a canvas-drawn red seal stamp. The landscape pans slowly; the cursor adds per-layer parallax and parts the mist. Peaks stay low behind the left text column. Make it website-ready: mount it into a container element with a ResizeObserver, cap the pixel ratio, pause rendering when it is off-screen or the tab is hidden, show a still frame for prefers-reduced-motion, and return a destroy() function that cleans everything up. One HTML file, Three.js from a CDN import map, no external assets.
+@tech ShaderMaterial ink-wash layers, ridged 1D noise silhouettes, drifting fbm mist, CanvasTexture rice paper and seal, per-layer parallax
+@stat 1 quad, 1 draw call, 5 ridge layers + 5 mist banks per pixel
+@controls Move the cursor or drag for parallax and to part the mist · Pans slowly on its own
+-->
+<style>
+  :root { --bg: #efe6d4; --ink: #1f1d1a; --muted: #5f574b; --accent: #b8322a; --line: rgba(31,29,26,.16); }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; background: var(--bg); color: var(--ink); font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+  a { color: inherit; text-decoration: none; }
+
+  .hero { position: relative; min-height: 100vh; min-height: 100svh; display: grid; grid-template-rows: auto 1fr auto; overflow: hidden; isolation: isolate; }
+  .fx { position: absolute; inset: 0; z-index: -1; background: var(--bg); }
+  .fx canvas { display: block; width: 100%; height: 100%; }
+
+  .nav { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 24px clamp(16px, 4.5vw, 64px); }
+  .logo { font: 400 22px/1 ui-serif, Georgia, "Times New Roman", serif; letter-spacing: .04em; display: flex; align-items: center; gap: 12px; }
+  .logo i { width: 24px; height: 24px; background: var(--accent); border-radius: 3px; display: grid; place-items: center; }
+  .logo i::after { content: ""; width: 12px; height: 9px; border: 2px solid #efe6d4; border-top: 0; box-shadow: inset 4px 0 0 -2px transparent; background: linear-gradient(#efe6d4, #efe6d4) center bottom / 2px 100% no-repeat; }
+  .links { display: flex; gap: 32px; font-size: 14px; letter-spacing: .02em; }
+  .links a { opacity: .72; } .links a:hover { opacity: 1; }
+  .btn { display: inline-flex; align-items: center; justify-content: center; gap: 10px; padding: 14px 24px; font-size: 14px; font-weight: 600; letter-spacing: .04em; border-radius: 999px; }
+  .btn.ink { background: var(--ink); color: #f3ecdf; }
+  .btn.line { border: 1px solid rgba(31,29,26,.4); }
+  .btn:focus-visible, .link:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+
+  .content { align-self: start; padding: clamp(20px, 7vh, 80px) clamp(16px, 4.5vw, 64px) 32px; max-width: 680px; }
+  .eyebrow { font-size: 12px; font-weight: 600; letter-spacing: .2em; text-transform: uppercase; color: var(--accent); margin: 0 0 22px; }
+  h1 { font: 400 clamp(2.7rem, 6vw, 5.2rem)/1.02 ui-serif, Georgia, "Times New Roman", serif; letter-spacing: -0.025em; margin: 0 0 24px; text-wrap: balance; }
+  .sub { font-size: clamp(1rem, 1.4vw, 1.12rem); line-height: 1.7; color: #463f36; max-width: 46ch; margin: 0 0 32px; }
+  .cta { display: flex; flex-wrap: wrap; gap: 14px 24px; align-items: center; }
+  .link { font-size: 15px; font-weight: 600; border-bottom: 1px solid var(--ink); padding-bottom: 2px; }
+
+  .scroll-note { position: absolute; right: clamp(16px, 4.5vw, 64px); top: 104px; writing-mode: vertical-rl; font: 400 13px/1 ui-serif, Georgia, serif; letter-spacing: .32em; color: #4a4339; }
+
+  .booking { display: flex; align-items: stretch; gap: 0; margin: 0 clamp(16px, 4.5vw, 64px) 32px; max-width: 860px; background: rgba(244,238,226,.82); border: 1px solid rgba(31,29,26,.14); border-radius: 18px; padding: 8px; backdrop-filter: blur(10px); box-shadow: 0 20px 50px -30px rgba(40,30,20,.45); }
+  .field { flex: 1 1 0; padding: 10px 18px; border-right: 1px solid var(--line); min-width: 0; }
+  .field:nth-child(3) { border-right: 0; }
+  .field small { display: block; font-size: 11px; letter-spacing: .14em; text-transform: uppercase; color: var(--muted); margin-bottom: 5px; }
+  .field b { display: block; font: 400 17px/1.2 ui-serif, Georgia, serif; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .booking .btn { border-radius: 12px; flex: none; }
+  .next { display: none; font-size: 14px; color: var(--muted); margin: 0 16px 24px; }
+  .next b { color: var(--ink); }
+
+  @media (max-width: 900px) { .links { display: none; } }
+  @media (max-width: 760px) {
+    .content { align-self: end; padding-top: 0; padding-bottom: 18px; }
+    .booking { display: none; }
+    .next { display: block; }
+    .scroll-note { display: none; }
+    .btn.line { display: none; }
+  }
+</style>
+</head>
+<body>
+<section class="hero">
+  <div class="fx" data-fx aria-hidden="true"></div>
+
+  <nav class="nav" aria-label="Main">
+    <a class="logo" href="#"><i></i>Mistvale</a>
+    <div class="links"><a href="#">Journeys</a><a href="#">Tea house</a><a href="#">Our growers</a><a href="#">Journal</a></div>
+    <a class="btn line" href="#">Book a tasting</a>
+  </nav>
+
+  <div class="content">
+    <p class="eyebrow">Small-group tea journeys · Since 2011</p>
+    <h1>Where the tea grows above the clouds.</h1>
+    <p class="sub">Nine slow days through high mountain tea gardens. Pick leaves at dawn with the families who grow them, roast them by hand, and drink them where they grew.</p>
+    <div class="cta">
+      <a class="btn ink" href="#">Explore journeys</a>
+      <a class="link" href="#">Visit the tea house</a>
+    </div>
+  </div>
+
+  <p class="scroll-note" aria-hidden="true">Mist · Leaf · Water · Fire</p>
+
+  <form class="booking" aria-label="Check availability" onsubmit="return false">
+    <div class="field"><small>Journey</small><b>Misty Peaks Trail · 9 days</b></div>
+    <div class="field"><small>Departs</small><b>12 April 2027</b></div>
+    <div class="field"><small>Guests</small><b>2 adults</b></div>
+    <button class="btn ink" type="submit">Check availability</button>
+  </form>
+  <p class="next">Next departure <b>12 April</b> · 4 places left</p>
+</section>
+
+<script type="importmap">
+{
+  "imports": {
+    "three": "https://cdn.jsdelivr.net/npm/three@0.186.1/build/three.module.js",
+    "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.186.1/examples/jsm/"
+  }
+}
+</script>
+
+<script type="module">
+import * as THREE from 'three';
+
+/** Tileable rice-paper grain and fibers, used as a multiply texture (white = no change). */
+function makePaper(size = 512) {
+  const c = document.createElement('canvas');
+  c.width = c.height = size;
+  const g = c.getContext('2d');
+  const img = g.createImageData(size, size);
+  for (let i = 0; i < img.data.length; i += 4) {
+    const v = 241 + Math.random() * 14;
+    img.data[i] = v; img.data[i + 1] = v; img.data[i + 2] = v - 2; img.data[i + 3] = 255;
+  }
+  g.putImageData(img, 0, 0);
+  const strokes = [];
+  for (let i = 0; i < 700; i++) {
+    const x = Math.random() * size, y = Math.random() * size, a = Math.random() * Math.PI * 2, l = 8 + Math.random() * 46;
+    strokes.push([x, y, a, l, Math.random() < 0.82 ? `rgba(110,90,60,${0.03 + Math.random() * 0.06})` : 'rgba(255,255,255,0.5)', 0.5 + Math.random() * 0.9]);
+  }
+  for (const [x, y, a, l, style, w] of strokes) {
+    for (let ox = -size; ox <= size; ox += size) for (let oy = -size; oy <= size; oy += size) {
+      g.strokeStyle = style; g.lineWidth = w;
+      g.beginPath();
+      g.moveTo(x + ox, y + oy);
+      g.quadraticCurveTo(x + ox + Math.cos(a + 0.6) * l * 0.5, y + oy + Math.sin(a + 0.6) * l * 0.5, x + ox + Math.cos(a) * l, y + oy + Math.sin(a) * l);
+      g.stroke();
+    }
+  }
+  const t = new THREE.CanvasTexture(c);
+  t.wrapS = t.wrapT = THREE.RepeatWrapping;
+  t.colorSpace = THREE.SRGBColorSpace;
+  return t;
+}
+
+/** Red seal stamp with a carved "mountain" glyph and a rough, inked edge. */
+function makeSeal(size = 256) {
+  const c = document.createElement('canvas');
+  c.width = c.height = size;
+  const g = c.getContext('2d');
+  const s = size / 256;
+  g.fillStyle = '#b8322a';
+  g.beginPath();
+  const pts = [[22, 24], [234, 20], [236, 232], [20, 236]];
+  g.moveTo(pts[0][0] * s, pts[0][1] * s);
+  for (let i = 1; i <= 4; i++) {
+    const [ax, ay] = pts[(i - 1) % 4], [bx, by] = pts[i % 4];
+    for (let k = 1; k <= 8; k++) {
+      const t = k / 8;
+      g.lineTo((ax + (bx - ax) * t + (Math.random() - 0.5) * 3) * s, (ay + (by - ay) * t + (Math.random() - 0.5) * 3) * s);
+    }
+  }
+  g.fill();
+  g.globalCompositeOperation = 'destination-out';
+  g.lineCap = 'square';
+  g.lineWidth = 7 * s;
+  g.strokeRect(40 * s, 40 * s, 176 * s, 176 * s);                // carved inner frame
+  g.lineWidth = 22 * s;
+  g.lineCap = 'butt';
+  const line = (a, b, cc, d) => { g.beginPath(); g.moveTo(a * s, b * s); g.lineTo(cc * s, d * s); g.stroke(); };
+  line(128, 62, 128, 186);                                        // 山
+  line(76, 104, 76, 186);
+  line(180, 104, 180, 186);
+  line(65, 180, 191, 180);
+  for (let i = 0; i < 160; i++) {                                 // worn ink speckle
+    g.globalAlpha = 0.4 + Math.random() * 0.6;
+    g.beginPath();
+    g.arc(Math.random() * size, Math.random() * size, (0.6 + Math.random() * 2.4) * s, 0, Math.PI * 2);
+    g.fill();
+  }
+  const t = new THREE.CanvasTexture(c);
+  t.colorSpace = THREE.SRGBColorSpace;
+  return t;
+}
+
+/**
+ * Ink-wash mountains on rice paper.
+ * Usage: const fx = mount(element, { ink, paper, speed }); later fx.destroy();
+ */
+function mount(container, { ink = '#1b1e22', inkFar = '#7f8a92', paper = '#efe6d4', sun = '#c8402a', speed = 1 } = {}) {
+  const reduceMotion = matchMedia('(prefers-reduced-motion: reduce)').matches;
+  const dpr = Math.min(devicePixelRatio, 1.5);
+
+  const renderer = new THREE.WebGLRenderer({ antialias: false });
+  renderer.setPixelRatio(dpr);
+  container.appendChild(renderer.domElement);
+
+  const scene = new THREE.Scene();
+  const camera = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
+  const paperTex = makePaper(), sealTex = makeSeal();
+
+  const uniforms = {
+    uRes: { value: new THREE.Vector2(1, 1) },
+    uTime: { value: 30 },
+    uPan: { value: 0.35 },
+    uPar: { value: new THREE.Vector2(0, 0) },
+    uPointer: { value: new THREE.Vector2(-9999, -9999) },
+    uPortrait: { value: 0 },
+    uDpr: { value: dpr },
+    uSeal: { value: new THREE.Vector3(0, 0, 1) },
+    tPaper: { value: paperTex },
+    tSeal: { value: sealTex },
+    uInk: { value: new THREE.Color(ink) },
+    uInkFar: { value: new THREE.Color(inkFar) },
+    uPaper: { value: new THREE.Color(paper) },
+    uSun: { value: new THREE.Color(sun) }
+  };
+
+  const material = new THREE.ShaderMaterial({
+    uniforms,
+    vertexShader: `void main() { gl_Position = vec4(position.xy, 0.0, 1.0); }`,
+    fragmentShader: /* glsl */`
+      uniform vec2 uRes, uPar, uPointer;
+      uniform float uTime, uPan, uPortrait, uDpr;
+      uniform vec3 uSeal, uInk, uInkFar, uPaper, uSun;
+      uniform sampler2D tPaper, tSeal;
+
+      float h11(float n) { return fract(sin(n * 127.1) * 43758.5453); }
+      float n1(float x) { float i = floor(x), f = fract(x); f = f * f * (3.0 - 2.0 * f); return mix(h11(i), h11(i + 1.0), f); }
+      float h21(vec2 p) { p = fract(p * vec2(123.34, 456.21)); p += dot(p, p + 45.32); return fract(p.x * p.y); }
+      float n2(vec2 p) {
+        vec2 i = floor(p), f = fract(p);
+        f = f * f * (3.0 - 2.0 * f);
+        return mix(mix(h21(i), h21(i + vec2(1.0, 0.0)), f.x), mix(h21(i + vec2(0.0, 1.0)), h21(i + vec2(1.0, 1.0)), f.x), f.y);
+      }
+      float fbm(vec2 p) { float s = 0.0, a = 0.5; for (int i = 0; i < 4; i++) { s += a * n2(p); p = p * 2.03 + 17.1; a *= 0.5; } return s; }
+      float ridge(float x, float seed) {
+        float s = 0.0, a = 0.62, f = 1.0;
+        for (int i = 0; i < 4; i++) {
+          float n = 1.0 - abs(n1(x * f + seed * 13.7) * 2.0 - 1.0);
+          s += a * n * n;
+          f *= 2.27; a *= 0.36;
+        }
+        return s;
+      }
+
+      void main() {
+        vec2 frag = gl_FragCoord.xy;
+        float aspect = uRes.x / uRes.y;
+        vec2 p = vec2(frag.x / uRes.y, frag.y / uRes.y);
+        vec3 grain = texture2D(tPaper, frag / (uDpr * 512.0)).rgb;
+        vec3 paperCol = uPaper * grain;
+        vec3 col = paperCol;
+        float fq = mix(1.0, 1.7, uPortrait);
+
+        // vermilion sun behind the far peaks
+        vec2 sc = mix(vec2(aspect * 0.73, 0.69), vec2(aspect * 0.68, 0.86), uPortrait) + uPar * 0.004;
+        float sr = mix(0.075, 0.05, uPortrait);
+        float sd = length(p - sc) + (n2(p * 70.0) - 0.5) * 0.004;
+        col = mix(col, uSun * grain, smoothstep(sr, sr - 0.003, sd) * 0.82);
+
+        // left text column on landscape screens: mountains stay low there
+        float env = mix(mix(0.3, 1.0, smoothstep(0.25 * aspect, 0.8 * aspect, p.x)), 1.0, uPortrait);
+
+        for (int i = 0; i < 5; i++) {
+          float fi = float(i);
+          float depth = fi / 4.0;                                  // 0 far → 1 near
+          float par = mix(0.012, 0.075, depth);
+          float x = p.x + uPar.x * par + uPan * mix(0.12, 1.0, depth);
+          float base = mix(mix(0.40, 0.03, depth), mix(0.70, 0.50, depth), uPortrait);
+          float amp = mix(mix(0.38, 0.30, depth), mix(0.22, 0.24, depth), uPortrait);
+          float freq = mix(1.9, 3.3, 1.0 - depth) * fq;
+          float h = base + amp * env * pow(ridge(x * freq, fi + 1.0), mix(1.7, 1.25, depth)) + uPar.y * par * 0.5;
+          float dy = h - p.y;
+          if (dy > -0.02) {
+            float bleed = 0.0012 + 0.0035 * n2(vec2(x * 90.0, p.y * 90.0));
+            float inside = smoothstep(-bleed, bleed, dy);
+            float tex = fbm(vec2(x * 26.0, p.y * 6.5) + fi * 7.3);
+            float fibre = n2(vec2(x * 140.0, p.y * 22.0) + fi * 3.1);
+            float dd = max(dy, 0.0);
+            float rim = exp(-dd * mix(70.0, 160.0, depth));
+            float body = exp(-dd * mix(6.5, 3.6, depth));
+            float density = (0.5 * body + 0.5 * rim) * (0.45 + 0.85 * tex) * (0.82 + 0.3 * fibre);
+            density *= inside * smoothstep(base - 0.03, base + mix(0.17, 0.13, depth), p.y + (tex - 0.5) * 0.09);
+            float strength = mix(0.3, 1.0, depth * depth);
+            vec3 inkCol = mix(uInkFar, uInk, smoothstep(0.0, 0.9, depth)) * mix(vec3(1.0), grain, 0.6);
+            col = mix(col, inkCol, clamp(density * strength, 0.0, 1.0));
+          }
+          // mist bank in front of this ridge
+          float mx = p.x * 1.3 - uTime * mix(0.004, 0.016, depth) + uPar.x * par + uPan * 0.3;
+          float m = fbm(vec2(mx * 2.2, p.y * 5.5 - fi * 3.1));
+          float band = exp(-pow((p.y - (base + 0.05)) / mix(0.12, 0.085, depth), 2.0));
+          float mist = smoothstep(0.26, 0.66, m) * band;
+          vec2 dp = (frag - uPointer) / uRes.y;
+          mist *= 1.0 - 0.75 * exp(-dot(dp, dp) / 0.012);
+          col = mix(col, paperCol, mist * 0.92);
+        }
+
+        // paper wash behind the text column (landscape) and below the peaks (portrait)
+        float wash = (1.0 - smoothstep(0.22 * aspect, 0.58 * aspect, p.x)) * smoothstep(0.18, 0.55, p.y) * 0.55 * (1.0 - uPortrait)
+                   + (1.0 - smoothstep(0.38, 0.56, p.y)) * uPortrait;
+        col = mix(col, paperCol, wash);
+
+        // seal stamp, printed into the paper
+        vec2 sp = (frag - uSeal.xy) / uSeal.z + 0.5;
+        if (sp.x > 0.0 && sp.y > 0.0 && sp.x < 1.0 && sp.y < 1.0) {
+          vec4 s = texture2D(tSeal, vec2(sp.x, 1.0 - sp.y));
+          col = mix(col, s.rgb * mix(vec3(1.0), grain, 0.8), s.a * 0.9);
+        }
+
+        vec2 vq = frag / uRes - 0.5;
+        col *= 1.0 - dot(vq, vq) * 0.18;
+        gl_FragColor = vec4(col, 1.0);
+        #include <colorspace_fragment>
+      }
+    `
+  });
+  const quad = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), material);
+  quad.frustumCulled = false;
+  scene.add(quad);
+
+  // Pointer, relative to the container
+  const target = new THREE.Vector2(0, 0), ptr = new THREE.Vector2(0, 0);
+  const ptrPx = new THREE.Vector2(-9999, -9999), ptrTarget = ptrPx.clone();
+  const onPointer = e => {
+    const r = container.getBoundingClientRect();
+    const x = e.clientX - r.left, y = e.clientY - r.top;
+    target.set(THREE.MathUtils.clamp(x / r.width * 2 - 1, -1, 1), THREE.MathUtils.clamp(-(y / r.height * 2 - 1), -1, 1));
+    ptrTarget.set(x * dpr, (r.height - y) * dpr);
+    if (ptrPx.x < -9000) ptrPx.copy(ptrTarget);
+    if (reduceMotion) { ptr.copy(target); ptrPx.copy(ptrTarget); sync(); render(); }
+  };
+  window.addEventListener('pointermove', onPointer, { passive: true });
+  window.addEventListener('pointerdown', onPointer, { passive: true });
+
+  const sync = () => {
+    uniforms.uPar.value.copy(ptr);
+    uniforms.uPointer.value.copy(ptrPx);
+  };
+  const render = () => renderer.render(scene, camera);
+
+  const resize = () => {
+    const w = Math.max(1, container.clientWidth), h = Math.max(1, container.clientHeight);
+    renderer.setSize(w, h, false);
+    renderer.getDrawingBufferSize(uniforms.uRes.value);
+    const portrait = w / h < 0.85;
+    uniforms.uPortrait.value = portrait ? 1 : 0;
+    const gutter = Math.max(16, Math.min(64, w * 0.045));
+    const size = portrait ? 34 : 44;
+    // seal below the vertical caption on desktop, top-right among the peaks on phones
+    uniforms.uSeal.value.set((w - gutter - size / 2 - (portrait ? 0 : -2)) * dpr, (h - (portrait ? 104 : 330)) * dpr, size * dpr);
+    sync();
+    render();
+  };
+  const ro = new ResizeObserver(resize);
+
+  let last = performance.now(), visible = true;
+  const frame = now => {
+    const dt = Math.min((now - last) / 1000, 0.1); last = now;
+    uniforms.uTime.value += dt * speed;
+    uniforms.uPan.value += dt * 0.0045 * speed;
+    ptr.lerp(target, Math.min(1, dt * 1.6));
+    ptrPx.lerp(ptrTarget, Math.min(1, dt * 4));
+    sync();
+    render();
+  };
+  const updateLoop = () => {
+    const run = visible && !document.hidden && !reduceMotion;
+    if (run) last = performance.now();
+    renderer.setAnimationLoop(run ? frame : null);
+  };
+  const io = new IntersectionObserver(([entry]) => { visible = entry.isIntersecting; updateLoop(); });
+  document.addEventListener('visibilitychange', updateLoop);
+
+  ro.observe(container);
+  io.observe(container);
+  resize();
+  updateLoop();
+
+  return {
+    destroy() {
+      renderer.setAnimationLoop(null);
+      io.disconnect();
+      ro.disconnect();
+      document.removeEventListener('visibilitychange', updateLoop);
+      window.removeEventListener('pointermove', onPointer);
+      window.removeEventListener('pointerdown', onPointer);
+      quad.geometry.dispose();
+      material.dispose();
+      paperTex.dispose(); sealTex.dispose();
+      renderer.dispose();
+      renderer.domElement.remove();
+    }
+  };
+}
+
+mount(document.querySelector('[data-fx]'));
+</script>
+</body>
+</html>

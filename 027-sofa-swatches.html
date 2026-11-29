@@ -1,0 +1,485 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>027 · Fabric Swatches</title>
+<!--
+@title Fabric Swatches
+@category Product Showcase
+@use Furniture configurator, the room preview above fabric swatches, size options and the order button
+@prompt Build a sofa configurator in Three.js: a room preview (sage wall, oak floor, side table, PCF shadows) above price, fabric swatches, size buttons and an order button. Model the sofa from RoundedBoxGeometry parts with box-projected UVs so the weave keeps one scale. Generate five fabrics on a canvas (linen, bouclé, velvet, corduroy, herringbone) as color and bump maps and draw the same canvases into the swatch buttons. A swatch click sweeps the new fabric across the sofa with an onBeforeCompile map mix and sets sheen and roughness; size buttons resize the frame and drop the cushions in. Dragging orbits within limits (touch-action: pan-y). Make it website-ready: mount it into a container element with a ResizeObserver, cap the pixel ratio, pause rendering when it is off-screen or the tab is hidden, show a still frame for prefers-reduced-motion, and return a destroy() function that cleans everything up. One HTML file, Three.js from a CDN import map, no external assets.
+@tech Procedural CanvasTexture fabrics with bump maps, box-projected UVs, onBeforeCompile fabric sweep, RoundedBoxGeometry, PCF shadows with RoomEnvironment PMREM
+@stat 51 meshes, about 19k triangles, 8 fabric swatches, 1 shadow-casting light
+@controls Click a fabric swatch to sweep it across the sofa · 2-seat / 3-seat buttons resize it · Drag to look around the room
+-->
+<style>
+  :root { --bg: #f4f3ef; --ink: #1d2422; --muted: #6b716c; --line: rgba(29,36,34,.12); --accent: #1e4d4a; --card: #ffffff; }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; background: var(--bg); color: var(--ink); font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+  a { color: inherit; text-decoration: none; }
+  button { font: inherit; color: inherit; }
+
+  .nav { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 16px clamp(16px, 4vw, 48px); }
+  .logo { font-weight: 800; font-size: 19px; letter-spacing: -0.03em; display: flex; gap: 8px; align-items: center; }
+  .logo i { width: 22px; height: 14px; border-radius: 8px 8px 3px 3px; background: var(--accent); display: block; }
+  .links { display: flex; gap: 26px; font-size: 14px; color: var(--muted); }
+  .nav .cart { font-size: 14px; }
+
+  .stage { position: relative; margin: 0 clamp(12px, 3vw, 40px); height: calc(100svh - 300px); min-height: 420px; max-height: 760px; border-radius: 28px; overflow: hidden; background: #c8d0bf; }
+  .fx { position: absolute; inset: 0; }
+  .fx canvas { display: block; width: 100%; height: 100%; touch-action: pan-y; cursor: grab; }
+  .fx canvas:active { cursor: grabbing; }
+  .pill { position: absolute; top: 18px; left: 18px; display: flex; gap: 8px; pointer-events: none; }
+  .pill span { font-size: 12px; font-weight: 600; background: rgba(255,255,255,.82); padding: 7px 12px; border-radius: 999px; backdrop-filter: blur(6px); }
+  .fabric-now { position: absolute; right: 18px; bottom: 18px; font-size: 13px; background: rgba(255,255,255,.88); padding: 8px 14px; border-radius: 999px; pointer-events: none; backdrop-filter: blur(6px); }
+  .fabric-now b { font-weight: 650; }
+
+  .config { display: grid; grid-template-columns: minmax(0, .9fr) minmax(0, 1.3fr) minmax(0, .8fr); gap: clamp(20px, 3vw, 44px); padding: 26px clamp(16px, 4vw, 56px) 48px; align-items: start; }
+  .eyebrow { font-size: 12px; letter-spacing: .14em; text-transform: uppercase; color: var(--accent); font-weight: 700; margin: 0 0 8px; }
+  h1 { font-size: clamp(1.8rem, 2.8vw, 2.5rem); line-height: 1.05; letter-spacing: -0.03em; margin: 0 0 10px; font-weight: 760; }
+  .desc { color: var(--muted); line-height: 1.6; margin: 0; font-size: 15px; }
+  .label { font-size: 13px; color: var(--muted); margin: 0 0 10px; display: flex; justify-content: space-between; gap: 8px; }
+  .label b { color: var(--ink); font-weight: 600; }
+  .swatches { display: grid; grid-template-columns: repeat(8, minmax(0, 1fr)); gap: 10px; margin: 0 0 18px; }
+  .swatch { aspect-ratio: 1; border: 0; padding: 0; border-radius: 14px; overflow: hidden; cursor: pointer; position: relative; box-shadow: inset 0 0 0 1px var(--line); background: #ddd; }
+  .swatch canvas { width: 100%; height: 100%; display: block; }
+  .swatch[aria-pressed="true"] { outline: 2px solid var(--ink); outline-offset: 3px; }
+  .swatch:focus-visible, .seg button:focus-visible, .order:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+  .seg { display: inline-flex; background: var(--card); border: 1px solid var(--line); border-radius: 999px; padding: 4px; }
+  .seg button { border: 0; background: transparent; padding: 9px 16px; border-radius: 999px; font-size: 14px; font-weight: 600; color: var(--muted); cursor: pointer; }
+  .seg button[aria-pressed="true"] { background: var(--ink); color: #fff; }
+  .price { font-size: 30px; font-weight: 750; letter-spacing: -0.03em; margin: 0 0 2px; }
+  .per { font-size: 13px; color: var(--muted); margin: 0 0 16px; }
+  .order { width: 100%; border: 0; background: var(--accent); color: #fff; font-weight: 650; font-size: 15px; padding: 16px; border-radius: 14px; cursor: pointer; margin: 0 0 10px; }
+  .free { width: 100%; border: 1px solid var(--line); background: transparent; font-weight: 600; font-size: 14px; padding: 13px; border-radius: 14px; cursor: pointer; }
+  .meta { font-size: 13px; color: var(--muted); margin: 12px 0 0; line-height: 1.7; }
+
+  @media (max-width: 980px) {
+    .links { display: none; }
+    .config { grid-template-columns: 1fr 1fr; }
+    .config .pick { grid-column: span 2; grid-row: 1; }
+  }
+  @media (max-width: 640px) {
+    .stage { height: 52svh; min-height: 340px; border-radius: 22px; }
+    .config { grid-template-columns: 1fr; }
+    .config .pick { grid-column: auto; grid-row: auto; }
+    .swatches { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+  }
+</style>
+</head>
+<body>
+<nav class="nav" aria-label="Main">
+  <a class="logo" href="#"><i></i>Loamhouse</a>
+  <div class="links"><a href="#">Sofas</a><a href="#">Chairs</a><a href="#">Fabrics</a><a href="#">Free swatches</a></div>
+  <a class="cart" href="#">Cart (<span id="n">0</span>)</a>
+</nav>
+
+<div class="stage">
+  <div class="fx" data-fx role="img" aria-label="3D preview of the Hale sofa in the selected fabric"></div>
+  <div class="pill"><span>Live preview</span><span>Drag to look around</span></div>
+  <p class="fabric-now">Now showing · <b id="now">Linen, Oat</b></p>
+</div>
+
+<section class="config" aria-labelledby="pname">
+  <div>
+    <p class="eyebrow">Modular sofa</p>
+    <h1 id="pname">The Hale Sofa</h1>
+    <p class="desc">Deep, low and built around feather-wrapped cushions you can flip and swap. Kiln-dried beech frame, 12-year guarantee.</p>
+  </div>
+  <div class="pick">
+    <p class="label"><span>Fabric · <b id="fabName">Linen, Oat</b></span><span id="grade">Grade A</span></p>
+    <div class="swatches" id="swatches" role="group" aria-label="Fabric"></div>
+    <p class="label"><span>Size</span></p>
+    <div class="seg" role="group" aria-label="Size">
+      <button data-seats="2" aria-pressed="false">2-seat · 184 cm</button>
+      <button data-seats="3" aria-pressed="true">3-seat · 226 cm</button>
+    </div>
+  </div>
+  <div>
+    <p class="price" id="price">£1,650</p>
+    <p class="per">or £68.75/mo over 24 months · 0% APR</p>
+    <button class="order" id="order">Add to cart</button>
+    <button class="free">Order 4 free swatches</button>
+    <p class="meta">Hand-made to order · delivered in 6–8 weeks<br>100-night home trial</p>
+  </div>
+</section>
+
+<script type="importmap">
+{
+  "imports": {
+    "three": "https://cdn.jsdelivr.net/npm/three@0.186.1/build/three.module.js",
+    "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.186.1/examples/jsm/"
+  }
+}
+</script>
+
+<script type="module">
+import * as THREE from 'three';
+import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
+import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
+
+/* ---------- fabric generator (shared by the 3D textures and the swatch buttons) ---------- */
+const FABRICS = [
+  { name: 'Linen, Oat', type: 'linen', c: '#d6cbb8', grade: 'A', price: [1290, 1650] },
+  { name: 'Linen, Slate', type: 'linen', c: '#7c8791', grade: 'A', price: [1290, 1650] },
+  { name: 'Bouclé, Chalk', type: 'boucle', c: '#ebe6dc', grade: 'B', price: [1420, 1790] },
+  { name: 'Bouclé, Fog', type: 'boucle', c: '#b4b2ab', grade: 'B', price: [1420, 1790] },
+  { name: 'Velvet, Lagoon', type: 'velvet', c: '#1f5a55', grade: 'C', price: [1490, 1890] },
+  { name: 'Velvet, Clay', type: 'velvet', c: '#b77a6c', grade: 'C', price: [1490, 1890] },
+  { name: 'Corduroy, Ochre', type: 'cord', c: '#c38b3a', grade: 'B', price: [1360, 1720] },
+  { name: 'Herringbone, Ink', type: 'herring', c: '#3f4652', grade: 'C', price: [1460, 1840] }
+];
+function mulberry(a) { return () => { a |= 0; a = a + 0x6D2B79F5 | 0; let t = Math.imul(a ^ a >>> 15, 1 | a); t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t; return ((t ^ t >>> 14) >>> 0) / 4294967296; }; }
+// draws a seamless 256x256 tile; bump=true draws the grayscale height version
+function drawFabric(g, f, bump) {
+  const S = 256, rnd = mulberry(f.type.length * 977 + 13);
+  const base = new THREE.Color(f.c), hsl = {}; base.getHSL(hsl);
+  const shade = (dl, a = 1) => bump ? `rgba(${dl > 0 ? 255 : 0},${dl > 0 ? 255 : 0},${dl > 0 ? 255 : 0},${Math.min(1, Math.abs(dl) * 4) * a})` : `hsla(${hsl.h * 360},${hsl.s * 100}%,${Math.max(0, Math.min(100, (hsl.l + dl) * 100))}%,${a})`;
+  g.fillStyle = bump ? '#808080' : f.c; g.fillRect(0, 0, S, S);
+  if (f.type === 'linen') {
+    for (let y = 0; y < S; y += 2) { g.fillStyle = shade((rnd() - 0.5) * 0.08, 0.7); g.fillRect(0, y, S, 1); }
+    for (let x = 0; x < S; x += 2) { g.fillStyle = shade((rnd() - 0.5) * 0.08, 0.5); g.fillRect(x, 0, 1, S); }
+    for (let i = 0; i < 70; i++) { g.fillStyle = shade(rnd() < .5 ? 0.06 : -0.06, 0.6); g.fillRect(rnd() * S, rnd() * S | 0, 10 + rnd() * 40, 1.5); }
+  } else if (f.type === 'boucle') {
+    for (let i = 0; i < 1500; i++) {
+      const x = rnd() * S, y = rnd() * S, r = 2 + rnd() * 3.5, k = rnd();
+      g.lineWidth = 1.6; g.strokeStyle = shade(k < .5 ? 0.09 : -0.08, 0.8);
+      for (const dx of [-S, 0, S]) for (const dy of [-S, 0, S]) { g.beginPath(); g.arc(x + dx, y + dy, r, k * 6, k * 6 + 4.8); g.stroke(); }
+    }
+  } else if (f.type === 'velvet') {
+    for (let i = 0; i < 40; i++) {
+      const x = rnd() * S, y = rnd() * S, r = 30 + rnd() * 60;
+      for (const dx of [-S, 0, S]) for (const dy of [-S, 0, S]) {
+        const grd = g.createRadialGradient(x + dx, y + dy, 0, x + dx, y + dy, r);
+        grd.addColorStop(0, shade(rnd() < .5 ? 0.03 : -0.03, 0.3)); grd.addColorStop(1, shade(0, 0));
+        g.fillStyle = grd; g.fillRect(x + dx - r, y + dy - r, r * 2, r * 2);
+      }
+    }
+  } else if (f.type === 'cord') {
+    for (let x = 0; x < S; x += 8) {
+      const grd = g.createLinearGradient(x, 0, x + 8, 0);
+      grd.addColorStop(0, shade(-0.1)); grd.addColorStop(0.5, shade(0.07)); grd.addColorStop(1, shade(-0.1));
+      g.fillStyle = grd; g.fillRect(x, 0, 8, S);
+    }
+  } else if (f.type === 'herring') {
+    const w = 16;
+    for (let x = 0; x < S; x += w) for (let y = -w; y < S + w; y += 3) {
+      const up = (x / w) % 2 === 0;
+      g.strokeStyle = shade((y / 3) % 2 ? 0.1 : -0.06, 0.9); g.lineWidth = 1.6;
+      g.beginPath(); g.moveTo(x, y + (up ? w * 0.5 : 0)); g.lineTo(x + w, y + (up ? 0 : w * 0.5)); g.stroke();
+    }
+  }
+  // fine fibre noise on every fabric
+  for (let i = 0; i < 2500; i++) { g.fillStyle = shade((rnd() - 0.5) * 0.12, 0.35); g.fillRect(rnd() * S, rnd() * S, 1, 1); }
+}
+const FINISH = { linen: { rough: 0.92, sheen: 0.3, bump: 1.2 }, boucle: { rough: 0.98, sheen: 0.5, bump: 2.6 }, velvet: { rough: 0.7, sheen: 1, bump: 0.3 }, cord: { rough: 0.85, sheen: 0.7, bump: 2.4 }, herring: { rough: 0.9, sheen: 0.35, bump: 1.4 } };
+
+/**
+ * Sofa configurator.
+ * Usage: const fx = mount(el, { fabric: 0, seats: 3 }); fx.setFabric(i); fx.setSeats(2|3); fx.destroy();
+ */
+function mount(container, { fabric = 0, seats = 3, wall = '#c8d0bf' } = {}) {
+  const reduceMotion = matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+  const renderer = new THREE.WebGLRenderer({ antialias: true });
+  renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+  renderer.toneMapping = THREE.NeutralToneMapping;
+  renderer.shadowMap.enabled = true;
+  renderer.shadowMap.type = THREE.PCFShadowMap;
+  container.appendChild(renderer.domElement);
+  const canvas = renderer.domElement;
+
+  const scene = new THREE.Scene();
+  scene.background = new THREE.Color(wall);
+  const pmrem = new THREE.PMREMGenerator(renderer);
+  const room = new RoomEnvironment();
+  const envTex = pmrem.fromScene(room, 0.04).texture;
+  scene.environment = envTex;
+  scene.environmentIntensity = 0.5;
+  room.dispose(); pmrem.dispose();
+
+  const sun = new THREE.DirectionalLight(0xfff2e2, 2.6);
+  sun.position.set(-2.4, 3.4, 2.6);
+  sun.castShadow = true;
+  sun.shadow.mapSize.set(2048, 2048);
+  Object.assign(sun.shadow.camera, { left: -2.6, right: 2.6, top: 2.2, bottom: -1.2, near: 0.5, far: 10 });
+  sun.shadow.radius = 7; sun.shadow.bias = -0.0005; sun.shadow.normalBias = 0.02;
+  scene.add(sun);
+  scene.add(new THREE.HemisphereLight(0xffffff, 0xb59a78, 0.25));
+
+  const camera = new THREE.PerspectiveCamera(32, 1, 0.1, 40);
+
+  // ---------- textures ----------
+  const textures = [];
+  const canvasTex = (w, h, draw, srgb = true) => {
+    const c = document.createElement('canvas'); c.width = w; c.height = h;
+    draw(c.getContext('2d'), w, h);
+    const t = new THREE.CanvasTexture(c);
+    if (srgb) t.colorSpace = THREE.SRGBColorSpace;
+    t.wrapS = t.wrapT = THREE.RepeatWrapping; t.anisotropy = 8;
+    textures.push(t); return t;
+  };
+  const fabricTex = FABRICS.map(f => ({
+    map: canvasTex(256, 256, g => drawFabric(g, f, false)),
+    bump: canvasTex(256, 256, g => drawFabric(g, f, true), false)
+  }));
+  const floorTex = canvasTex(1024, 1024, (g, w, h) => {
+    const rnd = mulberry(7);
+    const pw = 128;
+    for (let x = 0; x < w; x += pw) {
+      let y = -rnd() * 600;
+      while (y < h) {
+        const len = 300 + rnd() * 400, l = 0.52 + rnd() * 0.05;
+        g.fillStyle = `hsl(30, 36%, ${l * 100}%)`; g.fillRect(x, y, pw, len);
+        for (let i = 0; i < 14; i++) { g.strokeStyle = `rgba(110,70,35,${0.05 + rnd() * 0.08})`; g.lineWidth = 1 + rnd() * 2; const gx = x + rnd() * pw; g.beginPath(); g.moveTo(gx, y); g.bezierCurveTo(gx + 6, y + len * .3, gx - 6, y + len * .6, gx + 3, y + len); g.stroke(); }
+        g.fillStyle = 'rgba(60,40,20,.35)'; g.fillRect(x, y, pw, 2);
+        y += len;
+      }
+      g.fillStyle = 'rgba(60,40,20,.35)'; g.fillRect(x, 0, 2, h);
+    }
+  });
+  floorTex.repeat.set(9.4, 6.25);          // planks about 16 cm wide
+  const wallTex = canvasTex(512, 512, (g, w, h) => {
+    g.fillStyle = '#ffffff'; g.fillRect(0, 0, w, h);
+    const rnd = mulberry(3);
+    for (let i = 0; i < 4000; i++) { g.fillStyle = `rgba(0,0,0,${rnd() * 0.025})`; g.fillRect(rnd() * w, rnd() * h, 2, 2); }
+  });
+  wallTex.repeat.set(4, 2);
+
+  // ---------- fabric material with a left-to-right sweep between the old and the new map ----------
+  const WHITE = new THREE.Color(0xffffff);
+  const sweep = { uOld: { value: fabricTex[fabric].map }, uSweep: { value: 10 } };
+  const fabricMat = new THREE.MeshPhysicalMaterial({ map: fabricTex[fabric].map, bumpMap: fabricTex[fabric].bump, sheenColor: new THREE.Color(0xffffff), sheenRoughness: 0.55 });
+  fabricMat.onBeforeCompile = s => {
+    s.uniforms.uOld = sweep.uOld; s.uniforms.uSweep = sweep.uSweep;
+    s.vertexShader = s.vertexShader.replace('#include <common>', '#include <common>\nvarying float vWX;')
+      .replace('#include <worldpos_vertex>', '#include <worldpos_vertex>\nvWX = (modelMatrix * vec4(transformed, 1.0)).x;');
+    s.fragmentShader = s.fragmentShader.replace('#include <common>', '#include <common>\nvarying float vWX;\nuniform sampler2D uOld;\nuniform float uSweep;')
+      .replace('#include <map_fragment>', `
+        vec4 nC = texture2D(map, vMapUv), oC = texture2D(uOld, vMapUv);
+        float edge = smoothstep(uSweep - 0.06, uSweep + 0.06, vWX);
+        diffuseColor *= mix(nC, oC, edge);
+        diffuseColor.rgb += vec3(0.12) * (1.0 - smoothstep(0.0, 0.05, abs(vWX - uSweep)));`);
+  };
+  const applyFinish = i => {
+    const f = FINISH[FABRICS[i].type];
+    fabricMat.roughness = f.rough; fabricMat.sheen = f.sheen; fabricMat.bumpScale = f.bump;
+    fabricMat.sheenColor.set(FABRICS[i].c).lerp(WHITE, FABRICS[i].type === 'velvet' ? 0.35 : 0.7);   // tinted sheen keeps velvet saturated
+    fabricMat.map = fabricTex[i].map; fabricMat.bumpMap = fabricTex[i].bump;
+  };
+  applyFinish(fabric);
+  const pillowMat = new THREE.MeshPhysicalMaterial({ map: canvasTex(256, 256, g => drawFabric(g, { type: 'linen', c: '#d9a441' }, false)), roughness: 0.9, sheen: 0.4, sheenColor: new THREE.Color(0xffffff) });
+  const legMat = new THREE.MeshStandardMaterial({ color: '#6b4a30', roughness: 0.5 });
+  const floorMat = new THREE.MeshStandardMaterial({ map: floorTex, roughness: 0.55 });
+  const wallMat = new THREE.MeshStandardMaterial({ color: wall, map: wallTex, roughness: 0.95 });
+  const skirtMat = new THREE.MeshStandardMaterial({ color: '#f1f0ea', roughness: 0.6 });
+  const tableMat = new THREE.MeshPhysicalMaterial({ color: '#2b2b2b', roughness: 0.35, metalness: 0.6 });
+  const vaseMat = new THREE.MeshPhysicalMaterial({ color: '#e9e1d3', roughness: 0.35, clearcoat: 0.6 });
+  const stemMat = new THREE.MeshStandardMaterial({ color: '#5c6b4a', roughness: 0.8 });
+
+  // box-projected UVs so the weave has the same scale on every face of every part
+  const boxUV = (geo, scale = 2.4) => {
+    const p = geo.attributes.position, n = geo.attributes.normal, uv = geo.attributes.uv;
+    for (let i = 0; i < p.count; i++) {
+      const ax = Math.abs(n.getX(i)), ay = Math.abs(n.getY(i)), az = Math.abs(n.getZ(i));
+      if (ax >= ay && ax >= az) uv.setXY(i, p.getZ(i) * scale, p.getY(i) * scale);
+      else if (ay >= az) uv.setXY(i, p.getX(i) * scale, p.getZ(i) * scale);
+      else uv.setXY(i, p.getX(i) * scale, p.getY(i) * scale);
+    }
+    uv.needsUpdate = true;
+    return geo;
+  };
+
+  // ---------- room ----------
+  const geos = [];
+  const G = g => (geos.push(g), g);
+  const mesh = (geo, mat, parent = scene) => { const m = new THREE.Mesh(geo, mat); m.castShadow = true; m.receiveShadow = true; parent.add(m); return m; };
+  const floor = mesh(G(new THREE.PlaneGeometry(12, 8)), floorMat); floor.rotation.x = -Math.PI / 2; floor.position.z = 2.5; floor.castShadow = false;
+  const wallM = mesh(G(new THREE.PlaneGeometry(12, 5)), wallMat); wallM.position.set(0, 2.5, -0.62); wallM.castShadow = false;
+  const skirt = mesh(G(new THREE.BoxGeometry(12, 0.09, 0.02)), skirtMat); skirt.position.set(0, 0.045, -0.61);
+
+  // side table + vase with stems
+  const table = new THREE.Group(); table.position.set(1.62, 0, -0.12); scene.add(table);
+  const top = mesh(G(new THREE.CylinderGeometry(0.26, 0.26, 0.025, 48)), tableMat, table); top.position.y = 0.52;
+  const legGeoT = G(new THREE.CylinderGeometry(0.012, 0.012, 0.52, 10));
+  for (let i = 0; i < 3; i++) { const l = mesh(legGeoT, tableMat, table); const a = i / 3 * Math.PI * 2; l.position.set(Math.cos(a) * 0.18, 0.26, Math.sin(a) * 0.18); }
+  const vase = mesh(G(new THREE.LatheGeometry([[0, 0], [0.07, 0], [0.095, 0.06], [0.1, 0.12], [0.07, 0.2], [0.04, 0.26], [0.045, 0.29], [0.035, 0.29]].map(([r, y]) => new THREE.Vector2(r, y)), 40)), vaseMat, table);
+  vase.position.y = 0.533;
+  const stemGeo = G(new THREE.CylinderGeometry(0.004, 0.006, 0.6, 6)); stemGeo.translate(0, 0.3, 0);
+  [[0.15, 0.2], [-0.2, 0.1], [0.05, -0.25], [-0.1, -0.12]].forEach(([rz, rx]) => { const s = mesh(stemGeo, stemMat, table); s.position.y = 0.8; s.rotation.set(rx, 0, rz); });
+  const leafGeo = G(new THREE.SphereGeometry(0.035, 10, 6)); leafGeo.scale(1, 0.35, 1.8);
+  const leafPos = [];
+  table.children.filter(c => c.geometry === stemGeo).forEach(s => {
+    for (let k = 0; k < 6; k++) { const lf = mesh(leafGeo, stemMat, s); lf.position.set((k % 2 ? 1 : -1) * 0.02, 0.2 + k * 0.07, 0); lf.rotation.set(0.3, k * 1.3, (k % 2 ? -1 : 1) * 0.6); leafPos.push(lf); }
+  });
+
+  // ---------- sofa ----------
+  const sofa = new THREE.Group(); scene.add(sofa);
+  const ARM = 0.17, D = 0.92;
+  const baseGeo = G(boxUV(new RoundedBoxGeometry(1, 0.2, D - 0.02, 4, 0.04)));
+  const backGeo = G(boxUV(new RoundedBoxGeometry(1, 0.5, 0.16, 4, 0.06)));
+  const armGeo = G(boxUV(new RoundedBoxGeometry(ARM, 0.5, D, 5, 0.07)));
+  const seatGeos = { 2: G(boxUV(new RoundedBoxGeometry(0.75, 0.17, 0.7, 5, 0.07))), 3: G(boxUV(new RoundedBoxGeometry(0.62, 0.17, 0.7, 5, 0.07))) };
+  const cushGeos = { 2: G(boxUV(new RoundedBoxGeometry(0.75, 0.44, 0.18, 5, 0.08))), 3: G(boxUV(new RoundedBoxGeometry(0.62, 0.44, 0.18, 5, 0.08))) };
+  const legGeo = G(new THREE.CylinderGeometry(0.022, 0.014, 0.12, 16)); legGeo.translate(0, 0.06, 0);
+  const pillowGeo = G(new RoundedBoxGeometry(0.4, 0.4, 0.15, 6, 0.075));
+
+  const base = mesh(baseGeo, fabricMat, sofa); base.position.y = 0.22;
+  const back = mesh(backGeo, fabricMat, sofa); back.position.set(0, 0.55, -D / 2 + 0.09);
+  const arms = [mesh(armGeo, fabricMat, sofa), mesh(armGeo, fabricMat, sofa)];
+  const legs = Array.from({ length: 4 }, () => mesh(legGeo, legMat, sofa));
+  const seatsM = Array.from({ length: 3 }, () => mesh(seatGeos[3], fabricMat, sofa));
+  const backsM = Array.from({ length: 3 }, () => mesh(cushGeos[3], fabricMat, sofa));
+  const pillow = mesh(pillowGeo, pillowMat, sofa);
+
+  let width = seats === 3 ? 2.26 : 1.84, widthGoal = width, layoutSeats = seats, dropT = 1;
+  const layout = () => {
+    const inner = width - ARM * 2;
+    base.scale.x = width - 0.04; back.scale.x = width - 0.06;
+    arms[0].position.set(-width / 2 + ARM / 2, 0.37, 0); arms[1].position.set(width / 2 - ARM / 2, 0.37, 0);
+    legs.forEach((l, i) => l.position.set((i % 2 ? 1 : -1) * (width / 2 - 0.08), 0, (i < 2 ? 1 : -1) * (D / 2 - 0.08)));
+    const n = layoutSeats, cw = inner / n;
+    for (let i = 0; i < 3; i++) {
+      const vis = i < n;
+      seatsM[i].visible = backsM[i].visible = vis;
+      if (!vis) continue;
+      const x = -inner / 2 + cw * (i + 0.5);
+      const drop = Math.max(0, 1 - THREE.MathUtils.clamp((dropT - i * 0.12) / 0.6, 0, 1));
+      const bounce = drop * drop * 0.35;
+      seatsM[i].position.set(x, 0.405 + bounce, 0.08);
+      backsM[i].position.set(x, 0.66 + bounce * 1.2, -D / 2 + 0.24); backsM[i].rotation.x = -0.2;
+    }
+    pillow.position.set(-inner / 2 + 0.25, 0.64, -0.1); pillow.rotation.set(-0.38, 0.42, 0.22);
+  };
+  const setSeats = n => {
+    if (n === layoutSeats) return;
+    layoutSeats = n; widthGoal = n === 3 ? 2.26 : 1.84;
+    seatsM.forEach(m => { m.geometry = seatGeos[n]; }); backsM.forEach(m => { m.geometry = cushGeos[n]; });
+    if (reduceMotion || !running) { width = widthGoal; dropT = 1; layout(); render(); } else dropT = 0;
+  };
+
+  // ---------- fabric switching ----------
+  let current = fabric, sweepT = 1;
+  const setFabric = i => {
+    if (i === current) return;
+    sweep.uOld.value = fabricMat.map;        // what is on the sofa now
+    current = i; applyFinish(i);
+    if (reduceMotion || !running) { sweep.uSweep.value = 10; sweepT = 1; render(); } else { sweepT = 0; }
+  };
+
+  // ---------- camera orbit ----------
+  let az = 0.32, azOffset = 0, time = 0, dragging = false, lastX = 0;
+  const target = new THREE.Vector3(0.1, 0.45, 0);
+  let radius = 4;
+  const placeCamera = () => {
+    const a = THREE.MathUtils.clamp(az + azOffset + (reduceMotion ? 0 : Math.sin(time * 0.25) * 0.08), -0.62, 0.62);
+    camera.position.set(target.x + Math.sin(a) * radius, 0.85 + radius * 0.15, target.z + Math.cos(a) * radius);
+    camera.lookAt(target);
+  };
+  const down = e => { dragging = true; lastX = e.clientX; canvas.setPointerCapture(e.pointerId); };
+  const move = e => {
+    if (!dragging) return;
+    azOffset = THREE.MathUtils.clamp(azOffset - (e.clientX - lastX) * 0.004, -0.95, 0.3); lastX = e.clientX;
+    if (!running) { placeCamera(); render(); }
+  };
+  const up = e => { dragging = false; if (canvas.hasPointerCapture(e.pointerId)) canvas.releasePointerCapture(e.pointerId); };
+  canvas.addEventListener('pointerdown', down);
+  canvas.addEventListener('pointermove', move);
+  canvas.addEventListener('pointerup', up);
+  canvas.addEventListener('pointercancel', up);
+
+  const render = () => renderer.render(scene, camera);
+  let running = false;
+
+  const resize = () => {
+    const w = Math.max(1, container.clientWidth), h = Math.max(1, container.clientHeight);
+    renderer.setSize(w, h, false);
+    camera.aspect = w / h;
+    const vf = THREE.MathUtils.degToRad(camera.fov), t = Math.tan(vf / 2);
+    const narrow = camera.aspect < 1.2;
+    radius = Math.max(1.0 / t, (narrow ? 2.6 : 3.4) / 2 / (t * camera.aspect));
+    target.x = narrow ? 0.0 : 0.45;
+    camera.updateProjectionMatrix();
+    placeCamera(); render();
+  };
+  const ro = new ResizeObserver(resize);
+  ro.observe(container);
+
+  let last = performance.now(), visible = true;
+  const ease = x => 1 - Math.pow(1 - x, 3);
+  const frame = now => {
+    const dt = Math.min((now - last) / 1000, 0.1); last = now;
+    time += dt;
+    if (sweepT < 1) {
+      sweepT = Math.min(1, sweepT + dt / 0.9);
+      sweep.uSweep.value = sweepT >= 1 ? 10 : THREE.MathUtils.lerp(-1.5, 1.5, ease(sweepT));
+    }
+    width += (widthGoal - width) * Math.min(1, dt * 5);
+    if (dropT < 1) dropT = Math.min(1.4, dropT + dt * 1.6);
+    layout();
+    placeCamera();
+    render();
+  };
+  const updateLoop = () => {
+    running = visible && !document.hidden && !reduceMotion;
+    if (running) last = performance.now();
+    renderer.setAnimationLoop(running ? frame : null);
+  };
+  const io = new IntersectionObserver(([entry]) => { visible = entry.isIntersecting; updateLoop(); });
+  io.observe(container);
+  document.addEventListener('visibilitychange', updateLoop);
+
+  layout();
+  resize();
+  updateLoop();
+
+  return {
+    setFabric, setSeats,
+    destroy() {
+      renderer.setAnimationLoop(null);
+      io.disconnect(); ro.disconnect();
+      document.removeEventListener('visibilitychange', updateLoop);
+      canvas.removeEventListener('pointerdown', down);
+      canvas.removeEventListener('pointermove', move);
+      canvas.removeEventListener('pointerup', up);
+      canvas.removeEventListener('pointercancel', up);
+      geos.forEach(g => g.dispose());
+      [fabricMat, pillowMat, legMat, floorMat, wallMat, skirtMat, tableMat, vaseMat, stemMat].forEach(m => m.dispose());
+      textures.forEach(t => t.dispose()); envTex.dispose();
+      renderer.dispose();
+      canvas.remove();
+    }
+  };
+}
+
+const fx = mount(document.querySelector('[data-fx]'));
+const $ = id => document.getElementById(id);
+let seats = 3, fab = 0;
+const updatePrice = () => {
+  const f = FABRICS[fab], p = f.price[seats === 3 ? 1 : 0];
+  $('price').textContent = '£' + p.toLocaleString('en-GB');
+  document.querySelector('.per').textContent = `or £${(p / 24).toFixed(2)}/mo over 24 months · 0% APR`;
+};
+FABRICS.forEach((f, i) => {
+  const b = document.createElement('button');
+  b.className = 'swatch'; b.setAttribute('aria-pressed', String(i === 0)); b.setAttribute('aria-label', f.name);
+  const c = document.createElement('canvas'); c.width = c.height = 96;
+  const g = c.getContext('2d'); g.scale(96 / 256 * 1.6, 96 / 256 * 1.6); drawFabric(g, f, false);
+  b.appendChild(c);
+  b.addEventListener('click', () => {
+    document.querySelectorAll('.swatch').forEach(o => o.setAttribute('aria-pressed', String(o === b)));
+    fab = i; $('fabName').textContent = $('now').textContent = f.name; $('grade').textContent = 'Grade ' + f.grade;
+    updatePrice(); fx.setFabric(i);
+  });
+  $('swatches').appendChild(b);
+});
+document.querySelectorAll('[data-seats]').forEach(b => b.addEventListener('click', () => {
+  document.querySelectorAll('[data-seats]').forEach(o => o.setAttribute('aria-pressed', String(o === b)));
+  seats = +b.dataset.seats; updatePrice(); fx.setSeats(seats);
+}));
+let n = 0;
+$('order').addEventListener('click', () => { $('n').textContent = ++n; $('order').textContent = 'Added to cart ✓'; });
+</script>
+</body>
+</html>

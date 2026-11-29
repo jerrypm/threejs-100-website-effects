@@ -1,0 +1,342 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>097 · Snowfall Overlay</title>
+<!--
+@title Snowfall Overlay
+@category Ambient & Brand
+@use Holiday promotion overlay over a whole online shop page, with an on/off toggle
+@prompt Add a holiday snowfall overlay to a whole online shop page with Three.js. Use a fixed, full-viewport canvas with pointer-events: none so every link, button and form still works and the page scrolls normally. Draw up to 2,600 snowflakes (scaled to viewport area) as THREE.Points at three depths, moved entirely on the GPU by a ShaderMaterial (fall speed by size, sway, wrap-around), with soft round flakes, six-armed crystals among the near ones, and the nearest flakes faded so they never hide text. Scrolling lifts the snow and the pointer pushes nearby flakes aside. A visible Snow switch in the header stops rendering and hides the canvas, remembered in localStorage. Make it website-ready: mount it into a container element with a ResizeObserver, cap the pixel ratio, pause rendering when it is off-screen or the tab is hidden, show a still frame for prefers-reduced-motion, and return a destroy() function that cleans everything up. One HTML file, Three.js from a CDN import map, no external assets.
+@tech THREE.Points with GPU-animated ShaderMaterial, procedural crystal sprites, fixed pointer-events-none overlay, scroll-velocity lift
+@stat up to 2,600 flakes (density scaled to the viewport), 1 draw call
+@controls Snow on/off switch in the header · Move the pointer to push flakes aside · Scroll to lift the snow
+-->
+<style>
+  :root { --bg: #f7f4ef; --ink: #1b2430; --muted: #5d6673; --red: #b3262e; --green: #1f4d3a; --line: #e4ded4; }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; background: var(--bg); color: var(--ink); font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+  a { color: inherit; text-decoration: none; }
+  button { font: inherit; color: inherit; cursor: pointer; }
+
+  .snow { position: fixed; inset: 0; z-index: 50; pointer-events: none; transition: opacity .5s; }
+  .snow canvas { display: block; width: 100%; height: 100%; pointer-events: none; }
+  .snow.off { opacity: 0; }
+
+  .strip { background: var(--green); color: #f1ead9; text-align: center; font-size: 13px; padding: 9px 16px; }
+  .strip b { color: #ffd98a; }
+  header { position: sticky; top: 0; z-index: 10; background: rgba(247,244,239,.92); backdrop-filter: blur(8px); border-bottom: 1px solid var(--line); }
+  .bar { max-width: 1200px; margin: 0 auto; display: flex; align-items: center; gap: 20px; padding: 14px clamp(16px, 4vw, 40px); }
+  .logo { font-family: ui-serif, Georgia, serif; font-weight: 700; font-size: 22px; letter-spacing: -0.01em; margin-right: auto; }
+  .logo span { color: var(--red); }
+  .nav { display: flex; gap: 22px; font-size: 14px; color: var(--muted); }
+  .nav a:hover { color: var(--ink); }
+  .toggle { display: inline-flex; align-items: center; gap: 10px; background: #fff; border: 1px solid var(--line); border-radius: 999px; padding: 6px 8px 6px 12px; font-size: 13px; font-weight: 600; white-space: nowrap; }
+  .toggle .sw { width: 34px; height: 20px; border-radius: 999px; background: #c9cdd3; position: relative; transition: background .2s; }
+  .toggle .sw::after { content: ""; position: absolute; top: 2px; left: 2px; width: 16px; height: 16px; border-radius: 50%; background: #fff; box-shadow: 0 1px 3px rgba(0,0,0,.25); transition: transform .2s; }
+  .toggle[aria-pressed="true"] .sw { background: var(--green); }
+  .toggle[aria-pressed="true"] .sw::after { transform: translateX(14px); }
+  .toggle:focus-visible, .btn:focus-visible, .add:focus-visible { outline: 2px solid var(--red); outline-offset: 2px; }
+  .cart { font-size: 14px; font-weight: 600; }
+
+  .hero { max-width: 1200px; margin: 0 auto; padding: 56px clamp(16px, 4vw, 40px) 40px; display: grid; grid-template-columns: 1.05fr 1fr; gap: 40px; align-items: center; }
+  .eyebrow { display: inline-block; font-size: 12px; font-weight: 700; letter-spacing: .16em; text-transform: uppercase; color: var(--red); margin: 0 0 16px; }
+  h1 { font-family: ui-serif, Georgia, serif; font-weight: 600; font-size: clamp(2.4rem, 5.4vw, 4.3rem); line-height: 1.02; letter-spacing: -0.025em; margin: 0 0 18px; text-wrap: balance; }
+  .sub { color: var(--muted); font-size: clamp(1rem, 1.4vw, 1.12rem); line-height: 1.6; max-width: 46ch; margin: 0 0 28px; }
+  .cta { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; }
+  .btn { display: inline-flex; padding: 14px 22px; border-radius: 10px; font-weight: 650; font-size: 15px; border: 0; }
+  .btn.primary { background: var(--red); color: #fff; }
+  .btn.ghost { background: transparent; border: 1px solid #cfc7ba; }
+  .code { font-size: 13px; color: var(--muted); }
+  .code b { font-family: ui-monospace, Menlo, Consolas, monospace; color: var(--ink); background: #fff; border: 1px dashed #cfc7ba; padding: 3px 7px; border-radius: 6px; }
+
+  .art { aspect-ratio: 5 / 4; border-radius: 22px; position: relative; overflow: hidden; background: linear-gradient(160deg, #24453a, #12261f); box-shadow: 0 30px 60px -30px rgba(18,38,31,.6); }
+  .art .tag { position: absolute; left: 18px; top: 18px; background: #fff; color: var(--red); font-weight: 800; font-size: 13px; padding: 7px 11px; border-radius: 8px; }
+  .art svg { position: absolute; inset: 0; width: 100%; height: 100%; }
+
+  .shelf { max-width: 1200px; margin: 0 auto; padding: 24px clamp(16px, 4vw, 40px) 80px; }
+  .shelf h2 { font-family: ui-serif, Georgia, serif; font-weight: 600; font-size: clamp(1.5rem, 2.6vw, 2rem); margin: 0 0 18px; }
+  .grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 16px; }
+  .item { background: #fff; border: 1px solid var(--line); border-radius: 16px; overflow: hidden; display: flex; flex-direction: column; }
+  .thumb { aspect-ratio: 1; display: grid; place-items: center; }
+  .thumb svg { width: 56%; height: 56%; }
+  .item .body { padding: 14px 16px 16px; display: grid; gap: 4px; flex: 1; }
+  .item b { font-size: 15px; }
+  .item span { font-size: 13px; color: var(--muted); }
+  .row { display: flex; align-items: center; justify-content: space-between; margin-top: 10px; }
+  .price { font-weight: 700; }
+  .price s { color: #9aa1aa; font-weight: 400; margin-right: 6px; font-size: 13px; }
+  .add { background: var(--ink); color: #fff; border: 0; border-radius: 8px; padding: 8px 12px; font-size: 13px; font-weight: 600; }
+  .add.done { background: var(--green); }
+
+  @media (max-width: 900px) {
+    .nav { display: none; }
+    .hero { grid-template-columns: 1fr; padding-top: 36px; }
+    .grid { grid-template-columns: repeat(2, 1fr); }
+  }
+  @media (max-width: 480px) {
+    .bar { gap: 10px; }
+    .toggle .lbl { display: none; }
+    .cart { font-size: 13px; }
+    .grid { gap: 10px; }
+    .item .body { padding: 12px; }
+    .row { flex-direction: column; align-items: flex-start; gap: 8px; }
+  }
+</style>
+</head>
+<body>
+<div class="snow" data-fx aria-hidden="true"></div>
+
+<div class="strip">Free gift wrapping on every order until <b>Dec 22</b> · Order by Dec 19 for delivery before the holidays</div>
+<header>
+  <div class="bar">
+    <a class="logo" href="#">Hearth<span>&amp;</span>Pine</a>
+    <nav class="nav" aria-label="Main"><a href="#">Gifts</a><a href="#">Candles</a><a href="#">Kitchen</a><a href="#">Ornaments</a><a href="#">Sale</a></nav>
+    <button class="toggle" type="button" id="snowToggle" aria-pressed="true"><span class="lbl">Snow</span><span class="sw" aria-hidden="true"></span><span class="sr" style="position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0)">Toggle snowfall</span></button>
+    <a class="cart" href="#" id="cart">Cart (0)</a>
+  </div>
+</header>
+
+<main>
+  <section class="hero">
+    <div>
+      <p class="eyebrow">Winter Market · 25% off sitewide</p>
+      <h1>Gifts that smell like home.</h1>
+      <p class="sub">Hand-poured candles, wool throws and small-batch pantry treats from 40 makers in the north woods. Wrapped in recycled paper and tied with twine.</p>
+      <div class="cta">
+        <a class="btn primary" href="#shelf">Shop the gift guide</a>
+        <a class="btn ghost" href="#">Gifts under $30</a>
+        <span class="code">Code <b>COZY25</b></span>
+      </div>
+    </div>
+    <div class="art" role="img" aria-label="Illustration of a candle and pine branches">
+      <svg viewBox="0 0 500 400" aria-hidden="true">
+        <g fill="#2f6150"><path d="M40 330 L120 160 L200 330 Z"/><path d="M70 270 L120 120 L170 270 Z"/><path d="M330 340 L410 140 L490 340 Z" fill="#285546"/></g>
+        <rect x="210" y="170" width="90" height="170" rx="10" fill="#f1e6d2"/><rect x="210" y="230" width="90" height="38" fill="#b3262e"/>
+        <text x="255" y="255" font-family="ui-serif, Georgia, serif" font-size="15" fill="#fff" text-anchor="middle">Fir &amp; Ember</text>
+        <rect x="252" y="146" width="6" height="26" rx="3" fill="#2b2b2b"/>
+        <ellipse cx="255" cy="128" rx="11" ry="22" fill="#ffcf6b"/><ellipse cx="255" cy="134" rx="5" ry="11" fill="#fff3c7"/>
+        <circle cx="255" cy="130" r="60" fill="#ffcf6b" opacity=".12"/>
+        <rect x="0" y="340" width="500" height="60" fill="#0f201a"/>
+      </svg>
+      <span class="tag">−25%</span>
+    </div>
+  </section>
+
+  <section class="shelf" id="shelf">
+    <h2>Bestsellers this week</h2>
+    <div class="grid">
+      <article class="item"><div class="thumb" style="background:#efe3cf"><svg viewBox="0 0 60 60" aria-hidden="true"><rect x="16" y="18" width="28" height="34" rx="4" fill="#b3262e"/><rect x="28" y="10" width="4" height="9" fill="#333"/><ellipse cx="30" cy="8" rx="4" ry="6" fill="#ffb84d"/></svg></div><div class="body"><b>Fir &amp; Ember candle</b><span>Soy wax, 60-hour burn</span><div class="row"><span class="price"><s>$32</s>$24</span><button class="add" type="button">Add to cart</button></div></div></article>
+      <article class="item"><div class="thumb" style="background:#dfe7e1"><svg viewBox="0 0 60 60" aria-hidden="true"><rect x="8" y="14" width="44" height="32" rx="4" fill="#1f4d3a"/><path d="M8 22 H52 M8 30 H52 M8 38 H52" stroke="#e9dfc8" stroke-width="2"/></svg></div><div class="body"><b>Lodge wool throw</b><span>Merino blend, 130 × 170 cm</span><div class="row"><span class="price"><s>$148</s>$111</span><button class="add" type="button">Add to cart</button></div></div></article>
+      <article class="item"><div class="thumb" style="background:#f3e0dc"><svg viewBox="0 0 60 60" aria-hidden="true"><path d="M18 20 h24 l-3 32 h-18 z" fill="#7a3b2a"/><rect x="16" y="14" width="28" height="7" rx="2" fill="#c9a26b"/></svg></div><div class="body"><b>Spiced cocoa tin</b><span>Dark chocolate, cardamom</span><div class="row"><span class="price"><s>$18</s>$13.50</span><button class="add" type="button">Add to cart</button></div></div></article>
+      <article class="item"><div class="thumb" style="background:#e6e1ef"><svg viewBox="0 0 60 60" aria-hidden="true"><circle cx="30" cy="34" r="16" fill="#c9a24a"/><rect x="26" y="12" width="8" height="8" rx="2" fill="#8a8a8a"/><path d="M18 34 h24" stroke="#fff" stroke-width="2" opacity=".6"/></svg></div><div class="body"><b>Brass bauble set</b><span>Six hand-blown ornaments</span><div class="row"><span class="price"><s>$44</s>$33</span><button class="add" type="button">Add to cart</button></div></div></article>
+    </div>
+  </section>
+</main>
+
+<script>
+  // Shop behaviour (independent of the snow): add-to-cart buttons
+  let count = 0;
+  document.querySelectorAll('.add').forEach(b => b.addEventListener('click', () => {
+    count++; b.textContent = 'Added ✓'; b.classList.add('done');
+    document.getElementById('cart').textContent = `Cart (${count})`;
+  }));
+</script>
+
+<script type="importmap">
+{
+  "imports": {
+    "three": "https://cdn.jsdelivr.net/npm/three@0.186.1/build/three.module.js",
+    "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.186.1/examples/jsm/"
+  }
+}
+</script>
+
+<script type="module">
+import * as THREE from 'three';
+
+/**
+ * Full-page snowfall overlay (fixed, never blocks clicks).
+ * Usage: const fx = mount(element, { count, color, toggle }); later fx.destroy();
+ * toggle: optional button with aria-pressed; it switches rendering on and off.
+ */
+function mount(container, { count = 2600, color = '#ffffff', shadow = '#6f8299', toggle = null, storageKey = 'snowfall-enabled' } = {}) {
+  const reduceMotion = matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+  const renderer = new THREE.WebGLRenderer({ antialias: false, alpha: true, premultipliedAlpha: true });
+  renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+  renderer.setClearColor(0x000000, 0);
+  container.appendChild(renderer.domElement);
+
+  const scene = new THREE.Scene();
+  const camera = new THREE.OrthographicCamera(0, 1, 1, 0, -1, 1);    // CSS px, y down handled in shader
+
+  // per flake: start x/y (0..1), depth layer (0 far .. 1 near), seed
+  const pos = new Float32Array(count * 3), seed = new Float32Array(count * 2);
+  for (let i = 0; i < count; i++) {
+    const layer = i % 10 < 6 ? Math.random() * 0.35 : i % 10 < 9 ? 0.35 + Math.random() * 0.4 : 0.75 + Math.random() * 0.25;
+    pos.set([Math.random(), Math.random(), layer], i * 3);
+    seed.set([Math.random() * 1000, Math.random()], i * 2);
+  }
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+  geo.setAttribute('aSeed', new THREE.BufferAttribute(seed, 2));
+
+  const uniforms = {
+    uTime: { value: 40 },
+    uSize: { value: new THREE.Vector2(1, 1) },
+    uPR: { value: renderer.getPixelRatio() },
+    uLift: { value: 0 },                 // accumulated scroll lift in px
+    uPtr: { value: new THREE.Vector3(-9999, -9999, 0) },
+    uColor: { value: new THREE.Color(color) },
+    uShadow: { value: new THREE.Color(shadow) }
+  };
+  const material = new THREE.ShaderMaterial({
+    uniforms, transparent: true, depthWrite: false, depthTest: false,
+    vertexShader: /* glsl */`
+      attribute vec2 aSeed;
+      uniform float uTime, uPR, uLift;
+      uniform vec2 uSize; uniform vec3 uPtr;
+      varying float vAlpha, vCrystal, vRot;
+      void main() {
+        float z = position.z;
+        float size = mix(2.0, 9.0, z * z) + aSeed.y * mix(1.0, 4.0, z);
+        float fall = mix(22.0, 85.0, z) * (0.8 + aSeed.y * 0.4);       // px per second
+        float H = uSize.y + 40.0, W = uSize.x + 80.0;
+        float y = mod(position.y * H + uTime * fall - uLift * mix(0.3, 1.0, z), H) - 20.0;
+        float sway = sin(uTime * (0.4 + aSeed.y * 0.6) + aSeed.x) * mix(8.0, 30.0, z) + sin(uTime * 0.13 + aSeed.x * 3.0) * 20.0;
+        float x = mod(position.x * W + sway + uTime * 6.0, W) - 40.0;
+        // pointer pushes flakes aside
+        vec2 p = vec2(x, y);
+        vec2 dp = p - uPtr.xy;
+        float d = length(dp);
+        p += dp / max(d, 1.0) * uPtr.z * 70.0 * exp(-d * d / 9000.0) * mix(0.4, 1.0, z);
+        gl_Position = projectionMatrix * vec4(p.x, uSize.y - p.y, 0.0, 1.0);
+        gl_PointSize = size * uPR;
+        // near, large flakes stay faint so they never hide text
+        vAlpha = mix(0.75, 0.95, z) * (1.0 - smoothstep(0.82, 1.0, z) * 0.55);
+        vCrystal = step(0.55, z) * step(0.72, aSeed.y);
+        vRot = aSeed.x + uTime * (aSeed.y - 0.5) * 0.8;
+      }`,
+    fragmentShader: /* glsl */`
+      uniform vec3 uColor, uShadow;
+      varying float vAlpha, vCrystal, vRot;
+      void main() {
+        vec2 c = gl_PointCoord - 0.5;
+        float r = length(c);
+        float soft = smoothstep(0.5, 0.1, r);
+        float a = soft;
+        if (vCrystal > 0.5) {
+          // six-armed crystal
+          float ang = atan(c.y, c.x) + vRot;
+          float arm = abs(cos(ang * 3.0));
+          float spokes = smoothstep(0.86, 1.0, arm) * smoothstep(0.5, 0.15, r);
+          float branch = smoothstep(0.92, 1.0, abs(cos(ang * 6.0))) * smoothstep(0.02, 0.0, abs(r - 0.28)) ;
+          a = max(spokes, branch * 0.8);
+          a = max(a, smoothstep(0.1, 0.0, r));
+        }
+        if (a < 0.01) discard;
+        // a faint cool edge so white flakes still show on the light page
+        vec3 col = mix(uShadow, uColor, smoothstep(0.5, 0.25, r) * 0.7 + 0.3);
+        float alpha = a * vAlpha;
+        gl_FragColor = vec4(col * alpha, alpha);
+        #include <colorspace_fragment>
+      }`,
+    blending: THREE.CustomBlending,
+    blendSrc: THREE.OneFactor, blendDst: THREE.OneMinusSrcAlphaFactor
+  });
+  const flakes = new THREE.Points(geo, material);
+  flakes.frustumCulled = false;
+  scene.add(flakes);
+
+  // ---- Inputs (all on window: the canvas itself never receives events) ----
+  const ptrTarget = new THREE.Vector3(-9999, -9999, 0);
+  const onMove = e => {
+    const r = container.getBoundingClientRect();
+    ptrTarget.set(e.clientX - r.left, e.clientY - r.top, 1);
+  };
+  const onLeave = () => { ptrTarget.z = 0; };
+  let lastScroll = scrollY, liftVel = 0;
+  const onScroll = () => { liftVel += (scrollY - lastScroll) * 0.6; lastScroll = scrollY; if (reduceMotion && enabled) render(); };
+  window.addEventListener('pointermove', onMove, { passive: true });
+  document.documentElement.addEventListener('pointerleave', onLeave);
+  window.addEventListener('scroll', onScroll, { passive: true });
+
+  const render = () => renderer.render(scene, camera);
+
+  const resize = () => {
+    const w = Math.max(1, container.clientWidth), h = Math.max(1, container.clientHeight);
+    renderer.setSize(w, h, false);
+    camera.right = w; camera.top = h;
+    camera.updateProjectionMatrix();
+    uniforms.uSize.value.set(w, h);
+    geo.setDrawRange(0, Math.min(count, Math.round(w * h / 470)));   // same density on every screen size
+    if (enabled) render();
+  };
+  const ro = new ResizeObserver(resize);
+  ro.observe(container);
+
+  let last = performance.now(), visible = true;
+  const frame = now => {
+    const dt = Math.min((now - last) / 1000, 0.1); last = now;
+    uniforms.uTime.value += dt;
+    uniforms.uLift.value += liftVel * Math.min(1, dt * 4);
+    liftVel *= Math.pow(0.02, dt);
+    const p = uniforms.uPtr.value;
+    if (p.x < -9000) p.copy(ptrTarget);
+    p.x += (ptrTarget.x - p.x) * Math.min(1, dt * 6);
+    p.y += (ptrTarget.y - p.y) * Math.min(1, dt * 6);
+    p.z += (ptrTarget.z - p.z) * Math.min(1, dt * 3);
+    render();
+  };
+
+  // ---- On/off switch ----
+  let enabled = true;
+  try { enabled = localStorage.getItem(storageKey) !== 'off'; } catch (e) { /* storage blocked */ }
+  const updateLoop = () => {
+    const run = enabled && visible && !document.hidden && !reduceMotion;
+    if (run) last = performance.now();
+    renderer.setAnimationLoop(run ? frame : null);
+  };
+  const setEnabled = on => {
+    enabled = on;
+    container.classList.toggle('off', !on);
+    toggle?.setAttribute('aria-pressed', String(on));
+    try { localStorage.setItem(storageKey, on ? 'on' : 'off'); } catch (e) { /* storage blocked */ }
+    if (on) render(); else renderer.clear();
+    updateLoop();
+  };
+  const onToggle = () => setEnabled(!enabled);
+  toggle?.addEventListener('click', onToggle);
+
+  const io = new IntersectionObserver(([entry]) => { visible = entry.isIntersecting; updateLoop(); });
+  io.observe(container);
+  document.addEventListener('visibilitychange', updateLoop);
+
+  resize();
+  setEnabled(enabled);
+
+  return {
+    setEnabled,
+    destroy() {
+      renderer.setAnimationLoop(null);
+      io.disconnect();
+      ro.disconnect();
+      document.removeEventListener('visibilitychange', updateLoop);
+      window.removeEventListener('pointermove', onMove);
+      document.documentElement.removeEventListener('pointerleave', onLeave);
+      window.removeEventListener('scroll', onScroll);
+      toggle?.removeEventListener('click', onToggle);
+      geo.dispose();
+      material.dispose();
+      renderer.dispose();
+      renderer.domElement.remove();
+    }
+  };
+}
+
+mount(document.querySelector('[data-fx]'), { toggle: document.getElementById('snowToggle') });
+</script>
+</body>
+</html>

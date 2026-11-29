@@ -1,0 +1,698 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>049 · Pop-up Book</title>
+<!--
+@title Pop-up Book
+@category Scroll Animations
+@use Children's publisher product story, a sticky desk scene where a hardcover pop-up book opens, pops up, turns a page and pops up again as the page scrolls
+@prompt Build a scroll-driven product story for a children's pop-up book in Three.js. A sticky full-screen canvas shows a hardcover book lying on a lamp-lit wooden desk (canvas wood-grain texture, a lathe mug and pencils), lit by a soft SpotLight with PCF shadows. The cover, with its canvas-painted art, swings open on a hinge group at the spine. Then canvas-illustrated paper layers (sky arch, pine trees and cottage, a fox with a lantern, mushrooms), each a plane with alphaTest cut-outs, a plain paper back and its bottom edge on a hinge, spring upright one after another with an ease-out-back overshoot and cast shadows on the pages. Next they fold flat, a page curls over (a CPU-deformed strip whose bend angle is integrated along its width), and a night spread pops up with emissive windows, flickering paper lanterns and a warm point light. Scroll progress comes from the section's getBoundingClientRect, smoothed with a damped lerp. Narration captions are HTML. Make it website-ready: mount it into a container element with a ResizeObserver, cap the pixel ratio, pause rendering when it is off-screen or the tab is hidden, show a still frame for prefers-reduced-motion, and return a destroy() function that cleans everything up. One HTML file, Three.js from a CDN import map, no external assets.
+@tech Hinged Object3D pivots, alphaTest CanvasTexture paper layers with emissive maps, CPU page-curl strip, SpotLight PCF shadows, LatheGeometry props
+@stat 10 pop-up layers, 1 curling page, ~14k vertices, ~40 draw calls
+@controls Scroll to open the book, pop the scenes up and turn the page · Move the cursor to look around · Paper sways and lanterns flicker when idle
+-->
+<style>
+  :root { --bg: #24180f; --ink: #fbf3e4; --muted: #d9c7ab; --accent: #ffc35c; --cream: #f7efe1; --brown: #3a2616; --line: rgba(251,243,228,.18); }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; background: var(--bg); color: var(--ink); font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+  a { color: inherit; text-decoration: none; }
+  .serif { font-family: ui-serif, Georgia, "Times New Roman", serif; }
+
+  .nav { position: absolute; top: 0; left: 0; right: 0; z-index: 10; display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 20px clamp(16px, 5vw, 64px); }
+  .logo { font-family: ui-serif, Georgia, serif; font-weight: 700; font-size: 20px; display: flex; align-items: center; gap: 10px; }
+  .logo i { width: 26px; height: 26px; display: block; background: var(--accent); clip-path: polygon(50% 0, 100% 100%, 0 100%); position: relative; }
+  .links { display: flex; gap: 26px; font-size: 14px; color: var(--muted); }
+  .btn { display: inline-flex; align-items: center; justify-content: center; padding: 13px 22px; border-radius: 999px; font-weight: 650; font-size: 15px; }
+  .btn.primary { background: var(--accent); color: #2a1a0c; }
+  .btn.ghost { border: 1px solid var(--line); background: rgba(251,243,228,.06); }
+  .btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+
+  .story { position: relative; }
+  .sticky { position: sticky; top: 0; height: 100vh; height: 100svh; overflow: hidden; }
+  .fx { position: absolute; inset: 0; }
+  .fx canvas { display: block; width: 100%; height: 100%; }
+  .shade { position: absolute; inset: 0; pointer-events: none; background: linear-gradient(180deg, rgba(20,13,8,.7) 0%, rgba(20,13,8,.35) 22%, rgba(20,13,8,0) 36%); }
+  @media (prefers-reduced-motion: reduce) { .cap { transition: none; } }
+  .dots { position: absolute; left: 50%; bottom: 20px; transform: translateX(-50%); display: flex; gap: 8px; }
+  .dots i { width: 7px; height: 7px; border-radius: 50%; background: rgba(251,243,228,.28); transition: background .3s, transform .3s; }
+  .dots i.on { background: var(--accent); transform: scale(1.3); }
+
+  .chapters { position: relative; z-index: 2; margin-top: -100vh; margin-top: -100svh; pointer-events: none; }
+  .chapters a { pointer-events: auto; }
+  .chapter { height: 100vh; height: 100svh; display: flex; justify-content: center; text-align: center; padding: 88px clamp(16px, 5vw, 64px) 0; }
+  .chapter.first { align-items: center; justify-content: flex-start; text-align: left; padding-top: 60px; }
+  .hero-copy { max-width: 520px; }
+  .eyebrow { font-size: 12px; font-weight: 700; letter-spacing: .18em; text-transform: uppercase; color: var(--accent); margin: 0 0 18px; }
+  h1 { font-family: ui-serif, Georgia, serif; font-size: clamp(2.6rem, 5.6vw, 4.6rem); line-height: 1.02; letter-spacing: -0.02em; margin: 0 0 20px; font-weight: 600; text-wrap: balance; }
+  .sub { font-size: clamp(1rem, 1.4vw, 1.12rem); line-height: 1.65; color: var(--muted); max-width: 44ch; margin: 0 0 28px; }
+  .cta { display: flex; flex-wrap: wrap; gap: 12px; }
+  .captions { position: absolute; left: 0; right: 0; top: 84px; display: grid; justify-items: center; text-align: center; padding: 0 16px; pointer-events: none; }
+  .cap { grid-area: 1 / 1; max-width: 640px; opacity: 0; transform: translateY(12px); transition: opacity .5s, transform .5s; }
+  .cap.on { opacity: 1; transform: none; }
+  .cap .k { font-size: 12px; font-weight: 700; letter-spacing: .16em; text-transform: uppercase; color: var(--accent); margin: 0 0 8px; }
+  .cap h2 { font-family: ui-serif, Georgia, serif; font-weight: 600; font-size: clamp(1.7rem, 3vw, 2.5rem); line-height: 1.1; margin: 0 0 8px; text-shadow: 0 2px 20px rgba(0,0,0,.5); }
+  .cap p { margin: 0 auto; color: var(--muted); line-height: 1.55; max-width: 52ch; text-shadow: 0 1px 12px rgba(0,0,0,.6); }
+
+  .product { background: var(--cream); color: var(--brown); padding: 96px clamp(16px, 5vw, 64px); display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.1fr); gap: clamp(28px, 5vw, 72px); align-items: center; }
+  .cover { aspect-ratio: 3 / 4; border-radius: 6px 14px 14px 6px; background: radial-gradient(circle at 50% 42%, #2f4a86 0 30%, transparent 31%), linear-gradient(135deg, #2c5d6b, #234b57); box-shadow: inset 10px 0 0 rgba(0,0,0,.18), 0 30px 60px -30px rgba(58,38,22,.6); display: flex; flex-direction: column; justify-content: flex-end; padding: 28px; color: #f3d27a; max-width: 360px; width: 100%; justify-self: center; }
+  .cover b { font-family: ui-serif, Georgia, serif; font-size: 30px; line-height: 1.05; }
+  .cover small { color: #e9e2cf; margin-top: 6px; letter-spacing: .12em; font-size: 11px; }
+  .product h2 { font-family: ui-serif, Georgia, serif; font-size: clamp(2rem, 4vw, 3rem); line-height: 1.05; margin: 0 0 14px; font-weight: 600; }
+  .product p { color: #6d5640; line-height: 1.65; margin: 0 0 22px; }
+  .facts { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; margin: 0 0 28px; }
+  .facts div { background: #fff; border: 1px solid #eadcc6; border-radius: 14px; padding: 14px 16px; }
+  .facts dt { font-size: 12px; color: #8a7058; }
+  .facts dd { margin: 2px 0 0; font-weight: 700; font-size: 17px; }
+  .product .btn.primary { background: var(--brown); color: var(--cream); }
+  .product .btn.ghost { border-color: #d6c4a8; }
+  footer { background: var(--cream); color: #8a7058; border-top: 1px solid #eadcc6; padding: 24px clamp(16px, 5vw, 64px); font-size: 13px; display: flex; flex-wrap: wrap; justify-content: space-between; gap: 12px; }
+
+  @media (max-width: 760px) {
+    .links { display: none; }
+    .nav .btn { display: none; }
+    .captions { top: 70px; }
+    .chapter.first { align-items: flex-end; padding: 0 16px 44px; }
+    .hero-copy { background: linear-gradient(180deg, rgba(36,24,15,0), rgba(36,24,15,.9) 16%); margin: 0 -16px -44px; padding: 40px 16px 44px; }
+    .cap p { font-size: 14px; }
+    .product { grid-template-columns: 1fr; padding: 72px 16px; }
+  }
+</style>
+</head>
+<body>
+<nav class="nav" aria-label="Main">
+  <a class="logo" href="#"><i></i>Little Bramble Books</a>
+  <div class="links"><a href="#">Pop-up books</a><a href="#">Ages 0–3</a><a href="#">Ages 4–8</a><a href="#">Our makers</a></div>
+  <a class="btn ghost" href="#order">Basket (0)</a>
+</nav>
+
+<section class="story" data-scroll>
+  <div class="sticky">
+    <div class="fx" data-fx aria-hidden="true"></div>
+    <div class="shade" aria-hidden="true"></div>
+    <div class="captions" aria-live="polite">
+      <div class="cap" data-cap="1">
+        <p class="k">Open the cover</p>
+        <h2>Linen hardcover, built for a hundred bedtimes</h2>
+        <p>Thick boards, sewn binding and rounded corners that survive being carried around by the spine.</p>
+      </div>
+      <div class="cap" data-cap="2">
+        <p class="k">Chapter one</p>
+        <h2>Morning in Bramble Wood</h2>
+        <p>Four layers of paper rise from the fold: the sky, the forest, Grandma Hedge's cottage and Pip with her lantern.</p>
+      </div>
+      <div class="cap" data-cap="3">
+        <p class="k">Turn the page</p>
+        <h2>Every scene folds flat again, every time</h2>
+        <p>Each mechanism is tested through 10,000 openings before we print, so the hundredth reading pops like the first.</p>
+      </div>
+      <div class="cap" data-cap="4">
+        <p class="k">Chapter two</p>
+        <h2>The Lantern Festival</h2>
+        <p>A whole village pops up at night, with lanterns on paper stems and a bridge you can follow with your finger.</p>
+      </div>
+      <div class="cap" data-cap="5">
+        <p class="k">Ships 3 October</p>
+        <h2>Pre-order now, signed by the paper engineer</h2>
+        <p>The first 2,000 copies come signed and with a fold-it-yourself lantern sheet.</p>
+      </div>
+    </div>
+    <div class="dots" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i><i></i></div>
+  </div>
+
+  <div class="chapters">
+    <div class="chapter first"><div class="hero-copy">
+      <p class="eyebrow">New this autumn · Ages 3–7</p>
+      <h1>Stories that stand up off the page.</h1>
+      <p class="sub">The Lantern Fox is our biggest pop-up book yet: fourteen hand-engineered paper scenes that rise, unfold and light up as little hands turn the pages.</p>
+      <div class="cta"><a class="btn primary" href="#order">Pre-order for €24</a><a class="btn ghost" href="#">Look inside</a></div>
+    </div></div>
+    <div class="chapter"></div><div class="chapter"></div><div class="chapter"></div><div class="chapter"></div><div class="chapter"></div>
+
+
+
+
+
+  </div>
+</section>
+
+<section class="product" id="order">
+  <div class="cover" aria-hidden="true"><b>The Lantern Fox</b><small>A POP-UP ADVENTURE</small></div>
+  <div>
+    <h2>The Lantern Fox</h2>
+    <p>Words by Ada Wren, paper engineering by Tomas Belk. Pip the fox has one day to gather lanterns for the festival, and every page she visits pops up around her.</p>
+    <dl class="facts">
+      <div><dt>Pop-up scenes</dt><dd>14</dd></div>
+      <div><dt>Size</dt><dd>24 × 32 cm</dd></div>
+      <div><dt>Ages</dt><dd>3–7</dd></div>
+      <div><dt>Paper</dt><dd>FSC, plant-based inks</dd></div>
+    </dl>
+    <div class="cta"><a class="btn primary" href="#">Pre-order for €24</a><a class="btn ghost" href="#">Read a sample spread</a></div>
+  </div>
+</section>
+<footer><span>© 2026 Little Bramble Books, a fictional publisher</span><span>Shipping · Schools &amp; libraries · Contact</span></footer>
+
+<script type="importmap">
+{
+  "imports": {
+    "three": "https://cdn.jsdelivr.net/npm/three@0.186.1/build/three.module.js",
+    "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.186.1/examples/jsm/"
+  }
+}
+</script>
+
+<script type="module">
+import * as THREE from 'three';
+
+/**
+ * Pop-up book: cover opens, paper layers pop up, a page turns and a night spread pops up, all driven by scroll.
+ * Usage: const fx = mount(element, { section, damping, onChapter }); later fx.destroy();
+ */
+function mount(container, { section = container.closest('[data-scroll]') || document.body, damping = 4, onChapter = null } = {}) {
+  const reduceMotion = matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+  const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
+  renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+  renderer.shadowMap.enabled = true;
+  renderer.shadowMap.type = THREE.PCFShadowMap;
+  renderer.toneMapping = THREE.ACESFilmicToneMapping;
+  container.appendChild(renderer.domElement);
+
+  const scene = new THREE.Scene();
+  const bg = new THREE.Color('#24180f');
+  scene.background = bg;
+  scene.fog = new THREE.Fog(bg, 11, 24);
+  const camera = new THREE.PerspectiveCamera(34, 1, 0.1, 80);
+
+  const geos = [], mats = [], texs = [];
+  const G = g => (geos.push(g), g), M = m => (mats.push(m), m), T = t => (texs.push(t), t);
+  let seed = 49;
+  const rand = () => { seed = (seed * 16807) % 2147483647; return (seed - 1) / 2147483646; };
+  const serif = 'ui-serif, Georgia, "Times New Roman", serif';
+  const PAPER = '#f1e7d4';
+
+  // ---------- canvas helpers ----------
+  const noise = document.createElement('canvas'); noise.width = noise.height = 128;
+  { const n = noise.getContext('2d'), d = n.createImageData(128, 128); for (let i = 0; i < d.data.length; i += 4) { const v = 150 + rand() * 105; d.data[i] = d.data[i + 1] = d.data[i + 2] = v; d.data[i + 3] = 255; } n.putImageData(d, 0, 0); }
+  const toTex = (c, srgb = true) => { const t = T(new THREE.CanvasTexture(c)); if (srgb) t.colorSpace = THREE.SRGBColorSpace; t.anisotropy = 4; return t; };
+  const paperGrain = (g, w, h, a = 0.07) => { g.save(); g.globalCompositeOperation = 'source-atop'; g.globalAlpha = a; g.fillStyle = g.createPattern(noise, 'repeat'); g.fillRect(0, 0, w, h); g.restore(); };
+  const circle = (g, x, y, r) => { g.beginPath(); g.arc(x, y, r, 0, Math.PI * 2); g.fill(); };
+  const rr = (g, x, y, w, h, r) => { g.beginPath(); g.moveTo(x + r, y); g.arcTo(x + w, y, x + w, y + h, r); g.arcTo(x + w, y + h, x, y + h, r); g.arcTo(x, y + h, x, y, r); g.arcTo(x, y, x + w, y, r); g.closePath(); };
+  const cloud = (g, x, y, r) => { circle(g, x, y, r); circle(g, x + r * 1.1, y + r * 0.2, r * 0.85); circle(g, x - r * 1.05, y + r * 0.25, r * 0.75); g.fillRect(x - r * 1.6, y + r * 0.2, r * 3.4, r * 0.75); };
+  const hills = (g, W, H, base, amp, freq, ph, col) => {
+    g.fillStyle = col; g.beginPath(); g.moveTo(0, H); g.lineTo(0, base);
+    for (let x = 0; x <= W; x += W / 60) g.lineTo(x, base - amp * (0.55 + 0.45 * Math.sin((x / W) * freq * Math.PI * 2 + ph)));
+    g.lineTo(W, H); g.closePath(); g.fill();
+  };
+  const archPath = (g, W, H) => { g.beginPath(); g.moveTo(0, H); g.lineTo(0, H * 0.5); g.ellipse(W / 2, H * 0.5, W / 2, H * 0.48, 0, Math.PI, 0); g.lineTo(W, H); g.closePath(); };
+  const pine = (g, x, base, h, col, trunk) => {
+    g.fillStyle = trunk; g.fillRect(x - h * 0.035, base - h * 0.16, h * 0.07, h * 0.16);
+    g.fillStyle = col;
+    for (let i = 0; i < 3; i++) { const w = h * (0.52 - i * 0.12), y0 = base - h * 0.12 - i * h * 0.25; g.beginPath(); g.moveTo(x - w / 2, y0); g.lineTo(x + w / 2, y0); g.lineTo(x, y0 - h * 0.44); g.closePath(); g.fill(); }
+  };
+  // Pip the fox, standing on (x, y), s = overall height
+  const fox = (g, x, y, s, P, Gl) => {
+    const X = v => x + v * s, Y = v => y - v * s;
+    g.fillStyle = P('#e8742c'); g.beginPath(); g.moveTo(X(-0.12), Y(0.32)); g.bezierCurveTo(X(-0.55), Y(0.2), X(-0.62), Y(0.72), X(-0.34), Y(0.7)); g.bezierCurveTo(X(-0.4), Y(0.5), X(-0.25), Y(0.42), X(-0.06), Y(0.42)); g.closePath(); g.fill();
+    g.fillStyle = P('#fbefe0'); g.beginPath(); g.moveTo(X(-0.34), Y(0.7)); g.bezierCurveTo(X(-0.5), Y(0.7), X(-0.56), Y(0.6), X(-0.5), Y(0.54)); g.bezierCurveTo(X(-0.44), Y(0.6), X(-0.38), Y(0.62), X(-0.34), Y(0.7)); g.fill();
+    g.fillStyle = P('#3a2a22'); g.fillRect(X(-0.1), Y(0.16), s * 0.06, s * 0.16); g.fillRect(X(0.06), Y(0.16), s * 0.06, s * 0.16);
+    g.fillStyle = P('#e8742c'); g.beginPath(); g.ellipse(X(0), Y(0.3), s * 0.2, s * 0.17, 0, 0, Math.PI * 2); g.fill();
+    g.fillStyle = P('#fbefe0'); g.beginPath(); g.ellipse(X(0.1), Y(0.32), s * 0.08, s * 0.13, 0.2, 0, Math.PI * 2); g.fill();
+    g.fillStyle = P('#e8742c'); circle(g, X(0.12), Y(0.58), s * 0.15);
+    g.beginPath(); g.moveTo(X(0.02), Y(0.66)); g.lineTo(X(0.05), Y(0.86)); g.lineTo(X(0.13), Y(0.7)); g.fill();
+    g.beginPath(); g.moveTo(X(0.13), Y(0.7)); g.lineTo(X(0.21), Y(0.88)); g.lineTo(X(0.25), Y(0.66)); g.fill();
+    g.fillStyle = P('#3a2a22'); g.beginPath(); g.moveTo(X(0.05), Y(0.72)); g.lineTo(X(0.06), Y(0.81)); g.lineTo(X(0.1), Y(0.72)); g.fill();
+    g.fillStyle = P('#fbefe0'); g.beginPath(); g.moveTo(X(0.16), Y(0.6)); g.lineTo(X(0.34), Y(0.52)); g.lineTo(X(0.14), Y(0.46)); g.closePath(); g.fill();
+    g.fillStyle = P('#2a1d18'); circle(g, X(0.34), Y(0.52), s * 0.025); circle(g, X(0.15), Y(0.62), s * 0.022);
+    g.strokeStyle = P('#e8742c'); g.lineWidth = s * 0.06; g.lineCap = 'round'; g.beginPath(); g.moveTo(X(0.12), Y(0.36)); g.lineTo(X(0.3), Y(0.42)); g.stroke();
+    g.strokeStyle = P('#6b4a32'); g.lineWidth = s * 0.03; g.beginPath(); g.moveTo(X(0.3), Y(0.42)); g.lineTo(X(0.5), Y(0.78)); g.stroke();
+    g.lineWidth = s * 0.012; g.beginPath(); g.moveTo(X(0.5), Y(0.78)); g.lineTo(X(0.5), Y(0.68)); g.stroke();
+    g.fillStyle = Gl('rgba(255,205,110,0.55)'); circle(g, X(0.5), Y(0.56), s * 0.15);
+    g.fillStyle = Gl('#ffd56b'); rr(g, X(0.45), Y(0.68), s * 0.1, s * 0.16, s * 0.03); g.fill();
+    g.fillStyle = P('#5a3b28'); g.fillRect(X(0.44), Y(0.7), s * 0.12, s * 0.03); g.fillRect(X(0.44), Y(0.53), s * 0.12, s * 0.03);
+  };
+
+  // ---------- painters for the pop-up layers: (g, W, H, P, Gl) ----------
+  const painters = {
+    morningSky(g, W, H, P, Gl) {
+      archPath(g, W, H);
+      const gr = g.createLinearGradient(0, 0, 0, H); gr.addColorStop(0, P('#8ccbe2')); gr.addColorStop(0.62, P('#fde6c8')); gr.addColorStop(1, P('#fde6c8'));
+      g.fillStyle = gr; g.fill();
+      g.fillStyle = P('#ffeaa8'); circle(g, W * 0.68, H * 0.37, H * 0.15); g.fillStyle = Gl('#ffc94d'); circle(g, W * 0.68, H * 0.37, H * 0.1);
+      g.fillStyle = P('#ffffff'); cloud(g, W * 0.27, H * 0.3, H * 0.065); cloud(g, W * 0.5, H * 0.19, H * 0.05); cloud(g, W * 0.86, H * 0.52, H * 0.045);
+      g.strokeStyle = P('#5b6b78'); g.lineWidth = H * 0.008; g.lineCap = 'round';
+      [[0.38, 0.32], [0.42, 0.28], [0.58, 0.24]].forEach(([bx, by]) => { const x = W * bx, y = H * by, r = H * 0.025; g.beginPath(); g.moveTo(x - r, y); g.quadraticCurveTo(x - r / 2, y - r * 0.7, x, y); g.quadraticCurveTo(x + r / 2, y - r * 0.7, x + r, y); g.stroke(); });
+      hills(g, W, H, H * 0.68, H * 0.07, 2.2, 0.4, P('#c3dda3'));
+      hills(g, W, H, H * 0.8, H * 0.06, 3.5, 2.0, P('#9cc782'));
+    },
+    trees(g, W, H, P, Gl) {
+      g.fillStyle = P('#6aa45c'); g.beginPath(); g.moveTo(0, H); g.lineTo(0, H * 0.86); g.quadraticCurveTo(W * 0.25, H * 0.8, W * 0.5, H * 0.85); g.quadraticCurveTo(W * 0.75, H * 0.9, W, H * 0.84); g.lineTo(W, H); g.fill();
+      const pines = [[0.04, 0.6], [0.11, 0.86], [0.19, 0.7], [0.27, 0.96], [0.35, 0.66], [0.43, 0.82], [0.5, 0.58], [0.85, 0.8], [0.92, 0.95], [0.975, 0.62]];
+      pines.forEach(([fx, fh], i) => pine(g, fx * W, H * 0.9, H * fh, P(['#2f6b4f', '#3e7d58', '#25573f'][i % 3]), P('#7a5136')));
+      const x0 = W * 0.58, cw = W * 0.2, base = H * 0.88, wh = H * 0.36;
+      g.fillStyle = P('#a8483a'); g.fillRect(x0 + cw * 0.68, base - wh - H * 0.3, cw * 0.1, H * 0.2);
+      g.fillStyle = P('#ffffff'); [[0.73, 0.38, 0.035], [0.77, 0.3, 0.045], [0.72, 0.21, 0.055]].forEach(([fx, fy, r]) => circle(g, x0 + cw * fx, base - wh - H * fy, H * r * 1.4));
+      g.fillStyle = P('#f3e1bf'); g.fillRect(x0, base - wh, cw, wh);
+      g.fillStyle = P('#d4553f'); g.beginPath(); g.moveTo(x0 - cw * 0.08, base - wh); g.lineTo(x0 + cw / 2, base - wh - H * 0.28); g.lineTo(x0 + cw * 1.08, base - wh); g.closePath(); g.fill();
+      g.fillStyle = P('#80513a'); g.fillRect(x0 + cw * 0.14, base - wh * 0.62, cw * 0.2, wh * 0.62);
+      g.fillStyle = Gl('#ffd56b'); g.fillRect(x0 + cw * 0.52, base - wh * 0.72, cw * 0.28, wh * 0.36);
+      g.strokeStyle = P('#80513a'); g.lineWidth = H * 0.012; g.strokeRect(x0 + cw * 0.52, base - wh * 0.72, cw * 0.28, wh * 0.36);
+      g.beginPath(); g.moveTo(x0 + cw * 0.66, base - wh * 0.72); g.lineTo(x0 + cw * 0.66, base - wh * 0.36); g.moveTo(x0 + cw * 0.52, base - wh * 0.54); g.lineTo(x0 + cw * 0.8, base - wh * 0.54); g.stroke();
+    },
+    foxScene(g, W, H, P, Gl) {
+      g.fillStyle = P('#5c9a52'); g.beginPath(); g.ellipse(W * 0.5, H, W * 0.5, H * 0.16, 0, Math.PI, 0); g.fill();
+      g.strokeStyle = P('#4d8a45'); g.lineWidth = H * 0.018; g.lineCap = 'round';
+      for (let i = 0; i < 9; i++) { const x = W * (0.12 + i * 0.095); g.beginPath(); g.moveTo(x, H * 0.92); g.quadraticCurveTo(x + W * 0.02, H * 0.84, x + W * 0.035 * (i % 2 ? 1 : -1), H * 0.8); g.stroke(); }
+      fox(g, W * 0.46, H * 0.9, H * 0.92, P, Gl);
+    },
+    mushrooms(g, W, H, P, Gl) {
+      g.fillStyle = P('#5c9a52'); g.beginPath(); g.moveTo(0, H); g.lineTo(0, H * 0.84); g.quadraticCurveTo(W * 0.5, H * 0.74, W, H * 0.86); g.lineTo(W, H); g.fill();
+      g.fillStyle = P('#4f8f4a'); circle(g, W * 0.1, H * 0.66, H * 0.2); circle(g, W * 0.2, H * 0.56, H * 0.25); circle(g, W * 0.31, H * 0.68, H * 0.18);
+      const shroom = (x, s) => {
+        g.fillStyle = P('#f6ead7'); g.fillRect(x - s * 0.07, H * 0.86 - s * 0.45, s * 0.14, s * 0.45);
+        g.fillStyle = P('#d64b3c'); g.beginPath(); g.ellipse(x, H * 0.86 - s * 0.42, s * 0.26, s * 0.24, 0, Math.PI, 0); g.closePath(); g.fill();
+        g.fillStyle = P('#fff7ea'); circle(g, x - s * 0.1, H * 0.86 - s * 0.52, s * 0.035); circle(g, x + s * 0.07, H * 0.86 - s * 0.58, s * 0.03); circle(g, x + s * 0.15, H * 0.86 - s * 0.47, s * 0.025);
+      };
+      shroom(W * 0.52, H * 0.9); shroom(W * 0.68, H * 0.6);
+      [[0.4, 0.5, '#f4a3b8'], [0.84, 0.62, '#ffd56b'], [0.93, 0.45, '#f4a3b8']].forEach(([fx, fh, c]) => {
+        const x = W * fx, top = H * (0.86 - fh * 0.6);
+        g.strokeStyle = P('#3e7d3a'); g.lineWidth = H * 0.02; g.beginPath(); g.moveTo(x, H * 0.86); g.lineTo(x, top); g.stroke();
+        g.fillStyle = P(c); for (let k = 0; k < 5; k++) { const a = k / 5 * Math.PI * 2; circle(g, x + Math.cos(a) * H * 0.045, top + Math.sin(a) * H * 0.045, H * 0.035); }
+        g.fillStyle = P('#ffb13b'); circle(g, x, top, H * 0.03);
+      });
+    },
+    nightSky(g, W, H, P, Gl) {
+      archPath(g, W, H);
+      const gr = g.createLinearGradient(0, 0, 0, H); gr.addColorStop(0, P('#101a42')); gr.addColorStop(0.8, P('#2b3f7c'));
+      g.fillStyle = gr; g.fill();
+      let s2 = 7;
+      const r2 = () => { s2 = (s2 * 16807) % 2147483647; return (s2 - 1) / 2147483646; };
+      g.fillStyle = Gl('#fff6d8');
+      for (let i = 0; i < 90; i++) {
+        const x = r2() * W, y = r2() * H * 0.7, dx = (x - W / 2) / (W / 2), top = H * 0.5 - H * 0.48 * Math.sqrt(Math.max(0, 1 - dx * dx));
+        if (y > top + H * 0.04) circle(g, x, y, H * (0.004 + r2() * 0.007));
+      }
+      g.fillStyle = Gl('#fff1c4'); circle(g, W * 0.3, H * 0.32, H * 0.12);
+      g.fillStyle = P('#15214f'); circle(g, W * 0.3 + H * 0.055, H * 0.3, H * 0.11);
+      hills(g, W, H, H * 0.78, H * 0.06, 2.5, 1.0, P('#1d2c5c'));
+      hills(g, W, H, H * 0.87, H * 0.04, 4.0, 3.0, P('#16234c'));
+    },
+    village(g, W, H, P, Gl) {
+      const houses = [[0.02, 0.12, 0.42], [0.13, 0.1, 0.56], [0.24, 0.14, 0.36], [0.385, 0.08, 0.74, 1], [0.47, 0.13, 0.46], [0.61, 0.11, 0.6], [0.73, 0.14, 0.4], [0.87, 0.11, 0.52]];
+      const walls = ['#3b4a85', '#4f5f9e', '#33427a', '#5a6aa8'];
+      g.strokeStyle = P('#2a2a3a'); g.lineWidth = H * 0.008;
+      g.beginPath(); g.moveTo(W * 0.08, H * 0.42); g.quadraticCurveTo(W * 0.27, H * 0.5, W * 0.43, H * 0.2); g.moveTo(W * 0.43, H * 0.2); g.quadraticCurveTo(W * 0.6, H * 0.44, W * 0.92, H * 0.34); g.stroke();
+      houses.forEach(([fx, fw, fh, spire], i) => {
+        const x = W * fx, w = W * fw, h = H * fh, base = H * 0.9;
+        g.fillStyle = P(walls[i % 4]); g.fillRect(x, base - h, w, h);
+        g.fillStyle = P('#27326a'); g.beginPath();
+        if (spire) { g.moveTo(x - w * 0.05, base - h); g.lineTo(x + w / 2, base - h - H * 0.25); g.lineTo(x + w * 1.05, base - h); }
+        else { g.moveTo(x - w * 0.06, base - h); g.lineTo(x + w / 2, base - h - H * 0.13); g.lineTo(x + w * 1.06, base - h); }
+        g.closePath(); g.fill();
+        g.fillStyle = Gl('#ffcf6b');
+        const cols = Math.max(1, Math.round(w / (W * 0.045))), rows = Math.max(1, Math.round(h / (H * 0.18)));
+        for (let r = 0; r < rows; r++) for (let c = 0; c < cols; c++) if ((r * 3 + c + i) % 4 !== 1) g.fillRect(x + w * (c + 0.3) / cols, base - h + h * (r + 0.25) / (rows + 0.4), w * 0.4 / cols, h * 0.36 / (rows + 0.4));
+        g.fillStyle = P('#1b2450'); g.fillRect(x + w * 0.4, base - H * 0.12, w * 0.2, H * 0.12);
+      });
+      const lan = ['#ff7a59', '#ffcf6b', '#ff9fb2'];
+      for (let k = 0; k < 14; k++) {
+        const t = k / 13, a = t < 0.5 ? t * 2 : (t - 0.5) * 2;
+        const p0 = t < 0.5 ? [0.08, 0.42] : [0.43, 0.2], p1 = t < 0.5 ? [0.27, 0.5] : [0.6, 0.44], p2 = t < 0.5 ? [0.43, 0.2] : [0.92, 0.34];
+        const bx = (1 - a) * (1 - a) * p0[0] + 2 * (1 - a) * a * p1[0] + a * a * p2[0], by = (1 - a) * (1 - a) * p0[1] + 2 * (1 - a) * a * p1[1] + a * a * p2[1];
+        g.fillStyle = Gl(lan[k % 3]); circle(g, W * bx, H * by + H * 0.03, H * 0.028);
+      }
+      g.fillStyle = P('#1e2b58'); g.fillRect(0, H * 0.88, W, H * 0.12);
+    },
+    lantern(color) {
+      return (g, W, H, P, Gl) => {
+        g.fillStyle = P('#6b4a32'); g.fillRect(W * 0.47, H * 0.42, W * 0.06, H * 0.58);
+        g.fillStyle = Gl('rgba(255,180,100,0.45)'); circle(g, W * 0.5, H * 0.26, W * 0.48);
+        g.fillStyle = Gl(color); g.beginPath(); g.ellipse(W * 0.5, H * 0.26, W * 0.3, H * 0.15, 0, 0, Math.PI * 2); g.fill();
+        g.strokeStyle = P('#b4482a'); g.lineWidth = W * 0.03;
+        for (let k = -1; k <= 1; k++) { g.beginPath(); g.ellipse(W * 0.5, H * 0.26, W * 0.3 * Math.abs(k * 0.6 + (k === 0 ? 0.02 : 0)), H * 0.15, 0, 0, Math.PI * 2); g.stroke(); }
+        g.fillStyle = P('#5a3b28'); g.fillRect(W * 0.36, H * 0.095, W * 0.28, H * 0.035); g.fillRect(W * 0.36, H * 0.39, W * 0.28, H * 0.035);
+      };
+    },
+    bridge(g, W, H, P, Gl) {
+      g.fillStyle = P('#2e4a86'); g.fillRect(0, H * 0.86, W, H * 0.14);
+      g.strokeStyle = Gl('#7f9ee0'); g.lineWidth = H * 0.012;
+      for (let k = 0; k < 6; k++) { const x = W * (0.08 + k * 0.17); g.beginPath(); g.moveTo(x, H * 0.93); g.lineTo(x + W * 0.05, H * 0.93); g.stroke(); }
+      g.strokeStyle = P('#355a5e'); g.lineWidth = H * 0.02; g.lineCap = 'round';
+      for (let k = 0; k < 7; k++) { const x = W * (0.02 + k * 0.022), x2 = W * (0.98 - k * 0.022); [x, x2].forEach((xx, side) => { g.beginPath(); g.moveTo(xx, H * 0.9); g.quadraticCurveTo(xx + (side ? -1 : 1) * W * 0.01, H * 0.7, xx + (side ? -1 : 1) * W * 0.02, H * (0.5 + (k % 3) * 0.05)); g.stroke(); }); }
+      g.fillStyle = P('#8a8fbd'); g.beginPath();
+      g.moveTo(W * 0.12, H * 0.9); g.quadraticCurveTo(W * 0.5, H * 0.04, W * 0.88, H * 0.9);
+      g.lineTo(W * 0.76, H * 0.9); g.quadraticCurveTo(W * 0.5, H * 0.38, W * 0.24, H * 0.9); g.closePath(); g.fill();
+      g.strokeStyle = P('#6f74a3'); g.lineWidth = H * 0.012;
+      g.beginPath(); g.moveTo(W * 0.18, H * 0.74); g.quadraticCurveTo(W * 0.5, H * 0.12, W * 0.82, H * 0.74); g.stroke();
+      for (let k = 0; k < 9; k++) { const t = 0.1 + k * 0.1, x = W * (0.12 + 0.76 * t), y = H * (0.9 - 1.72 * t * (1 - t) * 1.0) - H * 0.05; g.fillStyle = P('#6f74a3'); g.fillRect(x - W * 0.004, y - H * 0.12, W * 0.008, H * 0.12); }
+      fox(g, W * 0.48, H * 0.47, H * 0.52, P, Gl);
+    }
+  };
+
+  const PX = 250;
+  const layerTextures = (spec) => {
+    const cw = Math.round(spec.w * PX), ch = Math.round(spec.h * PX);
+    const make = (P, Gl, grain) => { const c = document.createElement('canvas'); c.width = cw; c.height = ch; const g = c.getContext('2d'); spec.paint(g, cw, ch, P, Gl); if (grain) paperGrain(g, cw, ch); return c; };
+    const id = c => c;
+    const art = toTex(make(id, id, true));
+    const back = toTex(make(() => PAPER, () => PAPER, true));
+    const glow = spec.glow ? toTex(make(() => '#000000', id, false)) : null;
+    return { art, back, glow };
+  };
+
+  // ---------- book ----------
+  const W = 2.6, H = 3.5, BT = 0.07, PB = 0.2, S = BT + PB;   // page width, depth, board, page block, page surface height
+  const cloth = M(new THREE.MeshStandardMaterial({ color: '#2c5d6b', roughness: 0.85 }));
+  const stripes = document.createElement('canvas'); stripes.width = 8; stripes.height = 64;
+  { const s = stripes.getContext('2d'); s.fillStyle = '#f4ecdc'; s.fillRect(0, 0, 8, 64); s.fillStyle = '#d9cdb6'; for (let y = 0; y < 64; y += 4) s.fillRect(0, y, 8, 1); }
+  const stripeTex = toTex(stripes); stripeTex.wrapT = THREE.RepeatWrapping; stripeTex.repeat.set(1, 3);
+  const blockSide = M(new THREE.MeshStandardMaterial({ map: stripeTex, roughness: 0.9 }));
+  const paperMat = M(new THREE.MeshStandardMaterial({ color: '#f4ecdc', roughness: 0.9 }));
+  const blockMats = [blockSide, blockSide, paperMat, paperMat, blockSide, blockSide];
+
+  // page art (each W × H page, canvas top = far edge)
+  const pageCanvas = (draw, gutterRight) => {
+    const cw = 650, ch = 875, c = document.createElement('canvas'); c.width = cw; c.height = ch;
+    const g = c.getContext('2d'); draw(g, cw, ch);
+    const gr = gutterRight ? g.createLinearGradient(cw, 0, cw - 120, 0) : g.createLinearGradient(0, 0, 120, 0);
+    gr.addColorStop(0, 'rgba(60,40,20,.35)'); gr.addColorStop(1, 'rgba(60,40,20,0)');
+    g.fillStyle = gr; g.fillRect(0, 0, cw, ch);
+    paperGrain(g, cw, ch, 0.06);
+    return toTex(c);
+  };
+  const textBlock = (g, x, y, lines, col, kicker, title, kcol) => {
+    g.fillStyle = kcol; g.font = `700 18px system-ui, sans-serif`; g.fillText(kicker.toUpperCase(), x, y);
+    g.fillStyle = col; g.font = `600 38px ${serif}`; g.fillText(title, x, y + 46);
+    g.font = `400 23px ${serif}`; lines.forEach((l, i) => g.fillText(l, x, y + 90 + i * 32));
+  };
+  const meadow = (g, w, h, flip) => {
+    const gr = g.createLinearGradient(0, 0, 0, h); gr.addColorStop(0, '#d9e8bf'); gr.addColorStop(1, '#f3ecd6');
+    g.fillStyle = gr; g.fillRect(0, 0, w, h);
+    g.strokeStyle = '#e9d6ae'; g.lineWidth = 46; g.lineCap = 'round';
+    g.beginPath(); if (flip) { g.moveTo(w * 0.2, 0); g.bezierCurveTo(w * 0.7, h * 0.25, w * 0.1, h * 0.45, w * 0.9, h * 0.62); } else { g.moveTo(w * 0.85, 0); g.bezierCurveTo(w * 0.3, h * 0.25, w * 0.9, h * 0.45, w * 0.1, h * 0.62); } g.stroke();
+    let s3 = flip ? 11 : 5; const r3 = () => { s3 = (s3 * 16807) % 2147483647; return (s3 - 1) / 2147483646; };
+    for (let i = 0; i < 70; i++) { g.fillStyle = ['#f4a3b8', '#ffd56b', '#ffffff', '#9cc782'][i % 4]; circle(g, r3() * w, r3() * h * 0.66, 3 + r3() * 4); }
+  };
+  const night = (g, w, h, flip) => {
+    const gr = g.createLinearGradient(0, 0, 0, h); gr.addColorStop(0, '#1b2754'); gr.addColorStop(1, '#2a2f55');
+    g.fillStyle = gr; g.fillRect(0, 0, w, h);
+    g.strokeStyle = '#2f5aa0'; g.lineWidth = 70; g.lineCap = 'round';
+    g.beginPath(); if (flip) { g.moveTo(0, h * 0.38); g.bezierCurveTo(w * 0.4, h * 0.3, w * 0.6, h * 0.5, w, h * 0.42); } else { g.moveTo(0, h * 0.42); g.bezierCurveTo(w * 0.4, h * 0.52, w * 0.6, h * 0.3, w, h * 0.38); } g.stroke();
+    let s4 = flip ? 23 : 17; const r4 = () => { s4 = (s4 * 16807) % 2147483647; return (s4 - 1) / 2147483646; };
+    g.fillStyle = '#fff3c9'; for (let i = 0; i < 50; i++) circle(g, r4() * w, r4() * h * 0.66, 1 + r4() * 2.4);
+  };
+  const p1L = pageCanvas((g, w, h) => { meadow(g, w, h, false); textBlock(g, 60, h - 210, ['Pip the fox woke early. Today was', 'the Lantern Festival, and there', 'was so much to find.'], '#3a2a1c', 'Chapter one', 'Morning in Bramble Wood', '#c2562b'); }, true);
+  const p1R = pageCanvas((g, w, h) => { meadow(g, w, h, true); textBlock(g, 70, h - 170, ['"One lantern for every friend', 'you meet," said Grandma Hedge.'], '#3a2a1c', 'Page 4', 'The cottage', '#c2562b'); }, false);
+  const p2L = pageCanvas((g, w, h) => { night(g, w, h, false); textBlock(g, 60, h - 210, ['By nightfall the whole village', 'was glowing, and Pip had one', 'lantern left to light.'], '#f6ecd6', 'Chapter two', 'The Lantern Festival', '#ffc35c'); }, true);
+  const p2R = pageCanvas((g, w, h) => { night(g, w, h, true); textBlock(g, 70, h - 170, ['She held it high on the bridge,', 'and it was the brightest of all.'], '#f6ecd6', 'Page 18', 'The bridge', '#ffc35c'); }, false);
+  p2L.repeat.x = -1; p2L.offset.x = 1;     // drawn on the back of the turning page
+
+  // cover art
+  const coverTex = (() => {
+    const cw = 1000, ch = 1353, c = document.createElement('canvas'); c.width = cw; c.height = ch; const g = c.getContext('2d');
+    g.fillStyle = '#2c5d6b'; g.fillRect(0, 0, cw, ch);
+    g.save(); g.globalAlpha = 0.12; g.fillStyle = g.createPattern(noise, 'repeat'); g.fillRect(0, 0, cw, ch); g.restore();
+    g.strokeStyle = '#e7c46a'; g.lineWidth = 6; rr(g, 46, 46, cw - 92, ch - 92, 26); g.stroke();
+    g.save(); g.beginPath(); g.arc(cw / 2, 540, 330, 0, Math.PI * 2); g.clip();
+    const gr = g.createLinearGradient(0, 210, 0, 870); gr.addColorStop(0, '#16224f'); gr.addColorStop(1, '#3a4f8f'); g.fillStyle = gr; g.fillRect(0, 0, cw, ch);
+    g.fillStyle = '#fff3c9'; for (let i = 0; i < 60; i++) circle(g, 170 + rand() * 660, 220 + rand() * 360, 1.5 + rand() * 3);
+    g.fillStyle = '#fff1c4'; circle(g, 650, 380, 62); g.fillStyle = '#1b2858'; circle(g, 678, 366, 56);
+    hills(g, cw, 870, 690, 40, 2, 0.5, '#24346a');
+    for (let i = 0; i < 9; i++) pine(g, 200 + i * 75, 800, 150 + (i % 3) * 50, ['#1d3b46', '#244a54', '#18323c'][i % 3], '#1d2a30');
+    g.fillStyle = '#20406a'; g.fillRect(0, 780, cw, 100);
+    fox(g, 470, 830, 300, c2 => c2, c2 => c2);
+    g.restore();
+    g.strokeStyle = '#e7c46a'; g.lineWidth = 8; g.beginPath(); g.arc(cw / 2, 540, 334, 0, Math.PI * 2); g.stroke();
+    g.fillStyle = '#f3d27a'; g.textAlign = 'center';
+    g.font = `700 112px ${serif}`; g.fillText('The Lantern Fox', cw / 2, 1050);
+    g.fillStyle = '#e9e2cf'; g.font = `italic 400 44px ${serif}`; g.fillText('A pop-up adventure', cw / 2, 1122);
+    g.font = '700 28px system-ui, sans-serif'; if ('letterSpacing' in g) g.letterSpacing = '8px'; g.fillText('LITTLE BRAMBLE BOOKS', cw / 2, 1250);
+    return toTex(c);
+  })();
+
+  const book = new THREE.Group(); scene.add(book);
+  const boardGeo = G(new THREE.BoxGeometry(W + 0.12, BT, H + 0.18));
+  const blockGeo = G(new THREE.BoxGeometry(W, PB, H));
+  const pageGeo = G(new THREE.PlaneGeometry(W, H)); pageGeo.rotateX(-Math.PI / 2);
+  const shadowy = (m) => { m.castShadow = true; m.receiveShadow = true; return m; };
+
+  // right half (stays on the desk)
+  const rBoard = shadowy(new THREE.Mesh(boardGeo, cloth)); rBoard.position.set((W + 0.12) / 2, BT / 2, 0);
+  const rBlock = shadowy(new THREE.Mesh(blockGeo, blockMats)); rBlock.position.set(W / 2 + 0.02, BT + PB / 2, 0);
+  const pageRMat = M(new THREE.MeshStandardMaterial({ map: p2R, roughness: 0.92 }));
+  const pageR = new THREE.Mesh(pageGeo, pageRMat); pageR.position.set(W / 2 + 0.02, S + 0.001, 0); pageR.receiveShadow = true;
+  book.add(rBoard, rBlock, pageR);
+
+  // left half: front cover + left page block, hinged at the spine (built in its open pose)
+  const leftHinge = new THREE.Group(); leftHinge.position.set(0, S, 0); book.add(leftHinge);
+  const lBoard = shadowy(new THREE.Mesh(boardGeo, cloth)); lBoard.position.set(-(W + 0.12) / 2, -S + BT / 2, 0);
+  const lBlock = shadowy(new THREE.Mesh(blockGeo, blockMats)); lBlock.position.set(-(W / 2 + 0.02), -PB / 2, 0);
+  const pageLMat = M(new THREE.MeshStandardMaterial({ map: p1L, roughness: 0.92 }));
+  const pageL = new THREE.Mesh(pageGeo, pageLMat); pageL.position.set(-(W / 2 + 0.02), 0.001, 0); pageL.receiveShadow = true;
+  const coverMat = M(new THREE.MeshStandardMaterial({ map: coverTex, roughness: 0.75 }));
+  const coverArt = new THREE.Mesh(G(new THREE.PlaneGeometry(W + 0.12, H + 0.18)), coverMat);
+  coverArt.quaternion.setFromRotationMatrix(new THREE.Matrix4().makeBasis(new THREE.Vector3(-1, 0, 0), new THREE.Vector3(0, 0, -1), new THREE.Vector3(0, -1, 0)));
+  coverArt.position.set(-(W + 0.12) / 2, -S - 0.002, 0); coverArt.receiveShadow = true;
+  leftHinge.add(lBoard, lBlock, pageL, coverArt);
+
+  // spine, visible while the book is closed
+  const spineGeo = G(new THREE.CylinderGeometry(S + 0.01, S + 0.01, H + 0.18, 20, 1, true, Math.PI, Math.PI)); spineGeo.rotateX(Math.PI / 2);
+  const spine = shadowy(new THREE.Mesh(spineGeo, M(new THREE.MeshStandardMaterial({ color: '#2c5d6b', roughness: 0.85, side: THREE.DoubleSide }))));
+  spine.position.set(0, S, 0);
+  book.add(spine);
+
+  // the turning page: a strip bent by integrating its angle along the width
+  const TN = 30, tPos = new Float32Array((TN + 1) * 2 * 3), tUv = new Float32Array((TN + 1) * 2 * 2), tIdx = [];
+  for (let i = 0; i <= TN; i++) for (let j = 0; j < 2; j++) { const v = i * 2 + j; tUv[v * 2] = i / TN; tUv[v * 2 + 1] = j === 0 ? 1 : 0; }
+  for (let i = 0; i < TN; i++) { const a = i * 2, b = a + 1, c2 = a + 2, d = a + 3; tIdx.push(a, b, c2, c2, b, d); }
+  const turnGeo = G(new THREE.BufferGeometry());
+  turnGeo.setAttribute('position', new THREE.BufferAttribute(tPos, 3)); turnGeo.setAttribute('uv', new THREE.BufferAttribute(tUv, 2)); turnGeo.setIndex(tIdx);
+  const turnFront = new THREE.Mesh(turnGeo, M(new THREE.MeshStandardMaterial({ map: p1R, roughness: 0.92, shadowSide: THREE.DoubleSide })));
+  const turnBack = new THREE.Mesh(turnGeo, M(new THREE.MeshStandardMaterial({ map: p2L, roughness: 0.92, side: THREE.BackSide })));
+  turnFront.castShadow = true; turnFront.receiveShadow = turnBack.receiveShadow = true;
+  turnFront.frustumCulled = turnBack.frustumCulled = false;
+  book.add(turnFront, turnBack);
+  const bendPage = alpha => {
+    const ds = W / TN, k = 0.75 * Math.sin(alpha), tw = 0.3 * Math.sin(alpha);
+    for (let j = 0; j < 2; j++) {
+      const z = j === 0 ? -H / 2 : H / 2;
+      let x = 0, y = 0;
+      for (let i = 0; i <= TN; i++) {
+        const v = (i * 2 + j) * 3;
+        tPos[v] = x + 0.01; tPos[v + 1] = S + 0.004 + y; tPos[v + 2] = z;
+        const s = (i + 0.5) / TN, a = alpha - k * s - tw * (j - 0.5) * s;
+        x += Math.cos(a) * ds; y += Math.sin(a) * ds;
+      }
+    }
+    turnGeo.attributes.position.needsUpdate = true;
+    turnGeo.computeVertexNormals();
+  };
+
+  // ---------- pop-up layers ----------
+  const spreads = [
+    [
+      { paint: painters.morningSky, x: 0, z: -1.25, w: 5.0, h: 2.4, glow: true },
+      { paint: painters.trees, x: 0.05, z: -0.45, w: 4.3, h: 1.7, glow: true },
+      { paint: painters.foxScene, x: -1.2, z: 0.32, w: 1.6, h: 1.15, glow: true },
+      { paint: painters.mushrooms, x: 1.3, z: 0.6, w: 1.7, h: 0.85 }
+    ],
+    [
+      { paint: painters.nightSky, x: 0, z: -1.25, w: 5.0, h: 2.45, glow: true },
+      { paint: painters.village, x: 0, z: -0.45, w: 4.4, h: 1.5, glow: true },
+      { paint: painters.lantern('#ff8a4c'), x: -1.75, z: -0.08, w: 0.42, h: 0.95, glow: true, lantern: true },
+      { paint: painters.lantern('#ffcf6b'), x: 0.25, z: 0.0, w: 0.42, h: 1.15, glow: true, lantern: true },
+      { paint: painters.lantern('#ff6f8f'), x: 1.9, z: -0.12, w: 0.42, h: 0.85, glow: true, lantern: true },
+      { paint: painters.bridge, x: 0, z: 0.5, w: 3.6, h: 0.95, glow: true }
+    ]
+  ];
+  const layers = spreads.map(list => list.map((spec, k) => {
+    const tx = layerTextures(spec);
+    const geo = G(new THREE.PlaneGeometry(spec.w, spec.h)); geo.translate(0, spec.h / 2, 0);
+    const front = M(new THREE.MeshStandardMaterial({ map: tx.art, alphaTest: 0.5, roughness: 0.88, shadowSide: THREE.DoubleSide, emissive: spec.glow ? '#ffffff' : '#000000', emissiveMap: tx.glow, emissiveIntensity: 0 }));
+    const back = M(new THREE.MeshStandardMaterial({ map: tx.back, alphaTest: 0.5, roughness: 0.9, side: THREE.BackSide }));
+    const fm = new THREE.Mesh(geo, front), bm = new THREE.Mesh(geo, back);
+    fm.castShadow = true; fm.receiveShadow = true; bm.receiveShadow = true;
+    const pivot = new THREE.Group();
+    pivot.position.set(spec.x, S + 0.006 + (list.length - k) * 0.004, spec.z);
+    pivot.add(fm, bm);
+    pivot.visible = false;
+    book.add(pivot);
+    return { pivot, front, spec, ph: rand() * 6 };
+  }));
+
+  // ---------- desk, props, lights ----------
+  const wood = document.createElement('canvas'); wood.width = wood.height = 1024;
+  {
+    const g = wood.getContext('2d');
+    for (let p = 0; p < 4; p++) {
+      const y0 = p * 256; g.fillStyle = ['#8b5a3a', '#82533a', '#93623f', '#7d5034'][p]; g.fillRect(0, y0, 1024, 256);
+      for (let l = 0; l < 70; l++) {
+        const yy = y0 + rand() * 256, amp = 2 + rand() * 6, fq = 0.004 + rand() * 0.01, ph = rand() * 6;
+        g.strokeStyle = `rgba(58,32,18,${0.06 + rand() * 0.2})`; g.lineWidth = 0.6 + rand() * 1.8;
+        g.beginPath(); for (let x = 0; x <= 1024; x += 16) { const y = yy + Math.sin(x * fq + ph) * amp; x ? g.lineTo(x, y) : g.moveTo(x, y); } g.stroke();
+      }
+      g.fillStyle = 'rgba(30,16,8,.55)'; g.fillRect(0, y0, 1024, 3);
+    }
+    g.save(); g.globalAlpha = 0.08; g.fillStyle = g.createPattern(noise, 'repeat'); g.fillRect(0, 0, 1024, 1024); g.restore();
+  }
+  const woodTex = toTex(wood); woodTex.wrapS = woodTex.wrapT = THREE.RepeatWrapping; woodTex.repeat.set(3, 3);
+  const desk = new THREE.Mesh(G(new THREE.PlaneGeometry(30, 30)), M(new THREE.MeshStandardMaterial({ map: woodTex, roughness: 0.62 })));
+  desk.rotation.x = -Math.PI / 2; desk.receiveShadow = true; scene.add(desk);
+
+  const mugPts = [[0, 0], [0.5, 0], [0.54, 0.04], [0.56, 0.9], [0.5, 0.92], [0.49, 0.1], [0, 0.12]].map(([x, y]) => new THREE.Vector2(x, y));
+  const mug = shadowy(new THREE.Mesh(G(new THREE.LatheGeometry(mugPts, 32)), M(new THREE.MeshStandardMaterial({ color: '#e9e1d4', roughness: 0.35 }))));
+  const handle = shadowy(new THREE.Mesh(G(new THREE.TorusGeometry(0.22, 0.05, 10, 20, Math.PI)), mug.material)); handle.rotation.z = -Math.PI / 2; handle.position.set(0.56, 0.46, 0);
+  const coffee = new THREE.Mesh(G(new THREE.CircleGeometry(0.49, 24)), M(new THREE.MeshStandardMaterial({ color: '#3b2416', roughness: 0.2 }))); coffee.rotation.x = -Math.PI / 2; coffee.position.y = 0.8;
+  const mugG = new THREE.Group(); mugG.add(mug, handle, coffee); mugG.position.set(4.3, 0, -1.4); mugG.rotation.y = 0.6; scene.add(mugG);
+  const pencil = (x, z, ry, col) => {
+    const p = new THREE.Group();
+    const body = shadowy(new THREE.Mesh(G(new THREE.CylinderGeometry(0.06, 0.06, 2.2, 6)), M(new THREE.MeshStandardMaterial({ color: col, roughness: 0.5 }))));
+    const tip = shadowy(new THREE.Mesh(G(new THREE.ConeGeometry(0.06, 0.24, 6)), M(new THREE.MeshStandardMaterial({ color: '#e8c99a', roughness: 0.7 })))); tip.position.y = 1.22;
+    const end = shadowy(new THREE.Mesh(G(new THREE.CylinderGeometry(0.062, 0.062, 0.14, 12)), M(new THREE.MeshStandardMaterial({ color: '#f08a9a', roughness: 0.6 })))); end.position.y = -1.17;
+    p.add(body, tip, end); p.rotation.set(0, ry, Math.PI / 2); p.position.set(x, 0.06, z); scene.add(p);
+  };
+  pencil(-4.0, 1.3, 0.35, '#f2b33d'); pencil(-3.8, 1.75, 0.15, '#4f8f6a');
+
+  const hemi = new THREE.HemisphereLight('#ffe9d2', '#3b2a1e', 0.7); scene.add(hemi);
+  const spot = new THREE.SpotLight('#ffe4bf', 3.4, 0, 0.62, 0.75, 0);
+  spot.position.set(-3.2, 9.5, 5.2); spot.target.position.set(0.3, 0, -0.2);
+  spot.castShadow = true; spot.shadow.mapSize.set(1024, 1024); spot.shadow.camera.near = 4; spot.shadow.camera.far = 22;
+  spot.shadow.bias = -0.0006; spot.shadow.normalBias = 0.02;
+  scene.add(spot, spot.target);
+  const fill = new THREE.DirectionalLight('#9fb4ff', 0.25); fill.position.set(6, 4, -3); scene.add(fill);
+  const glowLight = new THREE.PointLight('#ffb55e', 0, 7, 2); glowLight.position.set(0.2, 1.2, 0.4); scene.add(glowLight);
+
+  // ---------- scroll, pointer, timeline ----------
+  let target = 0, progress = 0, time = 0, lastCh = -1, narrow = false, view = { w: 1, h: 1 };
+  const readScroll = () => {
+    const r = section.getBoundingClientRect();
+    const vh = document.documentElement.clientHeight || innerHeight;
+    target = THREE.MathUtils.clamp(-r.top / Math.max(1, r.height - vh), 0, 1);
+  };
+  const look = new THREE.Vector2(), lookTarget = new THREE.Vector2();
+  const onPointer = e => { const r = container.getBoundingClientRect(); lookTarget.set(((e.clientX - r.left) / r.width) * 2 - 1, ((e.clientY - r.top) / r.height) * 2 - 1); };
+  window.addEventListener('pointermove', onPointer, { passive: true });
+
+  const ss = (a, b, x) => THREE.MathUtils.smoothstep(x, a, b);
+  const backOut = t => { const c1 = 1.5, c3 = c1 + 1; return 1 + c3 * Math.pow(t - 1, 3) + c1 * Math.pow(t - 1, 2); };
+  const tgtClosed = new THREE.Vector3(1.35, 0.3, 0.15), tgtOpen = new THREE.Vector3(0, 0.95, -0.2), tgt = new THREE.Vector3();
+  let distOpen = 9.5, distClosed = 7.5;
+
+  const update = () => {
+    const p = progress;
+    // cover
+    const theta = Math.PI * ss(0.05, 0.25, p);
+    leftHinge.rotation.z = theta - Math.PI;
+    spine.scale.x = Math.max(0.001, 1 - ss(0, Math.PI * 0.55, theta));
+    spine.visible = spine.scale.x > 0.01;
+    // page turn
+    const turn = ss(0.555, 0.69, p);
+    bendPage(Math.PI * turn);
+    // layers
+    const coverOpen = theta > Math.PI * 0.97;
+    const sway = reduceMotion ? 0 : 1;
+    const nightK = ss(0.66, 0.84, p);
+    layers[0].forEach((L, k, arr) => {
+      const rise = ss(0.2 + k * 0.035, 0.31 + k * 0.035, p), fold = ss(0.495 + (arr.length - 1 - k) * 0.012, 0.535 + (arr.length - 1 - k) * 0.012, p);
+      const r = rise * (1 - fold);
+      L.pivot.visible = coverOpen && turn <= 0.001;
+      L.pivot.rotation.x = (Math.PI / 2 + 0.06) * (1 - backOut(r)) - 0.06 + Math.sin(time * 0.9 + L.ph) * 0.012 * r * sway;
+      if (L.spec.glow) L.front.emissiveIntensity = 0.12 * r;
+    });
+    layers[1].forEach((L, k) => {
+      const r = ss(0.685 + k * 0.022, 0.785 + k * 0.022, p);
+      L.pivot.visible = turn >= 0.999;
+      L.pivot.rotation.x = (Math.PI / 2 + 0.06) * (1 - backOut(r)) - 0.06 + Math.sin(time * 0.9 + L.ph) * 0.012 * r * sway;
+      const flick = L.spec.lantern && !reduceMotion ? 0.85 + 0.15 * Math.sin(time * 7 + k) * Math.sin(time * 3.1 + k * 2) : 1;
+      L.front.emissiveIntensity = (L.spec.lantern ? 1.25 : 0.9) * nightK * r * flick;
+    });
+    // lighting: warm lamp by day, dim blue room + lantern glow for the night spread
+    spot.intensity = THREE.MathUtils.lerp(3.4, 1.5, nightK);
+    spot.color.setRGB(1, THREE.MathUtils.lerp(0.9, 0.8, nightK), THREE.MathUtils.lerp(0.76, 0.6, nightK));
+    hemi.intensity = THREE.MathUtils.lerp(0.7, 0.3, nightK);
+    glowLight.intensity = nightK * (reduceMotion ? 6 : 5.4 + Math.sin(time * 6.3) * 0.6);
+    bg.setRGB(0.019, 0.010, 0.005).lerp(new THREE.Color(0.008, 0.007, 0.012), nightK);
+    // camera
+    const open = ss(0.03, 0.27, p), end = ss(0.88, 1, p);
+    tgt.lerpVectors(tgtClosed, tgtOpen, open);
+    const yaw = THREE.MathUtils.lerp(-0.5, 0, open) + look.x * 0.07 + (reduceMotion ? 0 : Math.sin(time * 0.15) * 0.02);
+    const pitch = THREE.MathUtils.lerp(0.85, 0.58, open) - end * 0.06 + look.y * 0.04;
+    const dist = THREE.MathUtils.lerp(distClosed, distOpen, open) * (1 - end * 0.04);
+    camera.position.set(tgt.x + Math.sin(yaw) * Math.cos(pitch) * dist, tgt.y + Math.sin(pitch) * dist, tgt.z + Math.cos(yaw) * Math.cos(pitch) * dist);
+    camera.lookAt(tgt);
+    const w = view.w, h = view.h;
+    if (narrow) camera.setViewOffset(w, h, 0, THREE.MathUtils.lerp(0.2, -0.1, open) * h, w, h);
+    else camera.setViewOffset(w, h, THREE.MathUtils.lerp(-0.2, 0, open) * w, THREE.MathUtils.lerp(0, -0.13, open) * h, w, h);
+    const ch = Math.round(p * 5);
+    if (onChapter && ch !== lastCh) { lastCh = ch; onChapter(ch); }
+  };
+
+  const render = () => renderer.render(scene, camera);
+  const resize = () => {
+    const w = Math.max(1, container.clientWidth), h = Math.max(1, container.clientHeight);
+    renderer.setSize(w, h, false);
+    view.w = w; view.h = h;
+    camera.aspect = w / h;
+    narrow = camera.aspect < 0.8;
+    camera.fov = narrow ? 50 : 34;
+    camera.updateProjectionMatrix();
+    const tanH = Math.tan(THREE.MathUtils.degToRad(camera.fov / 2));
+    distOpen = Math.max(10.4, 6.6 / (2 * tanH * camera.aspect));       // open book (≈6 wide) fits the width
+    distClosed = narrow ? Math.max(7.5, 3.6 / (2 * tanH * camera.aspect)) : 7.6;
+    readScroll(); if (reduceMotion) progress = target;
+    update(); render();
+  };
+  const ro = new ResizeObserver(resize); ro.observe(container);
+
+  let raf = 0;
+  const onScroll = () => {
+    readScroll();
+    if (reduceMotion && !raf) raf = requestAnimationFrame(() => { raf = 0; progress = target; update(); render(); });
+  };
+  window.addEventListener('scroll', onScroll, { passive: true });
+
+  let last = performance.now(), visible = true;
+  const frame = now => {
+    const dt = Math.min((now - last) / 1000, 0.1); last = now;
+    time += dt;
+    progress += (target - progress) * (1 - Math.exp(-dt * damping));
+    look.lerp(lookTarget, 1 - Math.exp(-dt * 2.5));
+    update(); render();
+  };
+  const updateLoop = () => {
+    const run = visible && !document.hidden && !reduceMotion;
+    if (run) last = performance.now();
+    renderer.setAnimationLoop(run ? frame : null);
+  };
+  const io = new IntersectionObserver(([entry]) => { visible = entry.isIntersecting; updateLoop(); });
+  io.observe(container);
+  document.addEventListener('visibilitychange', updateLoop);
+
+  readScroll(); progress = target;
+  resize();
+  updateLoop();
+
+  return {
+    destroy() {
+      renderer.setAnimationLoop(null);
+      cancelAnimationFrame(raf);
+      io.disconnect(); ro.disconnect();
+      document.removeEventListener('visibilitychange', updateLoop);
+      window.removeEventListener('scroll', onScroll);
+      window.removeEventListener('pointermove', onPointer);
+      geos.forEach(g => g.dispose()); mats.forEach(m => m.dispose()); texs.forEach(t => t.dispose());
+      renderer.dispose();
+      renderer.domElement.remove();
+    }
+  };
+}
+
+const dots = [...document.querySelectorAll('.dots i')], caps = [...document.querySelectorAll('.cap')];
+mount(document.querySelector('[data-fx]'), { onChapter: c => {
+  dots.forEach((d, i) => d.classList.toggle('on', i === c));
+  caps.forEach((el, i) => el.classList.toggle('on', i + 1 === c));
+} });
+</script>
+</body>
+</html>

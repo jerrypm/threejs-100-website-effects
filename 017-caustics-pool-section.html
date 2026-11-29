@@ -1,0 +1,317 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>017 · Pool Caustics</title>
+<!--
+@title Pool Caustics
+@category Section Backgrounds
+@use Booking section of a spa and swim club, light dancing on a pool floor behind the session picker
+@prompt Create a "pool caustics" background for the booking section of a spa and swim club website in Three.js. Use one full-size quad with a ShaderMaterial that looks down onto a tiled pool floor: draw a soft square tile grid with grout lines in aqua and turquoise, then add animated caustics made by summing two layers of warped Voronoi distance (the bright web where cell edges meet), with a tiny chromatic offset so the light lines fringe slightly, plus a slow wobble that refracts the tile grid like it is seen through moving water. Light falls off toward the edges and a pale band keeps the copy readable. When the pointer moves or taps, expanding ripple rings distort the floor around that point. Session cards with times and a book button are real HTML. Make it website-ready: mount it into a container element with a ResizeObserver, cap the pixel ratio, pause rendering when it is off-screen or the tab is hidden, show a still frame for prefers-reduced-motion, and return a destroy() function that cleans everything up. One HTML file, Three.js from a CDN import map, no external assets.
+@tech ShaderMaterial, warped Voronoi caustics, chromatic fringe, refracted tile grid, pointer ripples
+@stat 1 quad, 1 draw call, 4 ripple slots
+@controls Move the cursor or tap to send ripples · Caustics shimmer on their own
+-->
+<style>
+  :root { --ink: #06323a; --muted: #3f6b72; --deep: #0a5560; --line: rgba(6,50,58,.12); --coral: #ff7a59; }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; background: #f5f1ea; color: var(--ink); font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+  a { color: inherit; text-decoration: none; }
+
+  .nav { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 16px clamp(16px, 5vw, 64px); background: #f5f1ea; border-bottom: 1px solid var(--line); }
+  .logo { display: flex; align-items: center; gap: 10px; font-family: ui-serif, Georgia, serif; font-size: 21px; letter-spacing: -0.01em; }
+  .logo i { width: 22px; height: 22px; border-radius: 50%; display: block; background: radial-gradient(circle at 35% 30%, #bff3ef, #2bb5b8 60%, #0a5560); }
+  .links { display: flex; gap: 26px; font-size: 14px; color: var(--muted); }
+  .links a[aria-current] { color: var(--ink); font-weight: 600; }
+  .nav .btn { padding: 10px 16px; }
+
+  .book { position: relative; isolation: isolate; overflow: hidden; min-height: 100vh; min-height: 100svh; padding: 80px clamp(16px, 5vw, 64px); display: grid; align-items: center; }
+  .fx { position: absolute; inset: 0; z-index: -1; }
+  .fx canvas { display: block; width: 100%; height: 100%; }
+
+  .wrap { max-width: 1120px; margin: 0 auto; width: 100%; }
+  .head { max-width: 620px; margin-bottom: 36px; }
+  .head .eyebrow { display: inline-block; font-size: 13px; font-weight: 650; letter-spacing: .1em; text-transform: uppercase; color: #fff; background: var(--deep); padding: 6px 12px; border-radius: 999px; margin: 0 0 18px; }
+  h2 { margin: 0 0 16px; font-family: ui-serif, Georgia, serif; font-weight: 500; font-size: clamp(2.2rem, 5vw, 3.6rem); line-height: 1.02; letter-spacing: -0.02em; text-wrap: balance; color: #04262c; }
+  .head p:not(.eyebrow) { margin: 0; color: #0d3f47; line-height: 1.65; font-size: 17px; max-width: 50ch; }
+
+  .sessions { list-style: none; padding: 0; margin: 0; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px; }
+  .s { background: rgba(255,255,255,.84); border: 1px solid rgba(255,255,255,.95); border-radius: 18px; padding: 22px; display: flex; flex-direction: column; gap: 10px; box-shadow: 0 24px 50px -30px rgba(4,60,70,.55); backdrop-filter: blur(6px); -webkit-backdrop-filter: blur(6px); }
+  .s .top { display: flex; justify-content: space-between; align-items: baseline; gap: 10px; }
+  .s h3 { margin: 0; font-size: 18px; letter-spacing: -0.01em; }
+  .s .price { font-weight: 700; font-size: 18px; }
+  .s p { margin: 0; color: var(--muted); font-size: 14px; line-height: 1.55; }
+  .times { display: flex; flex-wrap: wrap; gap: 6px; margin: 6px 0 4px; }
+  .times button { font: inherit; font-size: 13px; padding: 7px 10px; border-radius: 9px; border: 1px solid var(--line); background: #fff; color: var(--ink); cursor: pointer; font-variant-numeric: tabular-nums; }
+  .times button[aria-pressed="true"] { background: var(--deep); color: #fff; border-color: var(--deep); }
+  .times button:disabled { color: #a3b8bb; text-decoration: line-through; cursor: not-allowed; }
+  .btn { display: inline-flex; align-items: center; justify-content: center; padding: 12px 18px; border-radius: 12px; font-weight: 650; font-size: 14px; background: var(--ink); color: #fff; border: 0; font-family: inherit; cursor: pointer; }
+  .s .btn { margin-top: auto; }
+  .s.hl .btn { background: var(--coral); color: #2a0e05; }
+  .btn:focus-visible, .times button:focus-visible { outline: 2px solid var(--coral); outline-offset: 2px; }
+  .note { display: inline-block; margin: 22px 0 0; font-size: 14px; color: #0d3f47; background: rgba(255,255,255,.75); padding: 7px 12px; border-radius: 999px; }
+
+  @media (max-width: 900px) { .sessions { grid-template-columns: 1fr; max-width: 480px; } }
+  @media (max-width: 640px) { .links { display: none; } .book { padding: 56px 16px; } }
+</style>
+</head>
+<body>
+<nav class="nav" aria-label="Main">
+  <a class="logo" href="#"><i></i>Saltwell Baths</a>
+  <div class="links"><a href="#">Pools</a><a href="#">Spa</a><a href="#" aria-current="page">Book</a><a href="#">Membership</a></div>
+  <a class="btn" href="#">My bookings</a>
+</nav>
+
+<section class="book" aria-labelledby="book-title">
+  <div class="fx" data-fx aria-hidden="true"></div>
+  <div class="wrap">
+    <div class="head">
+      <p class="eyebrow">Book a session</p>
+      <h2 id="book-title">Saltwater laps, steam and a long, slow float</h2>
+      <p>Our heated 25 m saltwater pool sits under a glass roof, so the light moves with the water all day. Pick a session below; towels and robes are on us.</p>
+    </div>
+    <ul class="sessions">
+      <li class="s">
+        <div class="top"><h3>Lane swim</h3><span class="price">$14</span></div>
+        <p>50 minutes · lanes split by pace · 29 °C water</p>
+        <div class="times" role="group" aria-label="Lane swim times"><button type="button" disabled>6:30</button><button type="button">7:30</button><button type="button" aria-pressed="true">12:15</button><button type="button">18:00</button></div>
+        <button class="btn" type="button">Book lane swim</button>
+      </li>
+      <li class="s hl">
+        <div class="top"><h3>Thermal circuit</h3><span class="price">$38</span></div>
+        <p>2 hours · steam room, salt sauna, cold plunge and the float pool</p>
+        <div class="times" role="group" aria-label="Thermal circuit times"><button type="button">10:00</button><button type="button" aria-pressed="true">14:00</button><button type="button" disabled>16:30</button><button type="button">19:00</button></div>
+        <button class="btn" type="button">Book the circuit</button>
+      </li>
+      <li class="s">
+        <div class="top"><h3>Aqua mobility</h3><span class="price">$18</span></div>
+        <p>45 minutes · gentle coached class in the warm teaching pool</p>
+        <div class="times" role="group" aria-label="Aqua mobility times"><button type="button" aria-pressed="true">9:00</button><button type="button">11:00</button><button type="button">17:15</button></div>
+        <button class="btn" type="button">Book a class</button>
+      </li>
+    </ul>
+    <p class="note">Members book 14 days ahead and swim free before 8 a.m.</p>
+  </div>
+</section>
+
+<script type="importmap">
+{
+  "imports": {
+    "three": "https://cdn.jsdelivr.net/npm/three@0.186.1/build/three.module.js",
+    "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.186.1/examples/jsm/"
+  }
+}
+</script>
+
+<script type="module">
+import * as THREE from 'three';
+
+// time picker (page UI, not part of the effect)
+document.querySelectorAll('.times').forEach(group => group.addEventListener('click', e => {
+  const b = e.target.closest('button'); if (!b || b.disabled) return;
+  group.querySelectorAll('button').forEach(o => o.setAttribute('aria-pressed', String(o === b)));
+}));
+
+/**
+ * Pool floor caustics.
+ * Usage: const fx = mount(element, { shallow, deep, speed }); later fx.destroy();
+ */
+function mount(container, { shallow = '#7fe0dc', deep = '#118b9a', light = '#f4fffb', speed = 1 } = {}) {
+  const reduceMotion = matchMedia('(prefers-reduced-motion: reduce)').matches;
+  const RIPPLES = 4;
+
+  const renderer = new THREE.WebGLRenderer({ antialias: false, alpha: false, powerPreference: 'high-performance' });
+  renderer.setPixelRatio(Math.min(devicePixelRatio, 1.5));
+  container.appendChild(renderer.domElement);
+
+  const scene = new THREE.Scene();
+  const camera = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
+
+  const ripples = Array.from({ length: RIPPLES }, () => new THREE.Vector3(-9, -9, -99)); // x, y, start time
+  const uniforms = {
+    uTime: { value: 23 },
+    uRes: { value: new THREE.Vector2(1, 1) },
+    uRipples: { value: ripples },
+    uShallow: { value: new THREE.Color(shallow) },
+    uDeep: { value: new THREE.Color(deep) },
+    uLight: { value: new THREE.Color(light) },
+    uTile: { value: 1 }
+  };
+
+  const material = new THREE.ShaderMaterial({
+    uniforms,
+    vertexShader: `void main() { gl_Position = vec4(position.xy, 0.0, 1.0); }`,
+    fragmentShader: /* glsl */`
+      #define RIPPLES ${RIPPLES}
+      uniform float uTime, uTile;
+      uniform vec2 uRes;
+      uniform vec3 uRipples[RIPPLES];
+      uniform vec3 uShallow, uDeep, uLight;
+
+      vec2 hash22(vec2 p) {
+        vec3 p3 = fract(vec3(p.xyx) * vec3(0.1031, 0.1030, 0.0973));
+        p3 += dot(p3, p3.yzx + 33.33);
+        return fract((p3.xx + p3.yz) * p3.zy);
+      }
+      // F2 - F1 Voronoi: thin bright web along cell borders
+      float voronoiEdge(vec2 p, float t) {
+        vec2 i = floor(p), f = fract(p);
+        float d1 = 8.0, d2 = 8.0;
+        for (int y = -1; y <= 1; y++)
+        for (int x = -1; x <= 1; x++) {
+          vec2 g = vec2(float(x), float(y));
+          vec2 o = hash22(i + g);
+          o = 0.5 + 0.42 * sin(t + 6.2831 * o);
+          float d = length(g + o - f);
+          if (d < d1) { d2 = d1; d1 = d; } else if (d < d2) { d2 = d; }
+        }
+        return d2 - d1;
+      }
+      float caustic(vec2 p, float t) {
+        vec2 w = vec2(sin(p.y * 1.3 + t * 0.7), cos(p.x * 1.1 - t * 0.6)) * 0.22;
+        float a = voronoiEdge(p * 1.0 + w, t * 0.9);
+        float b = voronoiEdge(p * 1.6 - w * 1.4 + 7.3, -t * 0.7 + 2.0);
+        float c = pow(1.0 - smoothstep(0.0, 0.22, a), 2.2) * 0.75 + pow(1.0 - smoothstep(0.0, 0.18, b), 2.4) * 0.5;
+        return c;
+      }
+
+      void main() {
+        vec2 uv = gl_FragCoord.xy / uRes;
+        float aspect = uRes.x / uRes.y;
+        vec2 p = (uv - 0.5) * vec2(aspect, 1.0);
+        float t = uTime * 0.55;
+
+        // ripple rings from the pointer
+        vec2 rip = vec2(0.0);
+        float ringLight = 0.0;
+        for (int i = 0; i < RIPPLES; i++) {
+          vec3 r = uRipples[i];
+          float age = uTime - r.z;
+          if (age < 0.0 || age > 3.0) continue;
+          vec2 d = p - (r.xy - 0.5) * vec2(aspect, 1.0);
+          float dist = length(d);
+          float front = age * 0.32;
+          float k = exp(-pow((dist - front) * 14.0, 2.0)) * (1.0 - age / 3.0);
+          rip += normalize(d + 1e-5) * k * 0.022;
+          ringLight += k;
+        }
+
+        // water wobble refracts the floor
+        vec2 wob = vec2(sin(p.y * 6.0 + t * 1.3) + sin(p.x * 3.7 - t), cos(p.x * 5.2 - t * 1.1) + cos(p.y * 4.1 + t * 0.8)) * 0.006;
+        vec2 fp = p + wob + rip;
+
+        // tile grid with grout
+        vec2 tg = fp * uTile * 9.0;
+        vec2 tf = abs(fract(tg) - 0.5);
+        float grout = smoothstep(0.455, 0.49, max(tf.x, tf.y));
+        vec2 tid = floor(tg);
+        float tileVar = hash22(tid).x;
+
+        vec3 floorCol = mix(uDeep, uShallow, 0.55 + 0.25 * sin(p.x * 1.4 + 0.6) * cos(p.y * 1.1));
+        floorCol *= 0.94 + tileVar * 0.08;
+        floorCol = mix(floorCol, uDeep * 0.85, grout * 0.55);
+
+        // caustics with a tiny chromatic split
+        vec2 cp = fp * 3.2;
+        float cr = caustic(cp + vec2(0.012, 0.0), t);
+        float cg = caustic(cp, t);
+        float cb = caustic(cp - vec2(0.012, 0.0), t);
+        vec3 ca = vec3(cr, cg, cb);
+        vec3 col = floorCol * (0.82 + 0.2 * cg) + uLight * ca * 0.42 + uLight * ringLight * 0.12;
+
+        // edge falloff and a pale wash behind the copy (left, top) for readability
+        col *= 1.0 - 0.28 * smoothstep(0.35, 1.0, length((uv - 0.5) * vec2(1.1, 1.3)));
+        float wash = smoothstep(0.7, 0.0, uv.x) * smoothstep(0.35, 0.95, uv.y);
+        if (aspect < 1.0) wash = smoothstep(0.45, 0.95, uv.y);
+        col = mix(col, vec3(0.93, 0.99, 0.98), wash * 0.55);
+
+        gl_FragColor = vec4(col, 1.0);
+        #include <colorspace_fragment>
+      }
+    `
+  });
+  const quad = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), material);
+  scene.add(quad);
+
+  // ripples: spawn on tap, and while moving at most every 0.35 s
+  let slot = 0, lastSpawn = -1;
+  const spawn = (x, y) => {
+    ripples[slot].set(x, y, uniforms.uTime.value);
+    slot = (slot + 1) % RIPPLES;
+    lastSpawn = uniforms.uTime.value;
+  };
+  const toLocal = e => {
+    const r = container.getBoundingClientRect();
+    const x = (e.clientX - r.left) / r.width, y = 1 - (e.clientY - r.top) / r.height;
+    return (x < 0 || x > 1 || y < 0 || y > 1) ? null : [x, y];
+  };
+  const onMove = e => {
+    if (reduceMotion) return;
+    const q = toLocal(e); if (!q) return;
+    if (uniforms.uTime.value - lastSpawn > 0.35) spawn(q[0], q[1]);
+  };
+  const onDown = e => {
+    const q = toLocal(e); if (!q) return;
+    if (reduceMotion) { ripples[slot].set(q[0], q[1], uniforms.uTime.value - 0.6); slot = (slot + 1) % RIPPLES; render(); return; }   // still frame: show one ring
+    spawn(q[0], q[1]);
+  };
+  window.addEventListener('pointermove', onMove, { passive: true });
+  window.addEventListener('pointerdown', onDown, { passive: true });
+
+  const render = () => renderer.render(scene, camera);
+
+  const resize = () => {
+    const w = Math.max(1, container.clientWidth), h = Math.max(1, container.clientHeight);
+    renderer.setSize(w, h, false);
+    renderer.getDrawingBufferSize(uniforms.uRes.value);
+    uniforms.uTile.value = THREE.MathUtils.clamp(800 / h, 0.8, 1.3);   // keep tiles a believable size
+    render();
+  };
+  const ro = new ResizeObserver(resize);
+  ro.observe(container);
+
+  // idle: an occasional drop lands somewhere on the right
+  let idleAt = 0;
+  let last = performance.now(), visible = true;
+  const frame = now => {
+    const dt = Math.min((now - last) / 1000, 0.1); last = now;
+    uniforms.uTime.value += dt * speed;
+    if (uniforms.uTime.value - lastSpawn > 4 && uniforms.uTime.value > idleAt) {
+      spawn(0.55 + Math.random() * 0.4, 0.15 + Math.random() * 0.6);
+      idleAt = uniforms.uTime.value + 4;
+    }
+    render();
+  };
+  const updateLoop = () => {
+    const run = visible && !document.hidden && !reduceMotion;
+    if (run) last = performance.now();
+    renderer.setAnimationLoop(run ? frame : null);
+  };
+  const io = new IntersectionObserver(([entry]) => { visible = entry.isIntersecting; updateLoop(); });
+  io.observe(container);
+  document.addEventListener('visibilitychange', updateLoop);
+
+  resize();
+  updateLoop();
+
+  return {
+    destroy() {
+      renderer.setAnimationLoop(null);
+      io.disconnect();
+      ro.disconnect();
+      document.removeEventListener('visibilitychange', updateLoop);
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerdown', onDown);
+      quad.geometry.dispose();
+      material.dispose();
+      renderer.dispose();
+      renderer.domElement.remove();
+    }
+  };
+}
+
+mount(document.querySelector('[data-fx]'));
+</script>
+</body>
+</html>

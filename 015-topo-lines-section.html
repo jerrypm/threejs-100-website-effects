@@ -1,0 +1,259 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>015 · Topographic Lines</title>
+<!--
+@title Topographic Lines
+@category Section Backgrounds
+@use Outdoor gear brand "built for the trail" section, animated contour map behind a split layout of copy and product specs
+@prompt Create an animated topographic contour-line background for a section of an outdoor gear brand site in Three.js. Use one full-size quad with a ShaderMaterial: build a height field from fbm value noise that slowly evolves, then draw thin anti-aliased isolines with fract() and fwidth(), every fifth line thicker like an index contour, on a deep forest-green paper tone with a little grain. Tint the lines by elevation from moss to warm sand, and let the cursor raise a soft hill so the contours bunch up around it. Darken the left side so the headline column stays readable. The split layout (headline, copy, buttons on the left; a spec card with stats on the right) is real HTML over the canvas. Make it website-ready: mount it into a container element with a ResizeObserver, cap the pixel ratio, pause rendering when it is off-screen or the tab is hidden, show a still frame for prefers-reduced-motion, and return a destroy() function that cleans everything up. One HTML file, Three.js from a CDN import map, no external assets.
+@tech ShaderMaterial, fbm height field, fwidth anti-aliased isolines, index contours, pointer-raised hill
+@stat 1 quad, 1 draw call, 26 contour levels
+@controls Move the cursor to raise a hill under it · Terrain shifts slowly on its own
+-->
+<style>
+  :root { --bg: #12241c; --ink: #f1ecdf; --muted: #b5b9a5; --sand: #e3c48d; --line: rgba(241,236,223,.14); }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; background: var(--bg); color: var(--ink); font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+  a { color: inherit; text-decoration: none; }
+
+  .prev { background: #f1ecdf; color: #1d2a22; }
+  .prev .bar { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 14px clamp(16px, 5vw, 64px); }
+  .logo { display: flex; align-items: center; gap: 10px; font-weight: 800; letter-spacing: .14em; font-size: 15px; text-transform: uppercase; }
+  .logo svg { display: block; }
+  .links { display: flex; gap: 26px; font-size: 14px; color: #55604f; }
+  .cart { font-size: 14px; font-weight: 600; border: 1px solid rgba(29,42,34,.2); border-radius: 999px; padding: 8px 14px; }
+
+  .trail { position: relative; isolation: isolate; overflow: hidden; min-height: 100vh; min-height: 100svh; display: grid; align-items: center; padding: 88px clamp(16px, 5vw, 64px); }
+  .fx { position: absolute; inset: 0; z-index: -1; }
+  .fx canvas { display: block; width: 100%; height: 100%; }
+
+  .wrap { width: 100%; max-width: 1160px; margin: 0 auto; display: grid; grid-template-columns: minmax(0, 1.1fr) minmax(0, .9fr); gap: 48px; align-items: center; }
+  .eyebrow { font-family: ui-monospace, Menlo, Consolas, monospace; font-size: 12.5px; letter-spacing: .12em; text-transform: uppercase; color: var(--sand); margin: 0 0 18px; }
+  h2 { margin: 0 0 20px; font-size: clamp(2.3rem, 5.4vw, 4.2rem); line-height: .98; letter-spacing: -0.035em; font-weight: 800; text-wrap: balance; }
+  .copy p { margin: 0 0 30px; color: var(--muted); font-size: 17px; line-height: 1.65; max-width: 48ch; text-shadow: 0 0 14px #12241c, 0 0 4px #12241c; }
+  h2 { text-shadow: 0 0 24px rgba(18,36,28,.8); }
+  .cta { display: flex; flex-wrap: wrap; gap: 12px; }
+  .btn { display: inline-flex; align-items: center; padding: 14px 22px; border-radius: 4px; font-weight: 700; font-size: 14px; letter-spacing: .04em; text-transform: uppercase; }
+  .btn.solid { background: var(--sand); color: #1b241d; }
+  .btn.ghost { border: 1px solid rgba(241,236,223,.3); background: rgba(18,36,28,.5); }
+  .btn:focus-visible { outline: 2px solid var(--sand); outline-offset: 3px; }
+
+  .spec { background: rgba(14,28,21,.72); border: 1px solid var(--line); border-radius: 8px; padding: 26px; backdrop-filter: blur(8px); -webkit-backdrop-filter: blur(8px); }
+  .spec h3 { margin: 0 0 4px; font-size: 20px; letter-spacing: -0.01em; }
+  .spec .sub { margin: 0 0 20px; font-size: 14px; color: var(--muted); }
+  .spec dl { margin: 0; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 1px; background: var(--line); border: 1px solid var(--line); border-radius: 6px; overflow: hidden; }
+  .spec dl div { background: #13261d; padding: 14px 16px; }
+  .spec dt { font-family: ui-monospace, Menlo, Consolas, monospace; font-size: 11.5px; letter-spacing: .08em; text-transform: uppercase; color: var(--muted); margin-bottom: 6px; }
+  .spec dd { margin: 0; font-size: 22px; font-weight: 700; letter-spacing: -0.01em; }
+  .spec dd small { font-size: 13px; font-weight: 500; color: var(--muted); }
+  .spec .row { display: flex; justify-content: space-between; align-items: center; margin-top: 20px; font-size: 14px; color: var(--muted); }
+  .spec .row strong { color: var(--ink); font-size: 18px; }
+  .copy .coord { margin: 28px 0 0; font-family: ui-monospace, Menlo, Consolas, monospace; font-size: 12px; color: var(--muted); letter-spacing: .06em; }
+
+  @media (max-width: 860px) { .wrap { grid-template-columns: 1fr; gap: 36px; } .trail { padding: 64px 16px; } }
+  @media (max-width: 640px) { .links { display: none; } }
+</style>
+</head>
+<body>
+<div class="prev">
+  <nav class="bar" aria-label="Main">
+    <a class="logo" href="#"><svg width="24" height="24" viewBox="0 0 24 24" aria-hidden="true"><path d="M2 20L9 7l4 6 3-4 6 11z" fill="#1d2a22"/></svg>Ridgeway</a>
+    <div class="links"><a href="#">Packs</a><a href="#">Shelter</a><a href="#">Apparel</a><a href="#">Field journal</a></div>
+    <a class="cart" href="#">Cart (2)</a>
+  </nav>
+</div>
+
+<section class="trail" aria-labelledby="trail-title">
+  <div class="fx" data-fx aria-hidden="true"></div>
+  <div class="wrap">
+    <div class="copy">
+      <p class="eyebrow">Field tested · 2,800 km of the Divide</p>
+      <h2 id="trail-title">Built for the miles between the trailheads.</h2>
+      <p>The Talus 38 was shaped on a season of thru-hikes: a frame that carries 15&nbsp;kg like it's 10, fabric that shrugs off granite, and pockets where your hands already reach.</p>
+      <div class="cta"><a class="btn solid" href="#">Shop the Talus 38</a><a class="btn ghost" href="#">Read the field notes</a></div>
+      <p class="coord">47.6152° N · 121.3410° W · ELEV 2,214 M</p>
+    </div>
+    <aside class="spec" aria-label="Talus 38 specs">
+      <h3>Talus 38 Pack</h3>
+      <p class="sub">Ultralight frame pack · 3 torso sizes</p>
+      <dl>
+        <div><dt>Weight</dt><dd>1.08 <small>kg</small></dd></div>
+        <div><dt>Volume</dt><dd>38 <small>L</small></dd></div>
+        <div><dt>Max load</dt><dd>15 <small>kg</small></dd></div>
+        <div><dt>Fabric</dt><dd>210D <small>ripstop</small></dd></div>
+      </dl>
+      <div class="row"><span>Lifetime repair program</span><strong>$289</strong></div>
+    </aside>
+  </div>
+</section>
+
+<script type="importmap">
+{
+  "imports": {
+    "three": "https://cdn.jsdelivr.net/npm/three@0.186.1/build/three.module.js",
+    "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.186.1/examples/jsm/"
+  }
+}
+</script>
+
+<script type="module">
+import * as THREE from 'three';
+
+/**
+ * Animated topographic contours.
+ * Usage: const fx = mount(element, { levels, colors, speed }); later fx.destroy();
+ */
+function mount(container, { levels = 26, low = '#5f8a5a', high = '#e3c48d', base = '#12241c', speed = 1 } = {}) {
+  const reduceMotion = matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+  const renderer = new THREE.WebGLRenderer({ antialias: false, alpha: false, powerPreference: 'high-performance' });
+  renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+  container.appendChild(renderer.domElement);
+
+  const scene = new THREE.Scene();
+  const camera = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
+
+  const uniforms = {
+    uTime: { value: 40 },
+    uRes: { value: new THREE.Vector2(1, 1) },
+    uPointer: { value: new THREE.Vector2(0.72, 0.45) },
+    uHill: { value: 0.0 },
+    uLevels: { value: levels },
+    uLow: { value: new THREE.Color(low) },
+    uHigh: { value: new THREE.Color(high) },
+    uBase: { value: new THREE.Color(base) }
+  };
+
+  const material = new THREE.ShaderMaterial({
+    uniforms,
+    vertexShader: `void main() { gl_Position = vec4(position.xy, 0.0, 1.0); }`,
+    fragmentShader: /* glsl */`
+      uniform float uTime, uHill, uLevels;
+      uniform vec2 uRes, uPointer;
+      uniform vec3 uLow, uHigh, uBase;
+
+      float hash(vec2 p) { p = fract(p * vec2(234.34, 435.345)); p += dot(p, p + 34.23); return fract(p.x * p.y); }
+      float vnoise(vec2 p) {
+        vec2 i = floor(p), f = fract(p);
+        vec2 u = f * f * f * (f * (f * 6.0 - 15.0) + 10.0);
+        return mix(mix(hash(i), hash(i + vec2(1, 0)), u.x), mix(hash(i + vec2(0, 1)), hash(i + vec2(1, 1)), u.x), u.y);
+      }
+      float fbm(vec2 p) {
+        float v = 0.0, a = 0.5;
+        mat2 r = mat2(0.8, -0.6, 0.6, 0.8);
+        for (int i = 0; i < 4; i++) { v += a * vnoise(p); p = r * p * 2.0 + 7.3; a *= 0.5; }
+        return v;
+      }
+
+      void main() {
+        vec2 uv = gl_FragCoord.xy / uRes;
+        float aspect = uRes.x / uRes.y;
+        vec2 p = uv * vec2(aspect, 1.0);
+        float t = uTime * 0.025;
+
+        float h = fbm(p * 1.5 + vec2(t, t * 0.4));
+        h += 0.35 * fbm(p * 0.7 - vec2(t * 0.6, -t * 0.3) + 3.0);
+        vec2 d = (uv - uPointer) * vec2(aspect, 1.0);
+        h += uHill * 0.42 * exp(-dot(d, d) * 9.0);
+        h = h / 1.35;
+
+        float v = h * uLevels;
+        float f = fract(v);
+        float w = fwidth(v);
+        float dist = min(f, 1.0 - f) / max(w, 1e-4);           // distance to nearest isoline in pixels-ish
+        float idx = mod(floor(v + 0.5), 5.0);
+        float thick = idx < 0.5 ? 1.25 : 0.55;
+        float line = 1.0 - smoothstep(thick, thick + 1.0, dist);
+
+        vec3 tint = mix(uLow, uHigh, smoothstep(0.25, 0.85, h));
+        vec3 col = uBase + (tint - uBase) * 0.06 * smoothstep(0.2, 0.9, h);   // faint elevation wash
+        float strength = idx < 0.5 ? 0.85 : 0.42;
+        col = mix(col, tint, line * strength);
+
+        // keep the copy column readable: dim the left half and the bottom
+        float fadeL = smoothstep(0.62, 0.05, uv.x);
+        if (aspect < 1.0) fadeL = 0.8;                          // stacked phone layout: dim evenly
+        col = mix(col, uBase * 0.9, fadeL * 0.62);
+        col *= 1.0 - 0.25 * smoothstep(0.4, 1.1, length((uv - 0.5) * vec2(1.2, 1.0)));
+
+        col += (hash(gl_FragCoord.xy + fract(uTime * 0.1) * 31.0) - 0.5) * 0.025;
+        gl_FragColor = vec4(col, 1.0);
+        #include <colorspace_fragment>
+      }
+    `
+  });
+  const quad = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), material);
+  scene.add(quad);
+
+  const target = new THREE.Vector2(0.72, 0.45);
+  let hillTarget = 0.6, lastMove = -1e9;
+  const onPointer = e => {
+    const r = container.getBoundingClientRect();
+    const x = (e.clientX - r.left) / r.width, y = 1 - (e.clientY - r.top) / r.height;
+    if (x < 0 || x > 1 || y < 0 || y > 1) return;
+    target.set(x, y);
+    hillTarget = 1;
+    lastMove = performance.now();
+    if (reduceMotion) { uniforms.uPointer.value.copy(target); uniforms.uHill.value = 1; render(); }
+  };
+  window.addEventListener('pointermove', onPointer, { passive: true });
+
+  const render = () => renderer.render(scene, camera);
+
+  const resize = () => {
+    const w = Math.max(1, container.clientWidth), h = Math.max(1, container.clientHeight);
+    renderer.setSize(w, h, false);
+    renderer.getDrawingBufferSize(uniforms.uRes.value);
+    render();
+  };
+  const ro = new ResizeObserver(resize);
+  ro.observe(container);
+
+  let last = performance.now(), visible = true, time = uniforms.uTime.value;
+  uniforms.uHill.value = 0.6;
+  const frame = now => {
+    const dt = Math.min((now - last) / 1000, 0.1); last = now;
+    time += dt * speed;
+    uniforms.uTime.value = time;
+    if (now - lastMove > 3000) {             // idle: hill wanders across the right half
+      target.set(0.72 + Math.sin(time * 0.17) * 0.16, 0.5 + Math.cos(time * 0.13) * 0.22);
+      hillTarget = 0.6;
+    }
+    uniforms.uPointer.value.lerp(target, Math.min(1, dt * 2.2));
+    uniforms.uHill.value += (hillTarget - uniforms.uHill.value) * Math.min(1, dt * 2);
+    render();
+  };
+  const updateLoop = () => {
+    const run = visible && !document.hidden && !reduceMotion;
+    if (run) last = performance.now();
+    renderer.setAnimationLoop(run ? frame : null);
+  };
+  const io = new IntersectionObserver(([entry]) => { visible = entry.isIntersecting; updateLoop(); });
+  io.observe(container);
+  document.addEventListener('visibilitychange', updateLoop);
+
+  resize();
+  updateLoop();
+
+  return {
+    destroy() {
+      renderer.setAnimationLoop(null);
+      io.disconnect();
+      ro.disconnect();
+      document.removeEventListener('visibilitychange', updateLoop);
+      window.removeEventListener('pointermove', onPointer);
+      quad.geometry.dispose();
+      material.dispose();
+      renderer.dispose();
+      renderer.domElement.remove();
+    }
+  };
+}
+
+mount(document.querySelector('[data-fx]'));
+</script>
+</body>
+</html>

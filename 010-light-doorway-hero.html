@@ -1,0 +1,448 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>010 · Doorway of Light</title>
+<!--
+@title Doorway of Light
+@category Hero Backgrounds
+@use Film / game studio trailer hero, a lit doorway at the end of a dark corridor behind the title and trailer buttons
+@prompt Create a cinematic doorway-of-light hero for a game studio trailer page in Three.js. A full-screen ShaderMaterial reconstructs camera rays and intersects them analytically with a concrete corridor. At its end a bright doorway with a silhouetted figure lets in low sun: points whose projection onto the door plane falls inside the door (and outside the figure) are lit, giving a floor light patch, a long shadow and raymarched volumetric shafts with Henyey-Greenstein scattering. Wet puddles reflect it with Fresnel; add a halo, filmic grade and grain, plus 2,400 THREE.Points dust motes glowing only in the beam. The cursor nudges the camera. Make it website-ready: mount it into a container element with a ResizeObserver, cap the pixel ratio, pause rendering when it is off-screen or the tab is hidden, show a still frame for prefers-reduced-motion, and return a destroy() function that cleans everything up. One HTML file, Three.js from a CDN import map, no external assets.
+@tech Analytic ray-box corridor, projected light volume with silhouette shadow, raymarched volumetric shafts, wet-floor reflections, Points dust motes
+@stat 1 full-screen quad + 2,400 points, 2 draw calls, 36 + 12 volume samples per pixel
+@controls Move the cursor or drag to nudge the camera · Dust drifts on its own
+-->
+<style>
+  :root { --bg: #070707; --ink: #f4efe8; --muted: #a39b91; --accent: #ffcf8a; --line: rgba(255,240,220,.16); }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; background: var(--bg); color: var(--ink); font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+  a { color: inherit; text-decoration: none; }
+
+  .hero { position: relative; min-height: 100vh; min-height: 100svh; display: grid; grid-template-rows: auto 1fr auto; overflow: hidden; isolation: isolate; }
+  .fx { position: absolute; inset: 0; z-index: -1; background: var(--bg); }
+  .fx canvas { display: block; width: 100%; height: 100%; }
+  .fx::after { content: ""; position: absolute; inset: 0; pointer-events: none;
+    background: linear-gradient(to top, rgba(7,7,7,.88) 0%, rgba(7,7,7,.4) 30%, rgba(7,7,7,0) 52%),
+                linear-gradient(to right, rgba(7,7,7,.55) 0%, rgba(7,7,7,0) 42%),
+                linear-gradient(to bottom, rgba(7,7,7,.55) 0%, rgba(7,7,7,0) 14%); }
+
+  .nav { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 24px clamp(16px, 4.5vw, 64px); }
+  .logo { font-weight: 700; font-size: 14px; letter-spacing: .34em; text-transform: uppercase; display: flex; align-items: center; gap: 12px; }
+  .logo i { width: 12px; height: 18px; display: block; border: 2px solid var(--ink); border-bottom: 0; position: relative; }
+  .logo i::after { content: ""; position: absolute; left: 2px; right: 2px; bottom: 0; height: 10px; background: var(--accent); box-shadow: 0 0 12px var(--accent); }
+  .links { display: flex; gap: 32px; font-size: 13px; letter-spacing: .14em; text-transform: uppercase; color: var(--muted); }
+  .links a:hover { color: var(--ink); }
+  .btn { display: inline-flex; align-items: center; justify-content: center; gap: 12px; padding: 15px 24px; font-size: 13px; font-weight: 650; letter-spacing: .14em; text-transform: uppercase; border-radius: 2px; }
+  .btn.light { background: var(--ink); color: #0b0a09; }
+  .btn.line { border: 1px solid rgba(255,240,220,.3); background: rgba(10,9,8,.35); backdrop-filter: blur(6px); }
+  .btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+  .play { width: 26px; height: 26px; border-radius: 50%; background: #0b0a09; display: grid; place-items: center; margin-left: -8px; }
+  .play::after { content: ""; border-left: 8px solid var(--ink); border-top: 5px solid transparent; border-bottom: 5px solid transparent; margin-left: 2px; }
+
+  .content { align-self: end; padding: 0 clamp(16px, 4.5vw, 64px) 30px; max-width: 760px; }
+  .eyebrow { font-size: 12px; font-weight: 600; letter-spacing: .22em; text-transform: uppercase; color: var(--accent); margin: 0 0 18px; }
+  h1 { font-size: clamp(3rem, 9vw, 8.4rem); line-height: .9; letter-spacing: .06em; margin: 0 0 22px -.04em; font-weight: 800; text-transform: uppercase; }
+  .sub { font-size: clamp(1rem, 1.4vw, 1.15rem); line-height: 1.6; color: #d4ccc2; max-width: 46ch; margin: 0 0 30px; }
+  .cta { display: flex; flex-wrap: wrap; gap: 12px; }
+
+  .foot { display: flex; justify-content: space-between; align-items: center; gap: 20px; margin: 0 clamp(16px, 4.5vw, 64px); padding: 20px 0 26px; border-top: 1px solid var(--line); font-size: 13px; color: var(--muted); }
+  .foot .platforms { display: flex; flex-wrap: wrap; gap: 8px 22px; letter-spacing: .12em; text-transform: uppercase; font-size: 12px; }
+  .foot .platforms b { color: var(--ink); font-weight: 600; }
+  .rating { display: inline-flex; align-items: center; gap: 10px; }
+  .rating span { border: 1px solid var(--muted); color: var(--ink); font-weight: 700; padding: 3px 6px; font-size: 12px; }
+
+  @media (max-width: 860px) { .links { display: none; } }
+  @media (max-width: 600px) {
+    .btn { flex: 1 1 auto; }
+    .nav .btn { flex: none; padding: 11px 16px; }
+    .rating { display: none; }
+    .content { padding-bottom: 22px; }
+  }
+</style>
+</head>
+<body>
+<section class="hero">
+  <div class="fx" data-fx aria-hidden="true"></div>
+
+  <nav class="nav" aria-label="Main">
+    <a class="logo" href="#"><i></i>Lowlight</a>
+    <div class="links"><a href="#">Games</a><a href="#">Studio</a><a href="#">Careers</a><a href="#">Press kit</a></div>
+    <a class="btn line" href="#">Wishlist</a>
+  </nav>
+
+  <div class="content">
+    <p class="eyebrow">Lowlight Studio presents · A first-person mystery</p>
+    <h1>Threshold</h1>
+    <p class="sub">For forty years something has waited at the end of the east wing. Tonight the door is open, and the light coming through it is not the sun.</p>
+    <div class="cta">
+      <a class="btn light" href="#"><i class="play" aria-hidden="true"></i>Watch the trailer</a>
+      <a class="btn line" href="#">Wishlist now</a>
+    </div>
+  </div>
+
+  <div class="foot">
+    <div class="platforms"><b>Autumn 2027</b><span>PC</span><span>Console</span><span>Cloud</span></div>
+    <div class="rating"><span>16+</span>Official trailer 02 · 2:14</div>
+  </div>
+</section>
+
+<script type="importmap">
+{
+  "imports": {
+    "three": "https://cdn.jsdelivr.net/npm/three@0.186.1/build/three.module.js",
+    "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.186.1/examples/jsm/"
+  }
+}
+</script>
+
+<script type="module">
+import * as THREE from 'three';
+
+/**
+ * Corridor with a doorway of light.
+ * Usage: const fx = mount(element, { light, figure, quality }); later fx.destroy();
+ *   light   color of the light pouring through the door
+ *   figure  show the silhouette standing in the doorway
+ *   quality render-scale multiplier on top of the capped pixel ratio
+ */
+function mount(container, { light = '#ffd9a8', figure = true, quality = 0.8 } = {}) {
+  const reduceMotion = matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+  const renderer = new THREE.WebGLRenderer({ antialias: false, powerPreference: 'high-performance' });
+  const maxRatio = Math.min(devicePixelRatio, 1.5) * quality;
+  let ratio = maxRatio;
+  renderer.setPixelRatio(ratio);
+  container.appendChild(renderer.domElement);
+
+  const scene = new THREE.Scene();
+  const camera = new THREE.PerspectiveCamera(50, 1, 0.05, 100);
+
+  const L = 26;                       // the end wall (with the door) is at z = -L
+  const shared = /* glsl */`
+    uniform float uL, uFigure, uTime;
+    uniform vec3 uSun;
+    const vec2 DOOR = vec2(0.82, 3.05);       // half width, height
+    float sdCapsule(vec2 p, vec2 a, vec2 b, float r) {
+      vec2 pa = p - a, ba = b - a;
+      float h = clamp(dot(pa, ba) / dot(ba, ba), 0.0, 1.0);
+      return length(pa - ba * h) - r;
+    }
+    float figureSDF(vec2 q) {                  // a person standing in the doorway, in door-plane coords
+      if (uFigure < 0.5) return 1.0;
+      vec2 p = q - vec2(0.12, 0.0);
+      float d = length(p - vec2(0.0, 1.70)) - 0.105;
+      d = min(d, sdCapsule(p, vec2(0.0, 1.0), vec2(0.0, 1.42), 0.17));
+      d = min(d, sdCapsule(p, vec2(-0.07, 0.05), vec2(-0.06, 0.95), 0.068));
+      d = min(d, sdCapsule(p, vec2(0.08, 0.05), vec2(0.06, 0.95), 0.068));
+      d = min(d, sdCapsule(p, vec2(-0.19, 1.44), vec2(-0.25, 0.86), 0.052));
+      d = min(d, sdCapsule(p, vec2(0.19, 1.44), vec2(0.24, 0.88), 0.052));
+      d = min(d, sdCapsule(p, vec2(0.0, 1.5), vec2(0.0, 1.62), 0.055));
+      return d;
+    }
+    // 1 where a point inside the corridor receives light through the door
+    float lit(vec3 p) {
+      float dist = p.z + uL;
+      if (dist < 0.0) return 0.0;
+      float t = (-uL - uSun.z) / (p.z - uSun.z);
+      vec2 q = uSun.xy + (p.xy - uSun.xy) * t;
+      float pen = 0.015 + dist * 0.009;
+      float a = smoothstep(DOOR.x + pen, DOOR.x - pen, abs(q.x)) * smoothstep(DOOR.y + pen, DOOR.y - pen, q.y);
+      return a * smoothstep(-pen, pen, figureSDF(q));
+    }
+  `;
+
+  const uniforms = {
+    uRes: { value: new THREE.Vector2(1, 1) },
+    uInvProj: { value: camera.projectionMatrixInverse },
+    uCamWorld: { value: camera.matrixWorld },
+    uCamPos: { value: camera.position },
+    uTime: { value: 12 },
+    uL: { value: L },
+    uSun: { value: new THREE.Vector3(1.0, 5.3, -L - 12) },
+    uFigure: { value: figure ? 1 : 0 },
+    uLight: { value: new THREE.Color(light) },
+    uScale: { value: 400 },
+    uDpr: { value: ratio }
+  };
+
+  const material = new THREE.ShaderMaterial({
+    uniforms, depthTest: false, depthWrite: false,
+    vertexShader: `void main() { gl_Position = vec4(position.xy, 0.0, 1.0); }`,
+    fragmentShader: /* glsl */`
+      uniform vec2 uRes;
+      uniform mat4 uInvProj, uCamWorld;
+      uniform vec3 uCamPos, uLight;
+      ${shared}
+      const float HW = 1.9, HH = 4.4;
+
+      float hash12(vec2 p) { vec3 p3 = fract(vec3(p.xyx) * 0.1031); p3 += dot(p3, p3.yzx + 33.33); return fract((p3.x + p3.y) * p3.z); }
+      float vn(vec2 p) {
+        vec2 i = floor(p), f = fract(p);
+        f = f * f * (3.0 - 2.0 * f);
+        return mix(mix(hash12(i), hash12(i + vec2(1, 0)), f.x), mix(hash12(i + vec2(0, 1)), hash12(i + vec2(1, 1)), f.x), f.y);
+      }
+      float fbm(vec2 p) { float s = 0.0, a = 0.5; for (int i = 0; i < 4; i++) { s += a * vn(p); p = p * 2.07 + 13.1; a *= 0.5; } return s; }
+      float safe(float v) { return abs(v) < 1e-5 ? (v < 0.0 ? -1e-5 : 1e-5) : v; }
+
+      float trace(vec3 ro, vec3 rd, out vec3 n) {
+        float tx = ((rd.x > 0.0 ? HW : -HW) - ro.x) / safe(rd.x);
+        float ty = ((rd.y > 0.0 ? HH : 0.0) - ro.y) / safe(rd.y);
+        float tz = rd.z < 0.0 ? (-uL - ro.z) / rd.z : 1e3;
+        float t = min(tx, min(ty, tz));
+        n = t == tx ? vec3(rd.x > 0.0 ? -1.0 : 1.0, 0.0, 0.0) : (t == ty ? vec3(0.0, rd.y > 0.0 ? -1.0 : 1.0, 0.0) : vec3(0.0, 0.0, 1.0));
+        return t;
+      }
+
+      bool isDoor(vec3 p, vec3 n) { return n.z > 0.5 && abs(p.x) < DOOR.x && p.y < DOOR.y; }
+
+      vec3 outside(vec3 p) {
+        // blinding light beyond the door, with the figure as a black cut-out
+        float f = figureSDF(p.xy);
+        vec3 c = uLight * (9.0 + 3.0 * (1.0 - p.y / DOOR.y));
+        return c * smoothstep(-0.004, 0.012, f);
+      }
+
+      vec3 shade(vec3 p, vec3 n) {
+        vec2 uv = abs(n.x) > 0.5 ? p.zy : (abs(n.y) > 0.5 ? p.xz : p.xy);
+        float c = fbm(uv * 1.1) * 0.55 + fbm(uv * 6.0) * 0.3 + vn(uv * 40.0) * 0.15;
+        vec3 alb = vec3(0.2, 0.195, 0.19) * (0.55 + 0.75 * c);
+        if (abs(n.x) > 0.5 || n.z > 0.5) {                      // formwork seams and tie holes on the walls
+          vec2 cell = uv / vec2(2.4, 1.2);
+          vec2 e = abs(fract(cell) - 0.5);
+          float seam = smoothstep(0.488, 0.497, max(e.x * (1.0 + 0.0), e.y * 1.0));
+          vec2 hp = fract(uv / vec2(0.6, 0.6)) - 0.5;
+          float hole = smoothstep(0.045, 0.03, length(hp)) * step(0.5, fract(floor(uv.x / 0.6) * 0.5 + 0.25));
+          alb *= 1.0 - seam * 0.45 - hole * 0.6;
+        }
+        if (n.y > 0.5) alb *= 0.8;
+        vec3 Ld = normalize(uSun - p);
+        float direct = lit(p + n * 0.01) * max(dot(n, Ld), 0.0);
+        vec3 toDoor = vec3(0.0, 1.5, -uL) - p;
+        float dd = length(toDoor);
+        float bounce = max(dot(n, toDoor / dd) * 0.75 + 0.25, 0.0) * 9.0 / (1.0 + dd * dd * 0.06);
+        float spill = 0.0;
+        // light pooling on the floor in front of the door spreads onto walls as bounce
+        vec3 toPool = vec3(0.0, 0.1, -uL + 5.0) - p;
+        float dp = length(toPool);
+        spill = max(dot(n, toPool / dp), 0.0) * 4.0 / (1.0 + dp * dp * 0.12);
+        return alb * (uLight * (direct * 6.5 + bounce * 0.4 + spill * 0.45) + vec3(0.02, 0.026, 0.034));
+      }
+
+      float phaseHG(float c, float g) { float g2 = g * g; return (1.0 - g2) / (12.566 * pow(1.0 + g2 - 2.0 * g * c, 1.5)); }
+
+      vec3 inscatter(vec3 ro, vec3 rd, float tMax, int steps, float jitter) {
+        vec3 acc = vec3(0.0);
+        float dt = tMax / float(steps);
+        for (int i = 0; i < 36; i++) {
+          if (i >= steps) break;
+          float t = (float(i) + jitter) * dt;
+          vec3 p = ro + rd * t;
+          float l = lit(p);
+          if (l > 0.0) {
+            float dens = 0.7 + 0.6 * vn(p.xz * 1.3 + vec2(uTime * 0.05, p.y * 0.8 - uTime * 0.03));
+            float c = dot(normalize(p - uSun), -rd);
+            acc += l * dens * phaseHG(c, 0.55) * dt;
+          }
+        }
+        return acc * uLight * 1.6;
+      }
+
+      void main() {
+        vec2 frag = gl_FragCoord.xy;
+        vec2 ndc = frag / uRes * 2.0 - 1.0;
+        vec4 v = uInvProj * vec4(ndc, 1.0, 1.0);
+        vec3 rd = normalize(mat3(uCamWorld) * (v.xyz / v.w));
+        vec3 ro = uCamPos;
+        float jitter = hash12(frag + fract(uTime * 3.7) * 61.0);
+
+        vec3 n;
+        float t = trace(ro, rd, n);
+        vec3 p = ro + rd * t;
+        vec3 col;
+        bool door = isDoor(p, n);
+        if (door) {
+          col = outside(p);
+        } else {
+          col = shade(p, n);
+          if (n.y > 0.5) {                                      // wet floor
+            float puddle = smoothstep(0.42, 0.62, fbm(p.xz * vec2(0.45, 0.22) + 3.0));
+            vec2 g = vec2(fbm(p.xz * 3.0) - 0.5, fbm(p.xz * 3.0 + 7.7) - 0.5);
+            vec3 nn = normalize(vec3(g.x * mix(0.35, 0.03, puddle), 1.0, g.y * mix(0.35, 0.03, puddle)));
+            vec3 rr = reflect(rd, nn);
+            vec3 n2;
+            float t2 = trace(p + nn * 0.002, rr, n2);
+            vec3 p2 = p + rr * t2;
+            vec3 refl = isDoor(p2, n2) ? outside(p2) : shade(p2, n2);
+            refl += inscatter(p, rr, min(t2, 30.0), 12, jitter);
+            float fres = 0.04 + 0.96 * pow(1.0 - max(dot(-rd, nn), 0.0), 5.0);
+            col = mix(col * mix(1.0, 0.5, puddle), refl, fres * mix(0.35, 1.0, puddle));
+          }
+        }
+        float fogT = door ? t : t;
+        col *= exp(-fogT * 0.012);
+        col += inscatter(ro, rd, min(t, 40.0), 36, jitter);
+
+        // halo around the bright doorway
+        vec3 dc = vec3(0.0, 1.55, -uL) - ro;
+        float along = dot(dc, rd);
+        if (along > 0.0) {
+          float d = length(dc - rd * along) / along;            // angular distance
+          col += uLight * (0.5 * exp(-d * 14.0) + 0.07 * exp(-d * 4.0));
+        }
+
+        // filmic tone map, teal-orange grade, vignette, grain
+        col = (col * (2.51 * col + 0.03)) / (col * (2.43 * col + 0.59) + 0.14);
+        float lum = dot(col, vec3(0.299, 0.587, 0.114));
+        col = mix(col * vec3(0.86, 0.98, 1.08) + vec3(0.0, 0.004, 0.008), col, smoothstep(0.05, 0.5, lum));
+        vec2 vq = frag / uRes - 0.5;
+        col *= 1.0 - dot(vq, vq) * 0.7;
+        col += (hash12(frag * 1.7 + fract(uTime) * 113.0) - 0.5) * 0.018;
+        gl_FragColor = vec4(clamp(col, 0.0, 1.0), 1.0);
+        #include <colorspace_fragment>
+      }
+    `
+  });
+  const quadGeo = new THREE.PlaneGeometry(2, 2);
+  const quad = new THREE.Mesh(quadGeo, material);
+  quad.frustumCulled = false;
+  quad.renderOrder = -1;
+  scene.add(quad);
+
+  // Dust motes: only visible where they cross the beam
+  const COUNT = 2400;
+  const pos = new Float32Array(COUNT * 3), seed = new Float32Array(COUNT * 4);
+  for (let i = 0; i < COUNT; i++) {
+    const z = -L + 0.5 + Math.pow(Math.random(), 0.8) * (L + 3.5);
+    pos.set([(Math.random() * 2 - 1) * 1.85, Math.random() * 4.3, z], i * 3);
+    seed.set([Math.random(), Math.random(), Math.random(), Math.random()], i * 4);
+  }
+  const moteGeo = new THREE.BufferGeometry();
+  moteGeo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+  moteGeo.setAttribute('aSeed', new THREE.BufferAttribute(seed, 4));
+  const moteMat = new THREE.ShaderMaterial({
+    uniforms, transparent: true, depthTest: false, depthWrite: false, blending: THREE.AdditiveBlending,
+    vertexShader: /* glsl */`
+      attribute vec4 aSeed;
+      uniform float uScale, uDpr;
+      varying float vB;
+      ${shared}
+      void main() {
+        vec3 p = position;
+        float t = uTime;
+        p.x += sin(t * (0.1 + aSeed.x * 0.2) + aSeed.y * 6.28) * 0.25;
+        p.z += cos(t * (0.08 + aSeed.z * 0.15) + aSeed.w * 6.28) * 0.3;
+        p.y = mod(p.y + t * (0.015 + aSeed.x * 0.03) + sin(t * 0.3 + aSeed.z * 6.28) * 0.08, 4.3);
+        vec4 mv = modelViewMatrix * vec4(p, 1.0);
+        gl_Position = projectionMatrix * mv;
+        float size = (0.006 + aSeed.w * aSeed.w * 0.014) * uScale / -mv.z;
+        gl_PointSize = clamp(size, 1.0 * uDpr, 24.0 * uDpr);
+        float tw = 0.6 + 0.4 * sin(t * (1.0 + aSeed.y * 2.0) + aSeed.x * 20.0);
+        vB = (lit(p) * 1.4 + 0.0025) * tw * clamp(2.5 / max(gl_PointSize / uDpr, 1.0), 0.15, 1.0) * smoothstep(0.2, 1.2, -mv.z);
+      }`,
+    fragmentShader: /* glsl */`
+      uniform vec3 uLight;
+      varying float vB;
+      void main() {
+        float d = length(gl_PointCoord - 0.5);
+        float a = smoothstep(0.5, 0.1, d);
+        gl_FragColor = vec4(uLight * vB * a, 1.0);
+        #include <colorspace_fragment>
+      }`
+  });
+  const motes = new THREE.Points(moteGeo, moteMat);
+  motes.frustumCulled = false;
+  motes.renderOrder = 1;
+  scene.add(motes);
+
+  // Pointer nudges the camera, relative to the container
+  const target = new THREE.Vector2(0, 0), ptr = new THREE.Vector2(0, 0);
+  const onPointer = e => {
+    const r = container.getBoundingClientRect();
+    target.set(THREE.MathUtils.clamp(((e.clientX - r.left) / r.width) * 2 - 1, -1, 1),
+               THREE.MathUtils.clamp(-(((e.clientY - r.top) / r.height) * 2 - 1), -1, 1));
+  };
+  window.addEventListener('pointermove', onPointer, { passive: true });
+  window.addEventListener('pointerdown', onPointer, { passive: true });
+
+  let portrait = false;
+  const look = new THREE.Vector3();
+  const placeCamera = () => {
+    const t = uniforms.uTime.value;
+    const sway = reduceMotion ? 0 : 1;
+    camera.position.set(ptr.x * 0.45 + Math.sin(t * 0.23) * 0.05 * sway, 1.62 + ptr.y * 0.18 + Math.sin(t * 0.31) * 0.025 * sway, portrait ? 5.5 : 4);
+    look.set(ptr.x * 0.15, 1.6 + ptr.y * 0.08, -L);
+    camera.lookAt(look);
+    camera.updateMatrixWorld();
+  };
+
+  const render = () => renderer.render(scene, camera);
+
+  const resize = () => {
+    const w = Math.max(1, container.clientWidth), h = Math.max(1, container.clientHeight);
+    renderer.setSize(w, h, false);
+    renderer.getDrawingBufferSize(uniforms.uRes.value);
+    portrait = w / h < 0.85;
+    camera.aspect = w / h;
+    camera.fov = portrait ? 66 : 50;
+    // lens shift: vanishing point to the right of the text on desktop, higher up on phones
+    if (portrait) camera.setViewOffset(w, h, 0, h * 0.16, w, h);
+    else camera.setViewOffset(w, h, -w * (w / h > 1.25 ? 0.21 : 0.1), h * 0.05, w, h);
+    camera.updateProjectionMatrix();
+    uniforms.uScale.value = uniforms.uRes.value.y * 0.5 / Math.tan(THREE.MathUtils.degToRad(camera.fov / 2));
+    uniforms.uDpr.value = ratio;
+    placeCamera();
+    render();
+  };
+  const ro = new ResizeObserver(resize);
+
+  // dynamic resolution: step down when frames are slow, back up when there is headroom
+  let last = performance.now(), visible = true, slow = 0, fast = 0, frames = 0;
+  const adapt = raw => {
+    if (++frames < 4) return;
+    if (raw > 0.045) { slow++; fast = 0; } else if (raw < 0.02) { fast++; slow = 0; } else { slow = fast = 0; }
+    const next = slow >= 3 ? Math.max(0.35, ratio * 0.75) : fast >= 90 ? Math.min(maxRatio, ratio * 1.15) : ratio;
+    if (next !== ratio) { ratio = next; slow = fast = 0; renderer.setPixelRatio(ratio); resize(); }
+  };
+  const frame = now => {
+    const raw = (now - last) / 1000;
+    const dt = Math.min(raw, 0.1); last = now;
+    adapt(raw);
+    uniforms.uTime.value += dt;
+    ptr.lerp(target, Math.min(1, dt * 1.6));
+    placeCamera();
+    render();
+  };
+  const updateLoop = () => {
+    const run = visible && !document.hidden && !reduceMotion;
+    if (run) { last = performance.now(); frames = 0; }
+    renderer.setAnimationLoop(run ? frame : null);
+  };
+  const io = new IntersectionObserver(([entry]) => { visible = entry.isIntersecting; updateLoop(); });
+  document.addEventListener('visibilitychange', updateLoop);
+
+  ro.observe(container);
+  io.observe(container);
+  resize();
+  updateLoop();
+
+  return {
+    destroy() {
+      renderer.setAnimationLoop(null);
+      io.disconnect();
+      ro.disconnect();
+      document.removeEventListener('visibilitychange', updateLoop);
+      window.removeEventListener('pointermove', onPointer);
+      window.removeEventListener('pointerdown', onPointer);
+      quadGeo.dispose(); material.dispose();
+      moteGeo.dispose(); moteMat.dispose();
+      renderer.dispose();
+      renderer.domElement.remove();
+    }
+  };
+}
+
+mount(document.querySelector('[data-fx]'));
+</script>
+</body>
+</html>

@@ -1,0 +1,484 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>071 · Network Globe</title>
+<!--
+@title Network Globe
+@category Data & SaaS Visuals
+@use Global SaaS or edge-network landing page, beside the headline as proof of worldwide coverage
+@prompt Build a dotted network globe for an edge-hosting SaaS hero in Three.js. Keep only Fibonacci-sphere points where 3D value noise says land, so continents are procedural and fictional (no image), drawn as round Points on a fresnel-rimmed sphere with an additive atmosphere. Read fictional regions and routes from mount() options, join them with great-circle TubeGeometry arcs merged into one mesh with a travelling-dash shader, and pulse a ring on each region. Region names are HTML buttons placed with Vector3.project; hover, focus or tap highlights their routes and turns the globe toward them. Drag spins it with inertia; idle, it rotates slowly. Make it website-ready: mount it into a container element with a ResizeObserver, cap the pixel ratio, pause rendering when it is off-screen or the tab is hidden, show a still frame for prefers-reduced-motion, and return a destroy() function that cleans everything up. One HTML file, Three.js from a CDN import map, no external assets.
+@tech Fibonacci-sphere Points with a value-noise land mask, fresnel ShaderMaterial, merged TubeGeometry arcs with a dash shader, Vector3.project HTML labels
+@stat 7,512 land dots, 12 arcs merged into 1 mesh, 9 region markers, 5 draw calls
+@controls Drag to spin the globe · Hover, focus or tap a region name to highlight its routes · Spins on its own when idle
+-->
+<style>
+  :root { --bg: #070b1f; --ink: #eef1ff; --muted: #9aa3c7; --accent: #5eead4; --line: rgba(255,255,255,.12); }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; background: var(--bg); color: var(--ink); font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+  a { color: inherit; text-decoration: none; }
+
+  .net { position: relative; min-height: 100vh; min-height: 100svh; display: grid; grid-template-rows: auto 1fr; overflow: hidden;
+         background: radial-gradient(900px 640px at 76% 56%, #18215a 0%, rgba(24,33,90,0) 62%), var(--bg); }
+  .nav { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 22px clamp(16px, 5vw, 64px); }
+  .logo { font-weight: 800; letter-spacing: -0.02em; font-size: 18px; display: flex; align-items: center; gap: 10px; }
+  .logo i { width: 22px; height: 22px; border-radius: 50%; border: 2px solid var(--accent); box-shadow: inset 0 0 0 4px var(--bg), inset 0 0 0 11px var(--accent); display: block; }
+  .links { display: flex; gap: 26px; font-size: 14px; color: var(--muted); }
+  .links a:hover { color: var(--ink); }
+  .btn { display: inline-flex; align-items: center; padding: 13px 20px; border-radius: 10px; font-weight: 600; font-size: 15px; }
+  .btn.primary { background: var(--accent); color: #04211c; }
+  .btn.ghost { border: 1px solid var(--line); background: rgba(255,255,255,.04); }
+  .btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+
+  .wrap { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.15fr); align-items: center; gap: 16px; padding: 0 clamp(16px, 5vw, 64px) 40px; }
+  .copy { max-width: 560px; }
+  .eyebrow { display: inline-flex; align-items: center; gap: 8px; font-size: 13px; color: var(--accent); font-weight: 600; letter-spacing: .02em; margin: 0 0 18px; }
+  .eyebrow::before { content: ""; width: 8px; height: 8px; border-radius: 50%; background: var(--accent); box-shadow: 0 0 0 4px rgba(94,234,212,.18); }
+  h1 { font-size: clamp(2.3rem, 4.6vw, 3.7rem); line-height: 1.04; letter-spacing: -0.035em; margin: 0 0 18px; font-weight: 760; text-wrap: balance; }
+  .sub { font-size: clamp(1rem, 1.4vw, 1.12rem); line-height: 1.6; color: var(--muted); margin: 0 0 28px; max-width: 50ch; }
+  .cta { display: flex; flex-wrap: wrap; gap: 12px; }
+  .stats { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; margin: 40px 0 0; padding: 22px 0 0; border-top: 1px solid var(--line); }
+  .stats div { min-width: 0; }
+  .stats b { display: block; font-size: clamp(1.4rem, 2.4vw, 1.9rem); letter-spacing: -0.02em; font-weight: 700; }
+  .stats span { display: block; font-size: 13px; line-height: 1.4; color: var(--muted); margin-top: 4px; }
+
+  .stage { position: relative; min-width: 0; }
+  .globe { position: relative; height: min(74svh, 660px); min-height: 440px; overflow: hidden; touch-action: pan-y; cursor: grab; user-select: none; -webkit-user-select: none; }
+  .globe.dragging { cursor: grabbing; }
+  .globe canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
+  .fx-labels { position: absolute; inset: 0; pointer-events: none; }
+  .pin { position: absolute; left: 0; top: 0; pointer-events: auto; display: inline-flex; align-items: center; gap: 6px; margin: -12px 0 0 9px; padding: 4px 9px 4px 8px;
+         border-radius: 999px; border: 1px solid rgba(255,255,255,.14); background: rgba(9,14,40,.72); color: var(--ink); font: 600 12px/1.2 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+         white-space: nowrap; cursor: pointer; backdrop-filter: blur(6px); -webkit-backdrop-filter: blur(6px); transition: background .2s, border-color .2s; will-change: transform, opacity; }
+  .pin small { font-weight: 500; color: var(--muted); font-size: 11px; font-variant-numeric: tabular-nums; }
+  .pin:hover, .pin:focus-visible, .pin.on { background: rgba(94,234,212,.16); border-color: rgba(94,234,212,.6); outline: none; }
+  .pin.on small { color: var(--ink); }
+  .note { margin: 8px 0 0; font-size: 12px; color: #6f78a0; text-align: center; }
+  .sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0; }
+
+  @media (max-width: 900px) {
+    .wrap { grid-template-columns: 1fr; gap: 0; padding-bottom: 32px; }
+    .globe { height: 400px; min-height: 0; }
+    .stats { margin-top: 8px; }
+    .stage { order: 2; } .copy .stats { display: none; }
+    .stats.mobile { display: grid; order: 3; }
+  }
+  @media (min-width: 901px) { .stats.mobile { display: none; } }
+  @media (max-width: 640px) { .links { display: none; } .nav .btn { padding: 10px 14px; font-size: 14px; } .stats b { font-size: 1.3rem; } }
+</style>
+</head>
+<body>
+<section class="net">
+  <nav class="nav" aria-label="Main">
+    <a class="logo" href="#"><i></i>Meridian Edge</a>
+    <div class="links"><a href="#">Platform</a><a href="#">Network</a><a href="#">Pricing</a><a href="#">Docs</a></div>
+    <a class="btn ghost" href="#">Sign in</a>
+  </nav>
+
+  <div class="wrap">
+    <div class="copy">
+      <p class="eyebrow">Global edge network</p>
+      <h1>Every request, served from around the corner.</h1>
+      <p class="sub">Meridian Edge runs your functions and cache in 38 regions and sends each visitor to the nearest healthy one. No region config, no cold starts, one bill.</p>
+      <div class="cta">
+        <a class="btn primary" href="#">Deploy to the edge</a>
+        <a class="btn ghost" href="#">See live region status</a>
+      </div>
+      <div class="stats">
+        <div><b>38</b><span>regions on six fictional continents</span></div>
+        <div><b>27 ms</b><span>median latency, worldwide</span></div>
+        <div><b>99.995%</b><span>routing uptime, last 12 months</span></div>
+      </div>
+    </div>
+
+    <div class="stage">
+      <div class="globe" data-fx></div>
+      <p class="note">Illustrative network view: landmasses are procedurally generated, not a real map. Showing 9 of 38 regions.</p>
+    </div>
+
+    <div class="stats mobile">
+      <div><b>38</b><span>regions</span></div>
+      <div><b>27 ms</b><span>median latency</span></div>
+      <div><b>99.995%</b><span>routing uptime</span></div>
+    </div>
+  </div>
+</section>
+
+<script type="importmap">
+{
+  "imports": {
+    "three": "https://cdn.jsdelivr.net/npm/three@0.186.1/build/three.module.js",
+    "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.186.1/examples/jsm/"
+  }
+}
+</script>
+
+<script type="module">
+import * as THREE from 'three';
+import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
+
+// Fictional regions (lat/lon in degrees, median latency in ms) and the routes between them.
+const REGIONS = [
+  { name: 'Northgate',     lat: 52,  lon: -18,  p50: 21 },
+  { name: 'Calder Bay',    lat: 34,  lon: -82,  p50: 24 },
+  { name: 'Port Alis',     lat: 6,   lon: -54,  p50: 31 },
+  { name: 'Veyra',         lat: 44,  lon: 24,   p50: 19 },
+  { name: 'Sundral',       lat: 16,  lon: 66,   p50: 27 },
+  { name: 'Kestrel Point', lat: 38,  lon: 118,  p50: 23 },
+  { name: 'Lowmere',       lat: -24, lon: 30,   p50: 34 },
+  { name: 'Tamsin Reach',  lat: -30, lon: 140,  p50: 29 },
+  { name: 'Orrin Isle',    lat: -14, lon: -118, p50: 38 }
+];
+const ROUTES = [[0, 1], [0, 3], [1, 2], [3, 4], [4, 5], [3, 6], [5, 7], [2, 6], [1, 8], [7, 8], [0, 5], [4, 6]];
+
+/**
+ * Dotted network globe with animated arcs and HTML region labels.
+ * Usage: const fx = mount(element, { regions, routes, dotColor, arcColors, speed }); later fx.destroy();
+ */
+function mount(container, { regions = REGIONS, routes = ROUTES, dotColor = '#5eead4', arcColors = ['#8b9bff', '#ff9ec7'], speed = 1 } = {}) {
+  const reduceMotion = matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+  const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true, powerPreference: 'high-performance' });
+  renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+  renderer.setClearColor(0x000000, 0);
+  renderer.domElement.setAttribute('aria-hidden', 'true');
+  container.appendChild(renderer.domElement);
+
+  const scene = new THREE.Scene();
+  const camera = new THREE.PerspectiveCamera(32, 1, 0.1, 50);
+  camera.position.set(0, 0, 4.4);
+  const globe = new THREE.Group();
+  globe.rotation.set(0.32, -0.55, 0);
+  scene.add(globe);
+
+  const latLon = (lat, lon, r = 1, out = new THREE.Vector3()) => {
+    const phi = (90 - lat) * Math.PI / 180, th = (lon + 180) * Math.PI / 180;
+    return out.set(-Math.sin(phi) * Math.cos(th) * r, Math.cos(phi) * r, Math.sin(phi) * Math.sin(th) * r);
+  };
+  const cityVecs = regions.map(c => latLon(c.lat, c.lon));
+
+  // --- Procedural, fictional landmasses: 3D value-noise fbm on a Fibonacci sphere ---
+  const hash3 = (x, y, z) => { let h = Math.imul(x | 0, 374761393) ^ Math.imul(y | 0, 668265263) ^ Math.imul(z | 0, 1440662683); h = Math.imul(h ^ (h >>> 13), 1274126177); h ^= h >>> 16; return (h >>> 0) / 4294967296; };
+  const lerp = (a, b, t) => a + (b - a) * t;
+  const vnoise = (x, y, z) => {
+    const xi = Math.floor(x), yi = Math.floor(y), zi = Math.floor(z);
+    const xf = x - xi, yf = y - yi, zf = z - zi;
+    const u = xf * xf * (3 - 2 * xf), v = yf * yf * (3 - 2 * yf), w = zf * zf * (3 - 2 * zf);
+    return lerp(lerp(lerp(hash3(xi, yi, zi), hash3(xi + 1, yi, zi), u), lerp(hash3(xi, yi + 1, zi), hash3(xi + 1, yi + 1, zi), u), v),
+                lerp(lerp(hash3(xi, yi, zi + 1), hash3(xi + 1, yi, zi + 1), u), lerp(hash3(xi, yi + 1, zi + 1), hash3(xi + 1, yi + 1, zi + 1), u), v), w);
+  };
+  const fbm = (x, y, z) => { let s = 0, a = 0.5, f = 1; for (let i = 0; i < 5; i++) { s += a * vnoise(x * f + 11.3, y * f + 4.1, z * f + 7.7); f *= 2.03; a *= 0.5; } return s; };
+
+  const SAMPLES = 16000, landPos = [];
+  for (let i = 0; i < SAMPLES; i++) {
+    const y = 1 - 2 * (i + 0.5) / SAMPLES, r = Math.sqrt(1 - y * y), th = i * 2.399963229728653;
+    const x = Math.cos(th) * r, z = Math.sin(th) * r;
+    let v = fbm(x * 1.7, y * 1.7, z * 1.7);
+    for (const c of cityVecs) v += 0.22 * Math.exp(-(1 - (x * c.x + y * c.y + z * c.z)) * 40); // regions always sit on land
+    if (v > 0.52) landPos.push(x, y, z);
+  }
+
+  const uScale = { value: 400 }, uTime = { value: 2.2 }, uSel = { value: -1 };
+
+  // Ocean sphere with a fresnel rim
+  const oceanGeo = new THREE.SphereGeometry(0.992, 64, 48);
+  const oceanMat = new THREE.ShaderMaterial({
+    uniforms: { uCore: { value: new THREE.Color('#0b1236') }, uRim: { value: new THREE.Color('#3b4fb8') } },
+    vertexShader: /* glsl */`
+      varying vec3 vN; varying vec3 vV;
+      void main() { vec4 wp = modelMatrix * vec4(position, 1.0); vN = normalize(mat3(modelMatrix) * normal); vV = normalize(cameraPosition - wp.xyz); gl_Position = projectionMatrix * viewMatrix * wp; }`,
+    fragmentShader: /* glsl */`
+      uniform vec3 uCore, uRim; varying vec3 vN; varying vec3 vV;
+      void main() { float f = pow(1.0 - max(dot(normalize(vN), normalize(vV)), 0.0), 2.6); gl_FragColor = vec4(mix(uCore, uRim, f), 1.0);
+        #include <colorspace_fragment>
+      }`
+  });
+  const ocean = new THREE.Mesh(oceanGeo, oceanMat);
+  globe.add(ocean);
+
+  // Soft additive atmosphere
+  const atmoGeo = new THREE.SphereGeometry(1.16, 48, 32);
+  const atmoMat = new THREE.ShaderMaterial({
+    uniforms: { uColor: { value: new THREE.Color('#5b7bff') } },
+    vertexShader: /* glsl */`
+      varying vec3 vN; varying vec3 vV;
+      void main() { vec4 wp = modelMatrix * vec4(position, 1.0); vN = normalize(mat3(modelMatrix) * normal); vV = normalize(cameraPosition - wp.xyz); gl_Position = projectionMatrix * viewMatrix * wp; }`,
+    fragmentShader: /* glsl */`
+      uniform vec3 uColor; varying vec3 vN; varying vec3 vV;
+      void main() { float d = clamp(-dot(normalize(vN), normalize(vV)), 0.0, 1.0); float i = pow(smoothstep(0.0, 0.62, d), 3.0) * 0.55; gl_FragColor = vec4(uColor * i, i);
+        #include <colorspace_fragment>
+      }`,
+    side: THREE.BackSide, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending
+  });
+  const atmo = new THREE.Mesh(atmoGeo, atmoMat);
+  scene.add(atmo);
+
+  // Land dots
+  const dotGeo = new THREE.BufferGeometry();
+  dotGeo.setAttribute('position', new THREE.Float32BufferAttribute(landPos, 3));
+  const dotMat = new THREE.ShaderMaterial({
+    uniforms: { uScale, uSize: { value: 0.0165 }, uColor: { value: new THREE.Color(dotColor) }, uEdge: { value: new THREE.Color('#3b4fb8') } },
+    vertexShader: /* glsl */`
+      uniform float uScale, uSize; varying float vFace;
+      void main() {
+        vec4 wp = modelMatrix * vec4(position, 1.0);
+        vFace = dot(normalize(wp.xyz), normalize(cameraPosition - wp.xyz));
+        vec4 mv = viewMatrix * wp;
+        gl_Position = projectionMatrix * mv;
+        gl_PointSize = uSize * uScale / -mv.z;
+      }`,
+    fragmentShader: /* glsl */`
+      uniform vec3 uColor, uEdge; varying float vFace;
+      void main() {
+        float d = length(gl_PointCoord - 0.5);
+        if (d > 0.5) discard;
+        float f = smoothstep(0.0, 0.55, vFace);
+        gl_FragColor = vec4(mix(uEdge, uColor, f), smoothstep(0.5, 0.32, d) * mix(0.35, 0.95, f));
+        #include <colorspace_fragment>
+      }`,
+    transparent: true, depthWrite: false
+  });
+  const dots = new THREE.Points(dotGeo, dotMat);
+  globe.add(dots);
+
+  // Arcs: great-circle tubes merged into one mesh, a dash travels along each one
+  const slerpUnit = (a, b, t, out) => {
+    const w = a.angleTo(b), s = Math.sin(w) || 1;
+    return out.copy(a).multiplyScalar(Math.sin((1 - t) * w) / s).addScaledVector(b, Math.sin(t * w) / s);
+  };
+  const arcGeos = routes.map(([a, b], k) => {
+    const A = cityVecs[a], B = cityVecs[b], ang = A.angleTo(B), pts = [];
+    for (let i = 0; i <= 48; i++) {
+      const t = i / 48, p = slerpUnit(A, B, t, new THREE.Vector3());
+      pts.push(p.multiplyScalar(1.004 + Math.sin(Math.PI * t) * (0.03 + ang * 0.085)));
+    }
+    const g = new THREE.TubeGeometry(new THREE.CatmullRomCurve3(pts), 72, 0.0048, 5, false);
+    const n = g.attributes.position.count;
+    g.setAttribute('aPhase', new THREE.Float32BufferAttribute(new Float32Array(n).fill((k * 0.381966) % 1), 1));
+    g.setAttribute('aA', new THREE.Float32BufferAttribute(new Float32Array(n).fill(a), 1));
+    g.setAttribute('aB', new THREE.Float32BufferAttribute(new Float32Array(n).fill(b), 1));
+    return g;
+  });
+  const arcGeo = mergeGeometries(arcGeos);
+  arcGeos.forEach(g => g.dispose());
+  const arcMat = new THREE.ShaderMaterial({
+    uniforms: { uTime, uSel, uA: { value: new THREE.Color(arcColors[0]) }, uB: { value: new THREE.Color(arcColors[1]) } },
+    vertexShader: /* glsl */`
+      attribute float aPhase, aA, aB; uniform float uSel;
+      varying float vT, vPhase, vHi;
+      void main() {
+        vT = uv.x; vPhase = aPhase;
+        vHi = uSel < -0.5 ? 0.5 : ((abs(aA - uSel) < 0.5 || abs(aB - uSel) < 0.5) ? 1.0 : 0.0);
+        gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+      }`,
+    fragmentShader: /* glsl */`
+      uniform float uTime; uniform vec3 uA, uB; varying float vT, vPhase, vHi;
+      void main() {
+        float head = fract(uTime * 0.22 + vPhase) * 1.35;
+        float tail = smoothstep(head - 0.42, head, vT) * step(vT, head);
+        float gain = vHi > 0.75 ? 1.6 : (vHi < 0.25 ? 0.22 : 1.0);
+        vec3 col = mix(uA, uB, vT) * (0.75 + tail * 0.9);
+        gl_FragColor = vec4(col, clamp((0.2 + tail * 0.85) * gain, 0.0, 1.0));
+        #include <colorspace_fragment>
+      }`,
+    transparent: true, depthWrite: false
+  });
+  const arcs = new THREE.Mesh(arcGeo, arcMat);
+  globe.add(arcs);
+
+  // Pulsing region markers
+  const mkGeo = new THREE.BufferGeometry();
+  mkGeo.setAttribute('position', new THREE.Float32BufferAttribute(cityVecs.flatMap(v => [v.x * 1.006, v.y * 1.006, v.z * 1.006]), 3));
+  mkGeo.setAttribute('aPhase', new THREE.Float32BufferAttribute(regions.map((_, i) => (i * 0.27) % 1), 1));
+  mkGeo.setAttribute('aIdx', new THREE.Float32BufferAttribute(regions.map((_, i) => i), 1));
+  const mkMat = new THREE.ShaderMaterial({
+    uniforms: { uScale, uTime, uSel, uSize: { value: 0.15 }, uColor: { value: new THREE.Color('#ffffff') }, uRing: { value: new THREE.Color(dotColor) } },
+    vertexShader: /* glsl */`
+      attribute float aPhase, aIdx; uniform float uScale, uSize, uSel; varying float vFace, vPhase, vOn;
+      void main() {
+        vec4 wp = modelMatrix * vec4(position, 1.0);
+        vFace = dot(normalize(wp.xyz), normalize(cameraPosition - wp.xyz));
+        vPhase = aPhase; vOn = abs(aIdx - uSel) < 0.5 ? 1.0 : 0.0;
+        vec4 mv = viewMatrix * wp;
+        gl_Position = projectionMatrix * mv;
+        gl_PointSize = uSize * (1.0 + vOn * 0.5) * uScale / -mv.z;
+      }`,
+    fragmentShader: /* glsl */`
+      uniform float uTime; uniform vec3 uColor, uRing; varying float vFace, vPhase, vOn;
+      void main() {
+        float d = length(gl_PointCoord - 0.5) * 2.0;
+        float core = smoothstep(0.2, 0.12, d);
+        float t = fract(uTime * 0.45 + vPhase);
+        float ring = smoothstep(0.07, 0.0, abs(d - (0.18 + t * 0.8))) * (1.0 - t);
+        float a = (core + ring * (0.8 + vOn)) * smoothstep(0.05, 0.3, vFace);
+        if (a < 0.01) discard;
+        gl_FragColor = vec4(mix(uRing, uColor, core), a);
+        #include <colorspace_fragment>
+      }`,
+    transparent: true, depthWrite: false
+  });
+  const markers = new THREE.Points(mkGeo, mkMat);
+  globe.add(markers);
+
+  // --- HTML labels (real buttons) ---
+  const layer = document.createElement('div');
+  layer.className = 'fx-labels';
+  const pins = regions.map((r, i) => {
+    const b = document.createElement('button');
+    b.type = 'button'; b.className = 'pin';
+    const name = document.createElement('span'); name.textContent = r.name;
+    const ms = document.createElement('small'); ms.textContent = `${r.p50} ms`;
+    b.append(name, ms);
+    b.setAttribute('aria-label', `${r.name}, median latency ${r.p50} milliseconds`);
+    layer.appendChild(b);
+    return b;
+  });
+  container.appendChild(layer);
+
+  let W = 1, H = 1;
+  const tmp = new THREE.Vector3(), nrm = new THREE.Vector3(), toCam = new THREE.Vector3();
+  const updateLabels = () => {
+    globe.updateMatrixWorld();
+    for (let i = 0; i < pins.length; i++) {
+      tmp.copy(cityVecs[i]).applyMatrix4(globe.matrixWorld);
+      nrm.copy(tmp).normalize();
+      toCam.copy(camera.position).sub(tmp).normalize();
+      const o = THREE.MathUtils.smoothstep(nrm.dot(toCam), 0.12, 0.38);
+      tmp.project(camera);
+      const x = (tmp.x * 0.5 + 0.5) * W, y = (-tmp.y * 0.5 + 0.5) * H;
+      const el = pins[i];
+      const flip = x + (el._w || 90) + 14 > W;       // keep the label inside the stage near the right edge
+      el.style.transform = `translate(${(flip ? x - (el._w || 90) - 18 : x).toFixed(1)}px, ${y.toFixed(1)}px)`;
+      el.style.opacity = o.toFixed(2);
+      const hidden = o < 0.05;
+      if (el._hidden !== hidden) { el._hidden = hidden; el.style.visibility = hidden ? 'hidden' : 'visible'; el.tabIndex = hidden ? -1 : 0; }
+    }
+  };
+
+  const render = () => { renderer.render(scene, camera); updateLabels(); };
+  let running = false;
+  const invalidate = () => { if (!running) render(); };
+
+  const resize = () => {
+    W = Math.max(1, container.clientWidth); H = Math.max(1, container.clientHeight);
+    renderer.setSize(W, H, false);
+    camera.aspect = W / H;
+    camera.position.z = W / H < 1 ? 4.4 / Math.max(W / H, 0.62) : 4.4;
+    camera.updateProjectionMatrix();
+    uScale.value = renderer.getPixelRatio() * H / (2 * Math.tan(THREE.MathUtils.degToRad(camera.fov / 2)));
+    pins.forEach(p => { p._w = p.offsetWidth; });
+    render();
+  };
+  const ro = new ResizeObserver(resize);
+  ro.observe(container);
+
+  // --- Interaction: drag to spin, labels select ---
+  let dragging = false, lastX = 0, lastY = 0, velY = 0, idle = 0, pinned = -1, hovered = -1;
+  let target = null; // { x, y } rotation to ease toward
+  const setSel = () => {
+    const s = hovered >= 0 ? hovered : pinned;
+    uSel.value = s;
+    pins.forEach((p, i) => p.classList.toggle('on', i === s));
+    invalidate();
+  };
+  const faceRegion = i => {
+    const v = cityVecs[i];
+    let y = Math.atan2(-v.x, v.z);
+    const cur = globe.rotation.y;
+    y = cur + Math.atan2(Math.sin(y - cur), Math.cos(y - cur));
+    target = { x: THREE.MathUtils.clamp(regions[i].lat * Math.PI / 180 * 0.7, -0.6, 0.6), y };
+    if (reduceMotion) { globe.rotation.set(target.x, target.y, 0); target = null; invalidate(); }
+  };
+  const cleanups = [];
+  pins.forEach((p, i) => {
+    const enter = () => { hovered = i; setSel(); };
+    const leave = () => { hovered = -1; setSel(); };
+    const click = () => { pinned = pinned === i ? -1 : i; if (pinned === i) faceRegion(i); idle = 0; setSel(); };
+    p.addEventListener('pointerenter', enter); p.addEventListener('pointerleave', leave);
+    p.addEventListener('focus', enter); p.addEventListener('blur', leave);
+    p.addEventListener('click', click);
+    cleanups.push(() => { p.removeEventListener('pointerenter', enter); p.removeEventListener('pointerleave', leave); p.removeEventListener('focus', enter); p.removeEventListener('blur', leave); p.removeEventListener('click', click); });
+  });
+
+  const onDown = e => {
+    if (e.target.closest('.pin')) return;
+    dragging = true; target = null; lastX = e.clientX; lastY = e.clientY; velY = 0;
+    container.classList.add('dragging');
+    container.setPointerCapture(e.pointerId);
+  };
+  const onMove = e => {
+    if (!dragging) return;
+    const dx = e.clientX - lastX, dy = e.clientY - lastY; lastX = e.clientX; lastY = e.clientY;
+    velY = dx * 0.006;
+    globe.rotation.y += velY;
+    globe.rotation.x = THREE.MathUtils.clamp(globe.rotation.x + dy * 0.004, -0.7, 0.7);
+    idle = 0;
+    invalidate();
+  };
+  const onUp = e => {
+    if (!dragging) return;
+    dragging = false; container.classList.remove('dragging');
+    if (container.hasPointerCapture(e.pointerId)) container.releasePointerCapture(e.pointerId);
+  };
+  container.addEventListener('pointerdown', onDown);
+  container.addEventListener('pointermove', onMove);
+  container.addEventListener('pointerup', onUp);
+  container.addEventListener('pointercancel', onUp);
+
+  // --- Loop ---
+  let last = performance.now(), visible = true;
+  const frame = now => {
+    const dt = Math.min((now - last) / 1000, 0.1); last = now;
+    uTime.value += dt * speed;
+    idle += dt;
+    if (target) {
+      const k = Math.min(1, dt * 4);
+      globe.rotation.x += (target.x - globe.rotation.x) * k;
+      globe.rotation.y += (target.y - globe.rotation.y) * k;
+      if (Math.abs(target.y - globe.rotation.y) < 0.002) target = null;
+    } else if (!dragging) {
+      velY *= Math.pow(0.04, dt);
+      const auto = pinned >= 0 && idle < 6 ? 0 : 0.07 * speed;
+      globe.rotation.y += velY + auto * dt;
+    }
+    atmo.rotation.copy(globe.rotation);
+    render();
+  };
+  const updateLoop = () => {
+    const run = visible && !document.hidden && !reduceMotion;
+    if (run) last = performance.now();
+    running = run;
+    renderer.setAnimationLoop(run ? frame : null);
+  };
+  const io = new IntersectionObserver(([entry]) => { visible = entry.isIntersecting; updateLoop(); });
+  io.observe(container);
+  document.addEventListener('visibilitychange', updateLoop);
+
+  resize();
+  updateLoop();
+
+  return {
+    destroy() {
+      renderer.setAnimationLoop(null);
+      io.disconnect();
+      ro.disconnect();
+      document.removeEventListener('visibilitychange', updateLoop);
+      container.removeEventListener('pointerdown', onDown);
+      container.removeEventListener('pointermove', onMove);
+      container.removeEventListener('pointerup', onUp);
+      container.removeEventListener('pointercancel', onUp);
+      cleanups.forEach(f => f());
+      [oceanGeo, atmoGeo, dotGeo, arcGeo, mkGeo].forEach(g => g.dispose());
+      [oceanMat, atmoMat, dotMat, arcMat, mkMat].forEach(m => m.dispose());
+      renderer.dispose();
+      renderer.domElement.remove();
+      layer.remove();
+    }
+  };
+}
+
+mount(document.querySelector('[data-fx]'));
+</script>
+</body>
+</html>

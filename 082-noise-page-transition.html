@@ -1,0 +1,428 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>082 · Noise Transition</title>
+<!--
+@title Noise Transition
+@category UI & Micro-interactions
+@use Page-to-page transition for a multi-page studio site, plus the WebGL artwork window on each page
+@prompt Create a page transition for a small architecture studio site in Three.js. A fixed, click-through canvas sits above the page. On a nav click, a full-screen ShaderMaterial quad sweeps an accent band and then the destination page color diagonally across the screen with fractal-noise edges, swaps the HTML page while it is covered, and sweeps off. The same renderer draws each page's artwork into an empty HTML placeholder with setViewport and setScissor from getBoundingClientRect: a dusk skyline in an arch and a moonlit skyline in a circle, with drifting haze and pointer parallax. Links use aria-current, an aria-live announcement and focus on the new heading. Make it website-ready: mount it into a container element with a ResizeObserver, cap the pixel ratio, pause rendering when it is off-screen or the tab is hidden, show a still frame for prefers-reduced-motion, and return a destroy() function that cleans everything up. One HTML file, Three.js from a CDN import map, no external assets.
+@tech Full-screen ShaderMaterial wipe, fractal noise edges, scissored viewports synced to DOM rects, procedural skyline shader
+@stat 2 quads (4 vertices each), up to 2 draw calls per frame
+@controls Click Work or Studio in the nav to change page · Move the cursor for parallax in the artwork
+-->
+<style>
+  :root { --bg: #efe7da; --ink: #1f1b16; --muted: #6f655a; --accent: #c4502c; --line: rgba(31,27,22,.16); --card: rgba(255,255,255,.5); }
+  body[data-page="studio"] { --bg: #13261e; --ink: #efe9dc; --muted: #a7b5a9; --accent: #e8b860; --line: rgba(239,233,220,.16); --card: rgba(255,255,255,.04); }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; background: var(--bg); color: var(--ink); font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+  a { color: inherit; text-decoration: none; }
+  .sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0; }
+
+  .fx { position: fixed; inset: 0; z-index: 50; pointer-events: none; }
+  .fx canvas { display: block; width: 100%; height: 100%; }
+
+  .site { min-height: 100vh; min-height: 100svh; display: grid; grid-template-rows: auto 1fr auto; }
+  .nav { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 22px clamp(16px, 5vw, 64px); }
+  .logo { font-family: ui-serif, Georgia, serif; font-size: 22px; letter-spacing: -0.01em; display: flex; align-items: center; gap: 10px; }
+  .logo i { width: 18px; height: 22px; border: 2px solid currentColor; border-radius: 9px 9px 0 0; display: block; }
+  .tabs { display: flex; gap: 4px; padding: 4px; border: 1px solid var(--line); border-radius: 999px; }
+  .tabs a { font-size: 14px; padding: 8px 16px; border-radius: 999px; color: var(--muted); }
+  .tabs a[aria-current="page"] { background: var(--ink); color: var(--bg); }
+  .tabs a:not([aria-current]):hover { color: var(--ink); }
+  .enquire { font-size: 14px; border-bottom: 1px solid currentColor; padding-bottom: 2px; }
+  a:focus-visible, .btn:focus-visible, h1:focus-visible { outline: 2px solid var(--accent); outline-offset: 4px; border-radius: 6px; }
+  h1:focus { outline: none; }
+
+  .page { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); align-items: center; gap: clamp(24px, 5vw, 80px); padding: 12px clamp(16px, 5vw, 64px) 40px; }
+  .page[hidden] { display: none; }
+  .page.flip .copy { order: 2; }
+  .eyebrow { font-size: 13px; letter-spacing: .12em; text-transform: uppercase; color: var(--accent); margin: 0 0 18px; font-weight: 600; }
+  h1 { font-family: ui-serif, Georgia, serif; font-weight: 400; font-size: clamp(2.5rem, 5.4vw, 4.6rem); line-height: 1.02; letter-spacing: -0.025em; margin: 0 0 22px; text-wrap: balance; }
+  h1 em { font-style: italic; color: var(--accent); }
+  .lead { font-size: clamp(1rem, 1.4vw, 1.15rem); line-height: 1.65; color: var(--muted); max-width: 46ch; margin: 0 0 30px; }
+  .btn { display: inline-flex; align-items: center; gap: 10px; padding: 14px 22px; border-radius: 999px; background: var(--ink); color: var(--bg); font-weight: 600; font-size: 15px; }
+  .btn span { transition: transform .2s; }
+  .btn:hover span { transform: translateX(3px); }
+  .facts { display: grid; grid-template-columns: repeat(3, auto); justify-content: start; gap: 12px 36px; margin: 40px 0 0; padding: 22px 0 0; border-top: 1px solid var(--line); }
+  .facts dt { font-size: 12px; color: var(--muted); margin-bottom: 4px; }
+  .facts dd { margin: 0; font-family: ui-serif, Georgia, serif; font-size: 26px; }
+  .principles { list-style: none; margin: 34px 0 0; padding: 0; display: grid; gap: 10px; max-width: 460px; }
+  .principles li { display: flex; gap: 14px; padding: 14px 16px; border: 1px solid var(--line); border-radius: 14px; background: var(--card); font-size: 14px; line-height: 1.5; color: var(--muted); }
+  .principles b { color: var(--ink); font-weight: 600; display: block; }
+  .principles span { font-family: ui-serif, Georgia, serif; color: var(--accent); font-size: 18px; }
+
+  .art-wrap { position: relative; justify-self: center; width: min(100%, 440px); }
+  .art { width: 100%; aspect-ratio: 4 / 5; }
+  .page.flip .art { aspect-ratio: 1; }
+  .art-cap { display: flex; justify-content: space-between; gap: 12px; font-size: 12px; color: var(--muted); margin-top: 14px; }
+
+  .foot { display: flex; justify-content: space-between; flex-wrap: wrap; gap: 8px 24px; padding: 18px clamp(16px, 5vw, 64px) 24px; border-top: 1px solid var(--line); font-size: 13px; color: var(--muted); }
+
+  @media (max-width: 760px) {
+    .enquire { display: none; }
+    .page, .page.flip { grid-template-columns: 1fr; gap: 26px; padding-top: 4px; }
+    .page.flip .copy { order: 0; }
+    .art-wrap { order: -1; width: min(100%, 300px); }
+    .art { aspect-ratio: 5 / 4; }
+    .page.flip .art { aspect-ratio: 5 / 4; }
+    .facts { gap: 12px 22px; }
+    .facts dd { font-size: 22px; }
+  }
+</style>
+</head>
+<body data-page="work">
+<div class="fx" data-fx aria-hidden="true"></div>
+
+<div class="site">
+  <header class="nav">
+    <a class="logo" href="#work" data-to="work"><i></i>Halden</a>
+    <nav class="tabs" aria-label="Main">
+      <a href="#work" data-to="work" aria-current="page">Work</a>
+      <a href="#studio" data-to="studio">Studio</a>
+    </nav>
+    <a class="enquire" href="#">Enquire</a>
+  </header>
+
+  <main>
+    <section class="page" id="work" data-page="work" aria-labelledby="h-work">
+      <div class="copy">
+        <p class="eyebrow">Architecture &amp; interiors</p>
+        <h1 id="h-work" tabindex="-1">Quiet buildings for <em>loud</em> cities.</h1>
+        <p class="lead">Halden designs homes, libraries and small civic buildings that hold the light well and age without fuss. Twenty-four projects across six countries since 2011.</p>
+        <a class="btn" href="#studio" data-to="studio">Meet the studio <span aria-hidden="true">→</span></a>
+        <dl class="facts">
+          <div><dt>Built projects</dt><dd>24</dd></div>
+          <div><dt>Timber, by volume</dt><dd>61%</dd></div>
+          <div><dt>Awards</dt><dd>9</dd></div>
+        </dl>
+      </div>
+      <div class="art-wrap">
+        <div class="art" data-art aria-hidden="true"></div>
+        <p class="art-cap"><span>Casa Ribeira, Porto</span><span>Completed 2025</span></p>
+      </div>
+    </section>
+
+    <section class="page flip" id="studio" data-page="studio" aria-labelledby="h-studio" hidden>
+      <div class="copy">
+        <p class="eyebrow">The studio</p>
+        <h1 id="h-studio" tabindex="-1">Eleven people in an old <em>rope</em> factory.</h1>
+        <p class="lead">We work slowly on purpose: one project per partner, drawings by hand first, and a site visit every week until the keys change hands.</p>
+        <a class="btn" href="#work" data-to="work">Back to the work <span aria-hidden="true">→</span></a>
+        <ul class="principles">
+          <li><span>i.</span><div><b>Daylight before square metres</b>Every plan starts from where the sun lands at 4 pm in March.</div></li>
+          <li><span>ii.</span><div><b>Materials you can repair</b>Lime, timber, brick and steel that a local builder can fix in 40 years.</div></li>
+        </ul>
+      </div>
+      <div class="art-wrap">
+        <div class="art" data-art aria-hidden="true"></div>
+        <p class="art-cap"><span>Studio courtyard at night</span><span>Leith, est. 2011</span></p>
+      </div>
+    </section>
+  </main>
+
+  <footer class="foot"><span>Halden Architects · 14 Ropewalk Lane</span><span>hello@halden.studio · +44 131 555 0192</span></footer>
+</div>
+<p class="sr-only" id="announce" aria-live="polite"></p>
+
+<script type="importmap">
+{
+  "imports": {
+    "three": "https://cdn.jsdelivr.net/npm/three@0.186.1/build/three.module.js",
+    "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.186.1/examples/jsm/"
+  }
+}
+</script>
+
+<script type="module">
+import * as THREE from 'three';
+
+const NOISE = /* glsl */`
+  float hash(vec2 p) { p = fract(p * vec2(123.34, 456.21)); p += dot(p, p + 45.32); return fract(p.x * p.y); }
+  float vnoise(vec2 p) {
+    vec2 i = floor(p), f = fract(p);
+    vec2 u = f * f * (3.0 - 2.0 * f);
+    return mix(mix(hash(i), hash(i + vec2(1, 0)), u.x), mix(hash(i + vec2(0, 1)), hash(i + vec2(1, 1)), u.x), u.y);
+  }
+  float fbm(vec2 p) { float s = 0.0, a = 0.5; for (int i = 0; i < 5; i++) { s += a * vnoise(p); p = p * 2.03 + 17.1; a *= 0.5; } return s; }
+`;
+
+/**
+ * Noise page transition + DOM-synced artwork window.
+ * Usage: const fx = mount(el, { getArt: () => element, palettes }); fx.transition(toKey, swapFn); fx.setPalette(key); fx.destroy();
+ */
+function mount(container, { getArt = () => null, palettes = {}, initial = 'work', duration = 0.62 } = {}) {
+  const reduceMotion = matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+  const renderer = new THREE.WebGLRenderer({ antialias: false, alpha: true, premultipliedAlpha: true });
+  renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+  renderer.setClearColor(0x000000, 0);
+  renderer.autoClear = false;
+  container.appendChild(renderer.domElement);
+
+  const camera = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
+  const quadGeo = new THREE.PlaneGeometry(2, 2);
+  const vert = `void main() { gl_Position = vec4(position.xy, 0.0, 1.0); }`;
+
+  // --- Artwork window -------------------------------------------------------------------------
+  const pal = key => palettes[key] || Object.values(palettes)[0];
+  const artU = {
+    uTime: { value: 6 }, uRect: { value: new THREE.Vector4() }, uPointer: { value: new THREE.Vector2() },
+    uSkyTop: { value: new THREE.Color() }, uSkyLow: { value: new THREE.Color() }, uSun: { value: new THREE.Color() },
+    uFar: { value: new THREE.Color() }, uNear: { value: new THREE.Color() }, uShape: { value: 0 }, uNight: { value: 0 }
+  };
+  const setPalette = key => {
+    const p = pal(key);
+    artU.uSkyTop.value.set(p.skyTop); artU.uSkyLow.value.set(p.skyLow); artU.uSun.value.set(p.sun);
+    artU.uFar.value.set(p.far); artU.uNear.value.set(p.near);
+    artU.uShape.value = p.shape; artU.uNight.value = p.night;
+  };
+  setPalette(initial);
+  const artMat = new THREE.ShaderMaterial({
+    uniforms: artU, transparent: true, depthTest: false, depthWrite: false,
+    vertexShader: vert,
+    fragmentShader: /* glsl */`
+      uniform float uTime, uShape, uNight;
+      uniform vec4 uRect;          // x, y (bottom-left, device px), w, h
+      uniform vec2 uPointer;
+      uniform vec3 uSkyTop, uSkyLow, uSun, uFar, uNear;
+      ${NOISE}
+      float skyline(float x, float seed, float scale, float base, float amp) {
+        float i = floor(x * scale + seed);
+        float h = hash(vec2(i, seed));
+        float roof = base + amp * (0.25 + 0.75 * h * h);
+        float fx = fract(x * scale + seed);
+        float gable = step(0.72, hash(vec2(i, seed + 3.0)));       // some pitched roofs
+        roof += gable * amp * 0.35 * (1.0 - abs(fx * 2.0 - 1.0));
+        return roof;
+      }
+      void main() {
+        vec2 px = gl_FragCoord.xy - uRect.xy;
+        vec2 S = uRect.zw;
+        vec2 uv = px / S;
+        // mask: arch (0) or circle (1)
+        float d;
+        if (uShape < 0.5) {
+          float r = S.x * 0.5;
+          vec2 c = vec2(r, S.y - r);
+          d = px.y < c.y ? max(abs(px.x - r) - r, -px.y) : length(px - c) - r;
+        } else {
+          d = length(px - S * 0.5) - min(S.x, S.y) * 0.5;
+        }
+        float mask = clamp(0.5 - d, 0.0, 1.0);
+        if (mask <= 0.0) discard;
+
+        vec2 par = uPointer * 0.02;
+        vec2 q = vec2(uv.x * S.x / S.y, uv.y);
+        // sky
+        vec3 col = mix(uSkyLow, uSkyTop, smoothstep(0.15, 1.0, uv.y));
+        vec2 sunP = vec2(0.62 * S.x / S.y, 0.62) + par * 0.5;
+        float sd = length(q - sunP);
+        col = mix(col, uSun, smoothstep(0.32, 0.0, sd) * 0.35);
+        col = mix(col, mix(uSun, vec3(1.0), 0.25), smoothstep(0.095, 0.088, sd));
+        // drifting haze bands
+        float h = fbm(vec2(q.x * 2.2 + uTime * 0.03, q.y * 7.0 - uTime * 0.01));
+        col = mix(col, mix(uSkyLow, uSun, 0.3), smoothstep(0.45, 0.85, h) * (1.0 - uNight) * 0.45 * smoothstep(0.25, 0.75, uv.y));
+        // stars for night palettes
+        vec2 sg = floor(q * 60.0);
+        float st = step(0.985, hash(sg)) * smoothstep(0.35, 0.8, uv.y) * uNight;
+        float tw = 0.6 + 0.4 * sin(uTime * 2.0 + hash(sg + 7.0) * 30.0);
+        col += st * tw * 0.8 * smoothstep(0.35, 0.0, length(fract(q * 60.0) - 0.5));
+        // far skyline
+        float x1 = q.x + par.x * 0.6 + uTime * 0.004;
+        float far = skyline(x1, 2.0, 9.0, 0.24, 0.16);
+        col = mix(col, uFar, smoothstep(far + 0.002, far - 0.002, uv.y));
+        // near skyline with lit windows
+        float x2 = q.x + par.x * 1.4;
+        float near = skyline(x2, 9.0, 5.0, 0.1, 0.17);
+        float inNear = smoothstep(near + 0.002, near - 0.002, uv.y);
+        vec2 wg = vec2(x2 * 34.0, uv.y * 46.0);
+        float lit = step(0.62 - uNight * 0.18, hash(floor(wg))) * step(0.3, fract(wg.x)) * step(0.35, fract(wg.y)) * step(uv.y, near - 0.025);
+        vec3 nearCol = mix(uNear, uSun, lit * (0.25 + 0.6 * uNight));
+        col = mix(col, nearCol, inNear);
+        // grain + gentle vignette
+        col *= 0.92 + 0.08 * smoothstep(1.1, 0.2, length(uv - 0.5));
+        col += (hash(gl_FragCoord.xy + uTime) - 0.5) * 0.025;
+        gl_FragColor = vec4(col * mask, mask);
+        #include <colorspace_fragment>
+      }
+    `
+  });
+  const artScene = new THREE.Scene();
+  artScene.add(new THREE.Mesh(quadGeo, artMat));
+
+  // --- Wipe -----------------------------------------------------------------------------------
+  const wipeU = {
+    uP: { value: 0 }, uTime: { value: 0 }, uRes: { value: new THREE.Vector2(1, 1) },
+    uCol: { value: new THREE.Color() }, uEdge: { value: new THREE.Color() }
+  };
+  const wipeMat = new THREE.ShaderMaterial({
+    uniforms: wipeU, transparent: true, depthTest: false, depthWrite: false,
+    vertexShader: vert,
+    fragmentShader: /* glsl */`
+      uniform float uP, uTime;
+      uniform vec2 uRes;
+      uniform vec3 uCol, uEdge;
+      ${NOISE}
+      void main() {
+        vec2 uv = gl_FragCoord.xy / uRes;
+        vec2 p = uv * vec2(uRes.x / uRes.y, 1.0);
+        float n = fbm(p * 2.6 + vec2(uTime * 0.25, 0.0));
+        float e = uv.x * 0.72 + (1.0 - uv.y) * 0.28 + (n - 0.5) * 0.42;     // sweep coordinate with noisy edge
+        float F = mix(-0.45, 1.45, smoothstep(0.0, 1.0, clamp(uP, 0.0, 1.0)));
+        float B = mix(-0.45, 1.45, smoothstep(0.0, 1.0, clamp(uP - 1.0, 0.0, 1.0)));
+        float aa = 2.5 / uRes.y;
+        float accent = smoothstep(F + 0.12 + aa, F + 0.12 - aa, e) * smoothstep(B - aa, B + aa, e);
+        float page   = smoothstep(F + aa, F - aa, e) * smoothstep(B + 0.12 - aa, B + 0.12 + aa, e);
+        float rim = smoothstep(0.035, 0.0, abs(e - F)) * page;
+        vec3 col = mix(uEdge, uCol, page);
+        col += rim * 0.08;
+        col += (n - 0.5) * 0.03 * page;
+        float a = max(accent, page);
+        gl_FragColor = vec4(col * a, a);
+        #include <colorspace_fragment>
+      }
+    `
+  });
+  const wipeScene = new THREE.Scene();
+  wipeScene.add(new THREE.Mesh(quadGeo, wipeMat));
+
+  // --- Pointer --------------------------------------------------------------------------------
+  const pointerTarget = new THREE.Vector2();
+  const onPointer = e => {
+    const r = container.getBoundingClientRect();
+    pointerTarget.set(((e.clientX - r.left) / r.width) * 2 - 1, -(((e.clientY - r.top) / r.height) * 2 - 1));
+  };
+  window.addEventListener('pointermove', onPointer, { passive: true });
+
+  // --- Render ---------------------------------------------------------------------------------
+  const size = new THREE.Vector2();
+  let phase = -1, onCover = null, onDone = null;
+  const render = () => {
+    renderer.getSize(size);
+    renderer.setScissorTest(false);
+    renderer.setViewport(0, 0, size.x, size.y);
+    renderer.clear();
+    const art = getArt();
+    if (art) {
+      const c = container.getBoundingClientRect(), r = art.getBoundingClientRect();
+      const x = r.left - c.left, y = c.bottom - r.bottom;
+      if (r.width > 0 && r.bottom > c.top && r.top < c.bottom) {
+        const pr = renderer.getPixelRatio();
+        artU.uRect.value.set(x * pr, y * pr, r.width * pr, r.height * pr);
+        renderer.setViewport(x, y, r.width, r.height);
+        renderer.setScissor(x, y, r.width, r.height);
+        renderer.setScissorTest(true);
+        renderer.render(artScene, camera);
+        renderer.setScissorTest(false);
+        renderer.setViewport(0, 0, size.x, size.y);
+      }
+    }
+    if (phase >= 0) renderer.render(wipeScene, camera);
+  };
+
+  const resize = () => {
+    const w = Math.max(1, container.clientWidth), h = Math.max(1, container.clientHeight);
+    renderer.setSize(w, h, false);
+    renderer.getDrawingBufferSize(wipeU.uRes.value);
+    render();
+  };
+  const ro = new ResizeObserver(resize);
+  ro.observe(container);
+  const onScroll = () => { if (reduceMotion) render(); };
+  window.addEventListener('scroll', onScroll, { passive: true });
+
+  let last = performance.now(), visible = true;
+  const frame = now => {
+    const dt = Math.min(Math.max((now - last) / 1000, 0), 0.1); last = now;
+    artU.uTime.value += dt;
+    wipeU.uTime.value += dt;
+    artU.uPointer.value.lerp(pointerTarget, Math.min(1, dt * 3));
+    if (phase >= 0) {
+      const before = phase;
+      phase += dt / duration;
+      if (before < 1 && phase >= 1) { const f = onCover; onCover = null; f && f(); }
+      if (phase >= 2) { phase = -1; const f = onDone; onDone = null; f && f(); }
+      wipeU.uP.value = Math.max(0, phase);
+    }
+    render();
+  };
+  const updateLoop = () => {
+    const run = visible && !document.hidden && !reduceMotion;
+    if (run) last = performance.now();
+    renderer.setAnimationLoop(run ? frame : null);
+  };
+  const io = new IntersectionObserver(([entry]) => { visible = entry.isIntersecting; updateLoop(); });
+  io.observe(container);
+  document.addEventListener('visibilitychange', updateLoop);
+
+  resize();
+  updateLoop();
+
+  return {
+    get busy() { return phase >= 0; },
+    setPalette(key) { setPalette(key); render(); },
+    transition(toKey, swap, done) {
+      const p = pal(toKey);
+      wipeU.uCol.value.set(p.page);
+      wipeU.uEdge.value.set(p.edge);
+      const doSwap = () => { swap && swap(); setPalette(toKey); };
+      if (reduceMotion || !visible || document.hidden) { doSwap(); render(); done && done(); return; }
+      onCover = doSwap; onDone = done || null;
+      phase = 0;
+    },
+    destroy() {
+      renderer.setAnimationLoop(null);
+      io.disconnect();
+      ro.disconnect();
+      document.removeEventListener('visibilitychange', updateLoop);
+      window.removeEventListener('pointermove', onPointer);
+      window.removeEventListener('scroll', onScroll);
+      quadGeo.dispose();
+      artMat.dispose();
+      wipeMat.dispose();
+      renderer.dispose();
+      renderer.domElement.remove();
+    }
+  };
+}
+
+// --- Page wiring -----------------------------------------------------------------------------
+const pages = [...document.querySelectorAll('.page')];
+const announce = document.getElementById('announce');
+let current = 'work';
+const fx = mount(document.querySelector('[data-fx]'), {
+  initial: current,
+  getArt: () => document.querySelector('.page:not([hidden]) [data-art]'),
+  palettes: {
+    work:   { page: '#efe7da', edge: '#c4502c', skyTop: '#e98a5a', skyLow: '#f6d3a6', sun: '#fff1d6', far: '#b5684c', near: '#5a3426', shape: 0, night: 0 },
+    studio: { page: '#13261e', edge: '#e8b860', skyTop: '#0d1d2a', skyLow: '#2d4a46', sun: '#f3e3b8', far: '#1f3a33', near: '#0b1813', shape: 1, night: 1 }
+  }
+});
+
+function show(key) {
+  pages.forEach(p => { p.hidden = p.dataset.page !== key; });
+  document.body.dataset.page = key;
+  document.querySelectorAll('.tabs a').forEach(a => {
+    if (a.dataset.to === key) a.setAttribute('aria-current', 'page'); else a.removeAttribute('aria-current');
+  });
+  window.scrollTo(0, 0);
+  const h = document.querySelector(`.page[data-page="${key}"] h1`);
+  h.focus({ preventScroll: true });
+  announce.textContent = `${h.textContent.trim()} — page loaded`;
+  current = key;
+}
+
+document.addEventListener('click', e => {
+  const link = e.target.closest('a[data-to]');
+  if (!link) return;
+  e.preventDefault();
+  const to = link.dataset.to;
+  if (to === current || fx.busy) return;
+  fx.transition(to, () => show(to));
+});
+</script>
+</body>
+</html>

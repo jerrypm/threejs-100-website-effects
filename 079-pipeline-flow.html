@@ -1,0 +1,462 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>079 · Data Pipeline</title>
+<!--
+@title Data Pipeline
+@category Data & SaaS Visuals
+@use ETL or data-platform landing page, a full-width "how data flows" section under the hero copy
+@prompt Build a 3D data-pipeline diagram for an ETL platform page in Three.js, dark charcoal theme. Read fictional source, transform and destination nodes plus edge throughput from mount() options. Nodes are RoundedBoxGeometry blocks in columns (rows on portrait screens); edges are fresnel glass TubeGeometry curves whose radius grows with the square root of throughput. One Points cloud flows through the tubes from sampled curve tables, one particle per 25 rows per second, colored by source so the mix shows after the join. Node labels are HTML buttons placed with Vector3.project; hovering or tapping a node or tube highlights its flow. Make it website-ready: mount it into a container element with a ResizeObserver, cap the pixel ratio, pause rendering when it is off-screen or the tab is hidden, show a still frame for prefers-reduced-motion, and return a destroy() function that cleans everything up. One HTML file, Three.js from a CDN import map, no external assets.
+@tech TubeGeometry along CatmullRomCurve3, fresnel glass ShaderMaterial, Points flow from curve lookup tables, RoundedBoxGeometry nodes, Vector3.project HTML labels
+@stat 9 nodes, 8 tubes, 2,148 flow particles (1 per 25 rows/s), 27 draw calls
+@controls Hover, focus or tap a node or tube to trace its flow · The camera leans toward the pointer · Flows on its own
+-->
+<style>
+  :root { --bg: #111210; --panel: #191a17; --ink: #f2f1ec; --ink-2: #b8b6ac; --muted: #8b897f; --line: rgba(255,255,255,.1); --accent: #f5b544; }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; background: var(--bg); color: var(--ink); font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+  a { color: inherit; text-decoration: none; }
+  .page { overflow: hidden; background: radial-gradient(900px 420px at 50% 75%, rgba(245,181,68,.08), rgba(245,181,68,0) 70%), var(--bg); }
+  .nav { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 20px clamp(16px, 5vw, 64px); }
+  .logo { font-weight: 800; letter-spacing: -0.02em; font-size: 18px; display: flex; align-items: center; gap: 10px; }
+  .logo i { width: 24px; height: 14px; display: block; border-radius: 7px; background: linear-gradient(90deg, #3987e5, #f5b544); position: relative; }
+  .links { display: flex; gap: 26px; font-size: 14px; color: var(--ink-2); }
+  .btn { display: inline-flex; align-items: center; padding: 13px 20px; border-radius: 10px; font-weight: 650; font-size: 15px; }
+  .btn.primary { background: var(--accent); color: #1f1606; }
+  .btn.ghost { border: 1px solid rgba(255,255,255,.16); }
+  .btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+
+  .intro { display: grid; grid-template-columns: minmax(0, 1.1fr) minmax(0, 0.9fr); gap: 20px clamp(24px, 5vw, 80px); align-items: end; padding: 36px clamp(16px, 5vw, 64px) 0; }
+  .eyebrow { font: 600 12px/1 ui-monospace, Menlo, Consolas, monospace; letter-spacing: .1em; text-transform: uppercase; color: var(--accent); margin: 0 0 16px; }
+  h1 { font-size: clamp(2.2rem, 4.8vw, 3.9rem); line-height: 1.03; letter-spacing: -0.035em; margin: 0; font-weight: 760; text-wrap: balance; }
+  .sub { font-size: clamp(1rem, 1.3vw, 1.1rem); line-height: 1.6; color: var(--ink-2); margin: 0 0 22px; }
+  .cta { display: flex; flex-wrap: wrap; gap: 10px; }
+
+  .stage { position: relative; height: clamp(400px, 60vh, 560px); margin-top: 18px; touch-action: pan-y; }
+  .stage canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
+  .fx-labels { position: absolute; inset: 0; pointer-events: none; }
+  .node { position: absolute; left: 0; top: 0; pointer-events: auto; border: 0; background: transparent; color: var(--ink); text-align: center; cursor: pointer; padding: 4px 6px; border-radius: 8px;
+          font: 650 13px/1.2 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; white-space: nowrap; will-change: transform; }
+  .node small { display: flex; align-items: center; justify-content: center; gap: 5px; font-weight: 500; font-size: 11px; color: var(--ink-2); margin-top: 3px; font-variant-numeric: tabular-nums; }
+  .node small i { width: 7px; height: 7px; border-radius: 50%; display: block; }
+  .node:focus-visible { outline: 2px solid var(--accent); }
+  .tip { position: absolute; left: 0; top: 0; min-width: 190px; padding: 10px 12px; border-radius: 10px; background: #f2f1ec; color: #161612; font-size: 12px; line-height: 1.4; opacity: 0; transition: opacity .15s; pointer-events: none; will-change: transform; box-shadow: 0 16px 34px -12px rgba(0,0,0,.7); }
+  .tip.show { opacity: 1; }
+  .tip strong { display: block; font-size: 16px; letter-spacing: -0.01em; }
+  .tip .k { color: #55534b; }
+  .key { position: absolute; left: clamp(16px, 5vw, 64px); bottom: 10px; display: flex; flex-wrap: wrap; gap: 6px 16px; font-size: 12px; color: var(--ink-2); pointer-events: none; }
+  .key span { display: inline-flex; align-items: center; gap: 6px; }
+  .key i { width: 8px; height: 8px; border-radius: 50%; display: block; }
+
+  .stats { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px; padding: 22px clamp(16px, 5vw, 64px) 56px; border-top: 1px solid var(--line); margin-top: 8px; }
+  .stats b { display: block; font-size: clamp(1.4rem, 2.4vw, 1.9rem); letter-spacing: -0.02em; }
+  .stats span { font-size: 13px; color: var(--ink-2); line-height: 1.45; }
+  @media (max-width: 860px) { .intro { grid-template-columns: 1fr; } .stage { height: 640px; } }
+  @media (max-width: 640px) {
+    .links { display: none; } .nav .btn { padding: 10px 14px; font-size: 14px; }
+    .stage { height: 660px; }
+    .node { font-size: 12px; }
+    .stats { grid-template-columns: 1fr; gap: 12px; }
+    .key { position: static; padding: 6px 16px 0; }
+  }
+</style>
+</head>
+<body>
+<div class="page">
+  <nav class="nav" aria-label="Main">
+    <a class="logo" href="#"><i></i>Streamwright</a>
+    <div class="links"><a href="#">Connectors</a><a href="#">Transforms</a><a href="#">Pricing</a><a href="#">Docs</a></div>
+    <a class="btn ghost" href="#">Sign in</a>
+  </nav>
+
+  <div class="intro">
+    <div>
+      <p class="eyebrow">Managed ELT · streaming and batch</p>
+      <h1>Every source, cleaned and joined before it lands.</h1>
+    </div>
+    <div>
+      <p class="sub">Streamwright pulls from your databases, event streams and SaaS exports, runs the transforms you write in SQL, and delivers tested tables to the warehouse in under a minute.</p>
+      <div class="cta"><a class="btn primary" href="#">Build a pipeline free</a><a class="btn ghost" href="#">Read the docs</a></div>
+    </div>
+  </div>
+
+  <div class="stage" data-fx>
+    <div class="key" aria-hidden="true" data-key></div>
+  </div>
+
+  <div class="stats">
+    <div><b>17,900</b><span>rows per second ingested by this sample pipeline</span></div>
+    <div><b>42 s</b><span>p95 freshness from source change to warehouse</span></div>
+    <div><b>310+</b><span>tested connectors, from databases to ad platforms</span></div>
+  </div>
+</div>
+
+<script type="importmap">
+{
+  "imports": {
+    "three": "https://cdn.jsdelivr.net/npm/three@0.186.1/build/three.module.js",
+    "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.186.1/examples/jsm/"
+  }
+}
+</script>
+
+<script type="module">
+import * as THREE from 'three';
+import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
+
+// Fictional pipeline. col/row place a node on the grid; rate = rows per second on an edge (sample data).
+const PIPELINE = {
+  rowsPerParticle: 25,
+  nodes: [
+    { id: 'orders', name: 'Orders DB', kind: 'Source', col: 0, row: 0, color: '#3987e5' },
+    { id: 'events', name: 'Clickstream', kind: 'Source', col: 0, row: 1, color: '#d95926' },
+    { id: 'crm', name: 'CRM export', kind: 'Source', col: 0, row: 2, color: '#199e70' },
+    { id: 'clean', name: 'Clean & dedupe', kind: 'Transform', col: 1, row: 0.5 },
+    { id: 'enrich', name: 'Enrich', kind: 'Transform', col: 1, row: 2 },
+    { id: 'join', name: 'Join', kind: 'Transform', col: 2, row: 1 },
+    { id: 'wh', name: 'Warehouse', kind: 'Destination', col: 3, row: 0 },
+    { id: 'bi', name: 'Dashboards', kind: 'Destination', col: 3, row: 1 },
+    { id: 'ml', name: 'Feature store', kind: 'Destination', col: 3, row: 2 }
+  ],
+  edges: [
+    { from: 'orders', to: 'clean', rate: 4200 }, { from: 'events', to: 'clean', rate: 12800 }, { from: 'crm', to: 'enrich', rate: 900 },
+    { from: 'clean', to: 'join', rate: 17000 }, { from: 'enrich', to: 'join', rate: 900 },
+    { from: 'join', to: 'wh', rate: 10400 }, { from: 'join', to: 'bi', rate: 2400 }, { from: 'join', to: 'ml', rate: 5100 }
+  ]
+};
+
+/**
+ * 3D pipeline with glass tubes and particles proportional to throughput.
+ * Usage: const fx = mount(element, { pipeline, speed, key }); later fx.destroy();
+ */
+function mount(container, { pipeline = PIPELINE, speed = 1, key = document.querySelector('[data-key]') } = {}) {
+  const reduceMotion = matchMedia('(prefers-reduced-motion: reduce)').matches;
+  const fmt = new Intl.NumberFormat('en-US');
+  const nodes = pipeline.nodes, edges = pipeline.edges;
+  const byId = new Map(nodes.map((n, i) => [n.id, i]));
+  const E = edges.map(e => ({ ...e, a: byId.get(e.from), b: byId.get(e.to) }));
+  const sources = nodes.map((n, i) => n.kind === 'Source' ? i : -1).filter(i => i >= 0);
+
+  // Source mix per node (which share of rows came from which source), propagated along edges
+  const mix = nodes.map((n, i) => sources.map(s => (s === i ? 1 : 0)));
+  const order = [...nodes.keys()].sort((x, y) => nodes[x].col - nodes[y].col);
+  for (const i of order) {
+    const inc = E.filter(e => e.b === i);
+    if (!inc.length) continue;
+    const tot = inc.reduce((s, e) => s + e.rate, 0);
+    mix[i] = sources.map((_, k) => inc.reduce((s, e) => s + mix[e.a][k] * e.rate, 0) / tot);
+  }
+  const srcColors = sources.map(s => new THREE.Color(nodes[s].color));
+
+  const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
+  renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+  renderer.setClearColor(0x000000, 0);
+  renderer.domElement.setAttribute('aria-hidden', 'true');
+  container.prepend(renderer.domElement);
+  const scene = new THREE.Scene();
+  const camera = new THREE.PerspectiveCamera(30, 1, 0.1, 100);
+  scene.add(new THREE.HemisphereLight(0xffffff, 0x30302a, 1.4));
+  const keyL = new THREE.DirectionalLight(0xffffff, 1.2); keyL.position.set(-3, 5, 6); scene.add(keyL);
+  const graph = new THREE.Group(); scene.add(graph);
+
+  // Shared materials / geometries
+  const nodeGeo = new RoundedBoxGeometry(1.7, 0.78, 0.36, 4, 0.14);
+  const nodeMat = new THREE.MeshStandardMaterial({ color: 0x23241f, roughness: 0.45, metalness: 0.2 });
+  const nodeMeshes = nodes.map(() => { const m = new THREE.Mesh(nodeGeo, nodeMat); graph.add(m); return m; });
+  const accentGeo = new THREE.BoxGeometry(1.2, 0.05, 0.02);
+  const accentMats = nodes.map(n => new THREE.MeshBasicMaterial({ color: n.color || (n.kind === 'Transform' ? '#f5b544' : '#e9e7df') }));
+  const accents = nodes.map((n, i) => { const m = new THREE.Mesh(accentGeo, accentMats[i]); graph.add(m); return m; });
+
+  const uHi = { value: -1 };
+  const tubeMat = new THREE.ShaderMaterial({
+    uniforms: { uColor: { value: new THREE.Color('#d9d6c8') } },
+    vertexShader: /* glsl */`
+      varying vec3 vN; varying vec3 vV;
+      void main() { vec4 wp = modelMatrix * vec4(position, 1.0); vN = normalize(mat3(modelMatrix) * normal); vV = normalize(cameraPosition - wp.xyz); gl_Position = projectionMatrix * viewMatrix * wp; }`,
+    fragmentShader: /* glsl */`
+      uniform vec3 uColor; uniform float uOn; varying vec3 vN; varying vec3 vV;
+      void main() {
+        float f = pow(1.0 - abs(dot(normalize(vN), normalize(vV))), 2.0);
+        gl_FragColor = vec4(uColor, (0.05 + f * 0.42) * uOn);
+        #include <colorspace_fragment>
+      }`,
+    transparent: true, depthWrite: false, side: THREE.DoubleSide
+  });
+  tubeMat.uniforms.uOn = { value: 1 };
+  const tubeMats = E.map(() => { const m = tubeMat.clone(); m.uniforms.uOn = { value: 1 }; return m; });
+
+  // Particles
+  const RPP = pipeline.rowsPerParticle;
+  const parts = [];
+  E.forEach((e, k) => {
+    const count = Math.round(e.rate / RPP);
+    const m = mix[e.a];
+    for (let i = 0; i < count; i++) {
+      let r = Math.random(), s = 0; while (s < m.length - 1 && r > m[s]) { r -= m[s]; s++; }
+      parts.push({ edge: k, u: Math.random(), rOff: Math.sqrt(Math.random()) * 0.75, ang: Math.random() * Math.PI * 2, src: s, sp: 0.85 + Math.random() * 0.3 });
+    }
+  });
+  const P = parts.length;
+  const pGeo = new THREE.BufferGeometry();
+  const pPos = new Float32Array(P * 3), pCol = new Float32Array(P * 3), pEdge = new Float32Array(P);
+  parts.forEach((p, i) => { const c = srcColors[p.src]; pCol.set([c.r, c.g, c.b], i * 3); pEdge[i] = p.edge; });
+  pGeo.setAttribute('position', new THREE.BufferAttribute(pPos, 3).setUsage(THREE.DynamicDrawUsage));
+  pGeo.setAttribute('aColor', new THREE.BufferAttribute(pCol, 3));
+  pGeo.setAttribute('aEdge', new THREE.BufferAttribute(pEdge, 1));
+  const uScale = { value: 400 };
+  const pMat = new THREE.ShaderMaterial({
+    uniforms: { uScale, uHi, uEdgeA: { value: new THREE.Vector4(-1, -1, -1, -1) } },
+    vertexShader: /* glsl */`
+      attribute vec3 aColor; attribute float aEdge; uniform float uScale, uHi; uniform vec4 uEdgeA; varying vec3 vC; varying float vOn;
+      void main() {
+        vC = aColor;
+        bool lit = uHi < -0.5 || abs(aEdge - uEdgeA.x) < 0.5 || abs(aEdge - uEdgeA.y) < 0.5 || abs(aEdge - uEdgeA.z) < 0.5 || abs(aEdge - uEdgeA.w) < 0.5;
+        vOn = lit ? 1.0 : 0.12;
+        vec4 mv = modelViewMatrix * vec4(position, 1.0);
+        gl_Position = projectionMatrix * mv;
+        gl_PointSize = 0.062 * uScale / -mv.z;
+      }`,
+    fragmentShader: /* glsl */`
+      varying vec3 vC; varying float vOn;
+      void main() {
+        float d = length(gl_PointCoord - 0.5); if (d > 0.5) discard;
+        gl_FragColor = vec4(vC * 1.15, smoothstep(0.5, 0.3, d) * vOn);
+        #include <colorspace_fragment>
+      }`,
+    transparent: true, depthWrite: false
+  });
+  const points = new THREE.Points(pGeo, pMat);
+  points.frustumCulled = false;
+  graph.add(points);
+
+  // Layout (rebuilt when the stage flips between landscape and portrait)
+  let vertical = null, tubes = [], luts = [];
+  const LUT = 96;
+  const maxRate = Math.max(...E.map(e => e.rate));
+  const nodePos = nodes.map(() => new THREE.Vector3());
+  const build = vert => {
+    vertical = vert;
+    tubes.forEach(t => { t.geometry.dispose(); graph.remove(t); });
+    nodes.forEach((n, i) => {
+      if (vert) nodePos[i].set((n.row - 1) * 2.05, (1.5 - n.col) * 2.3, 0);
+      else nodePos[i].set((n.col - 1.5) * 3.4, (1 - n.row) * 1.75, 0);
+      nodeMeshes[i].position.copy(nodePos[i]);
+      accents[i].position.copy(nodePos[i]).add(new THREE.Vector3(0, -0.39, 0.181));
+    });
+    tubes = []; luts = [];
+    E.forEach((e, k) => {
+      const A = nodePos[e.a], B = nodePos[e.b];
+      const pts = vert
+        ? [A.clone().setY(A.y - 0.39), new THREE.Vector3(A.x, (A.y + B.y) / 2 + 0.2, 0), new THREE.Vector3(B.x, (A.y + B.y) / 2 - 0.2, 0), B.clone().setY(B.y + 0.39)]
+        : [A.clone().setX(A.x + 0.85), new THREE.Vector3((A.x + B.x) / 2 - 0.3, A.y, 0), new THREE.Vector3((A.x + B.x) / 2 + 0.3, B.y, 0), B.clone().setX(B.x - 0.85)];
+      const curve = new THREE.CatmullRomCurve3(pts, false, 'centripetal');
+      const radius = 0.05 + 0.13 * Math.sqrt(e.rate / maxRate);
+      const mesh = new THREE.Mesh(new THREE.TubeGeometry(curve, 64, radius, 14, false), tubeMats[k]);
+      mesh.userData.edge = k;
+      graph.add(mesh); tubes.push(mesh);
+      // lookup table: positions + a perpendicular frame for spreading particles across the tube
+      const lut = new Float32Array((LUT + 1) * 9);
+      const fr = curve.computeFrenetFrames(LUT, false);
+      for (let i = 0; i <= LUT; i++) {
+        const p = curve.getPointAt(i / LUT), n = fr.normals[i], b = fr.binormals[i];
+        lut.set([p.x, p.y, p.z, n.x, n.y, n.z, b.x, b.y, b.z], i * 9);
+      }
+      luts.push({ lut, radius: radius * 0.8, len: curve.getLength() });
+    });
+  };
+
+  const updateParticles = () => {
+    for (let i = 0; i < P; i++) {
+      const p = parts[i], L = luts[p.edge];
+      const f = p.u * LUT, j = Math.min(Math.floor(f), LUT - 1), t = f - j, a = j * 9, b = a + 9, lut = L.lut;
+      const ca = Math.cos(p.ang) * p.rOff * L.radius, sa = Math.sin(p.ang) * p.rOff * L.radius;
+      for (let c = 0; c < 3; c++) {
+        const pos = lut[a + c] + (lut[b + c] - lut[a + c]) * t;
+        const nn = lut[a + 3 + c], bb = lut[a + 6 + c];
+        pPos[i * 3 + c] = pos + nn * ca + bb * sa;
+      }
+    }
+    pGeo.attributes.position.needsUpdate = true;
+  };
+
+  // HTML labels, tooltip, key
+  const layer = document.createElement('div'); layer.className = 'fx-labels';
+  let hoverN = -1, selN = -1, hoverE = -1, selE = -1;
+  const rateIn = i => E.filter(e => e.b === i).reduce((s, e) => s + e.rate, 0);
+  const rateOut = i => E.filter(e => e.a === i).reduce((s, e) => s + e.rate, 0);
+  const labels = nodes.map((n, i) => {
+    const b = document.createElement('button'); b.type = 'button'; b.className = 'node';
+    const nm = document.createElement('span'); nm.textContent = n.name;
+    const sm = document.createElement('small'); const dot = document.createElement('i');
+    dot.style.background = n.color || (n.kind === 'Transform' ? '#f5b544' : '#e9e7df');
+    const r = n.kind === 'Destination' ? rateIn(i) : rateOut(i);
+    sm.append(dot, document.createTextNode(`${fmt.format(r)} rows/s`));
+    b.append(nm, sm);
+    b.setAttribute('aria-label', `${n.kind} ${n.name}: ${fmt.format(r)} rows per second`);
+    const en = () => { hoverN = i; refresh(); }, lv = () => { hoverN = -1; refresh(); }, ck = () => { selN = selN === i ? -1 : i; selE = -1; refresh(); };
+    b.addEventListener('pointerenter', e => { if (e.pointerType === 'mouse') en(); });
+    b.addEventListener('pointerleave', e => { if (e.pointerType === 'mouse') lv(); });
+    b.addEventListener('focus', en); b.addEventListener('blur', lv); b.addEventListener('click', ck);
+    layer.appendChild(b);
+    return b;
+  });
+  const tip = document.createElement('div'); tip.className = 'tip'; tip.setAttribute('role', 'status'); tip.setAttribute('aria-live', 'polite');
+  layer.appendChild(tip);
+  container.appendChild(layer);
+  if (key) {
+    sources.forEach(s => { const sp = document.createElement('span'); const i = document.createElement('i'); i.style.background = nodes[s].color; sp.append(i, document.createTextNode(`Rows from ${nodes[s].name}`)); key.appendChild(sp); });
+    const sp = document.createElement('span'); sp.textContent = `1 particle ≈ ${RPP} rows/s · tube area ∝ throughput`; key.appendChild(sp);
+  }
+
+  let tipAnchor = null;
+  const refresh = () => {
+    const n = hoverN >= 0 ? hoverN : (hoverE >= 0 ? -1 : selN);
+    const e = hoverE >= 0 ? hoverE : (hoverN >= 0 ? -1 : selE);
+    let lit = [];
+    if (n >= 0) lit = E.map((x, k) => (x.a === n || x.b === n) ? k : -1).filter(k => k >= 0);
+    else if (e >= 0) lit = [e];
+    uHi.value = lit.length ? 1 : -1;
+    const v4 = pMat.uniforms.uEdgeA.value; v4.set(lit[0] ?? -9, lit[1] ?? -9, lit[2] ?? -9, lit[3] ?? -9);
+    tubeMats.forEach((m, k) => { m.uniforms.uOn.value = !lit.length || lit.includes(k) ? 1 : 0.25; });
+    labels.forEach((b, i) => { b.style.opacity = !lit.length || i === n || lit.some(k => E[k].a === i || E[k].b === i) ? '1' : '0.4'; });
+    tip.replaceChildren();
+    if (n >= 0) {
+      const node = nodes[n];
+      const st = document.createElement('strong'); st.textContent = node.name;
+      const k1 = document.createElement('div'); k1.className = 'k'; k1.textContent = node.kind;
+      tip.append(st, k1);
+      if (node.kind !== 'Source') { const d = document.createElement('div'); d.textContent = `In: ${fmt.format(rateIn(n))} rows/s`; tip.appendChild(d); }
+      if (node.kind !== 'Destination') { const d = document.createElement('div'); d.textContent = `Out: ${fmt.format(rateOut(n))} rows/s`; tip.appendChild(d); }
+      if (node.kind !== 'Source') { const d = document.createElement('div'); d.className = 'k'; d.textContent = 'Mix: ' + sources.map((s, k) => `${Math.round(mix[n][k] * 100)}% ${nodes[s].name}`).filter(x => !x.startsWith('0%')).join(', '); tip.appendChild(d); }
+      tipAnchor = { node: n }; tip.classList.add('show');
+    } else if (e >= 0) {
+      const x = E[e];
+      const st = document.createElement('strong'); st.textContent = `${fmt.format(x.rate)} rows/s`;
+      const k1 = document.createElement('div'); k1.className = 'k'; k1.textContent = `${nodes[x.a].name} → ${nodes[x.b].name}`;
+      tip.append(st, k1);
+      tipAnchor = { edge: e }; tip.classList.add('show');
+    } else { tipAnchor = null; tip.classList.remove('show'); }
+    invalidate();
+  };
+
+  let W = 1, H = 1;
+  const v = new THREE.Vector3();
+  const proj = p => { v.copy(p).applyMatrix4(graph.matrixWorld).project(camera); return [(v.x * 0.5 + 0.5) * W, (-v.y * 0.5 + 0.5) * H]; };
+  const place = () => {
+    graph.updateMatrixWorld();
+    labels.forEach((b, i) => {
+      const [x, y] = proj(nodePos[i]);
+      const bw = b._w || (b._w = b.offsetWidth), bh = b._h || (b._h = b.offsetHeight);
+      b.style.transform = `translate(${(x - bw / 2).toFixed(1)}px, ${(y - bh / 2 - 2).toFixed(1)}px)`;
+    });
+    if (tipAnchor) {
+      let x, y;
+      if (tipAnchor.node !== undefined) { [x, y] = proj(nodePos[tipAnchor.node]); y -= 46; }
+      else { const L = luts[tipAnchor.edge].lut, m = (LUT / 2) * 9; [x, y] = proj(v.set(L[m], L[m + 1], L[m + 2])); y -= 18; }
+      const tw = tip.offsetWidth, th = tip.offsetHeight;
+      tip.style.transform = `translate(${Math.min(Math.max(8, x - tw / 2), W - tw - 8).toFixed(1)}px, ${Math.max(8, y - th).toFixed(1)}px)`;
+    }
+  };
+
+  // Camera
+  let px = 0, py = 0, sx = 0, sy = 0, t = 0, dist = 14;
+  const placeCamera = () => {
+    const az = sx * 0.12 + Math.sin(t * 0.2) * 0.05, el = 0.1 + sy * 0.06;
+    camera.position.set(Math.sin(az) * Math.cos(el) * dist, Math.sin(el) * dist, Math.cos(az) * Math.cos(el) * dist);
+    camera.lookAt(0, 0, 0);
+  };
+  const render = () => { placeCamera(); renderer.render(scene, camera); place(); };
+  let running = false;
+  function invalidate() { if (!running) render(); }
+  const resize = () => {
+    W = Math.max(1, container.clientWidth); H = Math.max(1, container.clientHeight);
+    renderer.setSize(W, H, false);
+    camera.aspect = W / H;
+    const vert = W / H < 1;
+    if (vert !== vertical) { build(vert); updateParticles(); }
+    const hw = vert ? 2.05 + 1.05 : 1.5 * 3.4 + 1.05, hh = vert ? 1.5 * 2.3 + 0.75 : 1.75 + 0.75;
+    const vf = THREE.MathUtils.degToRad(camera.fov / 2), hf = Math.atan(Math.tan(vf) * camera.aspect);
+    dist = Math.max(hw / Math.tan(hf), hh / Math.tan(vf)) + 0.4;
+    uScale.value = renderer.getPixelRatio() * H / (2 * Math.tan(vf));
+    camera.updateProjectionMatrix();
+    labels.forEach(b => { b._w = b._h = 0; });
+    render();
+  };
+  const ro = new ResizeObserver(resize);
+  ro.observe(container);
+
+  // Tube picking
+  const ray = new THREE.Raycaster(), ndc = new THREE.Vector2();
+  const pickTube = e => {
+    const r = container.getBoundingClientRect();
+    ndc.set(((e.clientX - r.left) / r.width) * 2 - 1, -((e.clientY - r.top) / r.height) * 2 + 1);
+    ray.setFromCamera(ndc, camera);
+    const h = ray.intersectObjects(tubes, false)[0];
+    return h ? h.object.userData.edge : -1;
+  };
+  const onMove = e => {
+    const r = container.getBoundingClientRect();
+    px = ((e.clientX - r.left) / r.width) * 2 - 1; py = ((e.clientY - r.top) / r.height) * 2 - 1;
+    if (e.pointerType === 'mouse' && e.target === renderer.domElement) { const k = pickTube(e); if (k !== hoverE) { hoverE = k; container.style.cursor = k >= 0 ? 'pointer' : ''; refresh(); } }
+  };
+  const onLeave = e => { if (e.pointerType === 'mouse' && hoverE >= 0) { hoverE = -1; refresh(); } px = py = 0; };
+  let down = null;
+  const onDown = e => { down = { x: e.clientX, y: e.clientY }; };
+  const onUp = e => {
+    if (e.target !== renderer.domElement || !down || Math.hypot(e.clientX - down.x, e.clientY - down.y) > 8) { down = null; return; }
+    down = null; const k = pickTube(e); selE = k === selE ? -1 : k; selN = -1; if (e.pointerType !== 'mouse') hoverE = -1; refresh();
+  };
+  container.addEventListener('pointermove', onMove);
+  container.addEventListener('pointerleave', onLeave);
+  container.addEventListener('pointerdown', onDown);
+  container.addEventListener('pointerup', onUp);
+
+  // Loop
+  let last = performance.now(), visible = true;
+  const frame = now => {
+    const dt = Math.min((now - last) / 1000, 0.1); last = now;
+    t += dt * speed;
+    for (let i = 0; i < P; i++) { const p = parts[i]; p.u += dt * speed * 1.1 * p.sp / luts[p.edge].len; if (p.u >= 1) p.u -= 1; }
+    updateParticles();
+    sx += (px - sx) * Math.min(1, dt * 2); sy += (py - sy) * Math.min(1, dt * 2);
+    render();
+  };
+  const updateLoop = () => {
+    const run = visible && !document.hidden && !reduceMotion;
+    if (run) last = performance.now();
+    running = run;
+    renderer.setAnimationLoop(run ? frame : null);
+  };
+  const io = new IntersectionObserver(([entry]) => { visible = entry.isIntersecting; updateLoop(); });
+  io.observe(container);
+  document.addEventListener('visibilitychange', updateLoop);
+
+  resize();
+  updateLoop();
+
+  return {
+    destroy() {
+      renderer.setAnimationLoop(null);
+      io.disconnect(); ro.disconnect();
+      document.removeEventListener('visibilitychange', updateLoop);
+      container.removeEventListener('pointermove', onMove);
+      container.removeEventListener('pointerleave', onLeave);
+      container.removeEventListener('pointerdown', onDown);
+      container.removeEventListener('pointerup', onUp);
+      tubes.forEach(m => m.geometry.dispose());
+      [nodeGeo, accentGeo, pGeo].forEach(g => g.dispose());
+      [nodeMat, tubeMat, pMat, ...tubeMats, ...accentMats].forEach(m => m.dispose());
+      if (key) key.replaceChildren();
+      renderer.dispose();
+      renderer.domElement.remove();
+      layer.remove();
+    }
+  };
+}
+
+mount(document.querySelector('[data-fx]'));
+</script>
+</body>
+</html>

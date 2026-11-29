@@ -1,0 +1,310 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>035 · Glitch Title</title>
+<!--
+@title Glitch Title
+@category Text Effects
+@use Esports tournament page, the event name as a glitching title above the match schedule
+@prompt Create an esports tournament hero with a glitching title in Three.js. Paint the event name on a canvas sized to the container times the pixel ratio (heavy italic system font, placed where an empty HTML slot sits, two lines on phones) and show it on a full-screen quad with a ShaderMaterial. Using stepped time and hashed noise, shift random slices and blocks sideways, pixelate rows, split red and cyan channels and add scanlines, outputting premultiplied alpha over a dark CSS background. Glitch intensity idles low with random bursts and spikes on hovering the title or clicking. A hidden h1, details, buttons and match cards stay HTML. Make it website-ready: mount it into a container element with a ResizeObserver, cap the pixel ratio, pause rendering when it is off-screen or the tab is hidden, show a still frame for prefers-reduced-motion, and return a destroy() function that cleans everything up. One HTML file, Three.js from a CDN import map, no external assets.
+@tech Canvas text texture, stepped-time hash noise, slice and block displacement, RGB channel split, scanlines, premultiplied alpha
+@stat 1 quad, 1 draw call
+@controls Hover or tap the title for a glitch burst · Click anywhere in the hero to glitch · Glitches on its own when idle
+-->
+<style>
+  :root { --bg: #0b0c10; --ink: #f2f4f8; --muted: #9399a8; --red: #ff2e4d; --cyan: #29f0ff; --line: rgba(255,255,255,.12); }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; background: var(--bg); color: var(--ink); font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+  a { color: inherit; text-decoration: none; }
+  .sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0 0 0 0); clip-path: inset(50%); white-space: nowrap; border: 0; }
+
+  .hero { position: relative; min-height: 100vh; min-height: 100svh; display: grid; grid-template-rows: auto 1fr auto; overflow: hidden; isolation: isolate;
+    background:
+      repeating-linear-gradient(115deg, rgba(255,255,255,.025) 0 2px, transparent 2px 22px),
+      radial-gradient(50% 45% at 22% 42%, rgba(255,46,77,.16), transparent 70%),
+      radial-gradient(45% 45% at 80% 30%, rgba(41,240,255,.10), transparent 70%),
+      var(--bg); }
+  .fx { position: absolute; inset: 0; z-index: -1; pointer-events: none; }
+  .fx canvas { display: block; width: 100%; height: 100%; }
+
+  .nav { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 20px clamp(16px, 5vw, 64px); }
+  .logo { font-weight: 900; font-style: italic; letter-spacing: .02em; font-size: 18px; display: flex; align-items: center; gap: 10px; text-transform: uppercase; }
+  .logo i { width: 18px; height: 18px; background: linear-gradient(135deg, var(--red) 50%, var(--cyan) 50%); clip-path: polygon(0 0, 100% 0, 100% 70%, 70% 100%, 0 100%); display: block; }
+  .links { display: flex; gap: 28px; font-size: 13px; font-weight: 600; letter-spacing: .08em; text-transform: uppercase; color: var(--muted); }
+  .links a:hover { color: var(--ink); }
+  .live { display: inline-flex; align-items: center; gap: 8px; font-size: 12px; font-weight: 700; letter-spacing: .1em; text-transform: uppercase; padding: 8px 12px; border: 1px solid rgba(255,46,77,.5); background: rgba(255,46,77,.12); border-radius: 4px; }
+  .live i { width: 8px; height: 8px; border-radius: 50%; background: var(--red); box-shadow: 0 0 10px var(--red); animation: blink 1.4s infinite; }
+  @keyframes blink { 50% { opacity: .3; } }
+  @media (prefers-reduced-motion: reduce) { .live i { animation: none; } }
+
+  .content { align-self: center; padding: 8px clamp(16px, 5vw, 64px) 32px; }
+  .tag { display: inline-flex; gap: 10px; align-items: center; font-size: 13px; font-weight: 700; letter-spacing: .14em; text-transform: uppercase; color: var(--cyan); margin: 0; }
+  .tag span { color: var(--muted); }
+  .slot { height: clamp(110px, 17vw, 230px); max-width: 1000px; margin: 8px 0 20px; }
+  .sub { font-size: clamp(1rem, 1.4vw, 1.15rem); line-height: 1.6; color: var(--muted); max-width: 52ch; margin: 0 0 26px; }
+  .sub b { color: var(--ink); }
+  .cta { display: flex; flex-wrap: wrap; gap: 12px; }
+  .btn { display: inline-flex; align-items: center; gap: 8px; padding: 14px 24px; font-weight: 800; font-size: 14px; letter-spacing: .08em; text-transform: uppercase; clip-path: polygon(10px 0, 100% 0, 100% calc(100% - 10px), calc(100% - 10px) 100%, 0 100%, 0 10px); }
+  .btn.primary { background: var(--red); color: #fff; }
+  .btn.ghost { background: rgba(255,255,255,.08); }
+  .btn:focus-visible { outline: 2px solid var(--cyan); outline-offset: 3px; }
+
+  .matches { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; padding: 0 clamp(16px, 5vw, 64px) 32px; }
+  .match { background: rgba(14,16,22,.82); border: 1px solid var(--line); border-radius: 8px; padding: 14px 16px; display: grid; gap: 10px; backdrop-filter: blur(6px); }
+  .match header { display: flex; justify-content: space-between; font-size: 11px; font-weight: 700; letter-spacing: .12em; text-transform: uppercase; color: var(--muted); }
+  .match header b { color: var(--red); }
+  .teams { display: grid; grid-template-columns: 1fr auto 1fr; align-items: center; gap: 10px; font-weight: 800; font-size: 15px; }
+  .teams span:last-child { text-align: right; }
+  .teams em { font-style: normal; font-size: 12px; color: var(--muted); font-weight: 600; }
+  .score { font-variant-numeric: tabular-nums; font-size: 18px; }
+
+  @media (max-width: 860px) { .links { display: none; } .matches { grid-template-columns: 1fr; } .match:nth-child(3) { display: none; } }
+</style>
+</head>
+<body>
+<section class="hero">
+  <div class="fx" data-fx aria-hidden="true"></div>
+
+  <nav class="nav" aria-label="Main">
+    <a class="logo" href="#"><i></i>Riftline League</a>
+    <div class="links"><a href="#">Schedule</a><a href="#">Teams</a><a href="#">Standings</a><a href="#">Tickets</a></div>
+    <a class="live" href="#"><i></i>Live · 48.2k</a>
+  </nav>
+
+  <div class="content">
+    <p class="tag">Season 04 <span>/</span> Grand Finals</p>
+    <h1 class="sr-only">Overclock Finals</h1>
+    <div class="slot" data-slot aria-hidden="true"></div>
+    <p class="sub">Eight teams, one stage, a <b>$1.2M</b> prize pool. Three days of best-of-five sets live from the Harbor Arena, May 22–24.</p>
+    <div class="cta">
+      <a class="btn primary" href="#">Get arena tickets</a>
+      <a class="btn ghost" href="#">Watch the stream</a>
+    </div>
+  </div>
+
+  <div class="matches" aria-label="Upcoming matches">
+    <article class="match"><header><span>Upper final · Bo5</span><b>Live</b></header><div class="teams"><span>Night Kestrel</span><span class="score">2 – 1</span><span>Ironwake</span></div></article>
+    <article class="match"><header><span>Lower semi · Bo5</span><span>Fri 19:00</span></header><div class="teams"><span>Static Bloom</span><em>vs</em><span>Halcyon Six</span></div></article>
+    <article class="match"><header><span>Lower semi · Bo5</span><span>Fri 22:00</span></header><div class="teams"><span>Vantor Core</span><em>vs</em><span>Glasshouse</span></div></article>
+  </div>
+</section>
+
+<script type="importmap">
+{
+  "imports": {
+    "three": "https://cdn.jsdelivr.net/npm/three@0.186.1/build/three.module.js",
+    "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.186.1/examples/jsm/"
+  }
+}
+</script>
+
+<script type="module">
+import * as THREE from 'three';
+
+/**
+ * RGB-split glitch title.
+ * Usage: const fx = mount(element, { slot, text, narrowText, colors }); fx.burst(); later fx.destroy();
+ */
+function mount(container, {
+  slot = container, text = ['OVERCLOCK FINALS'], narrowText = ['OVERCLOCK', 'FINALS'],
+  colors = ['#ff2e4d', '#29f0ff'], idle = 0.12
+} = {}) {
+  const reduceMotion = matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+  const renderer = new THREE.WebGLRenderer({ antialias: false, alpha: true, premultipliedAlpha: true, powerPreference: 'high-performance' });
+  const pr = Math.min(devicePixelRatio, 2);
+  renderer.setPixelRatio(pr);
+  renderer.setClearColor(0x000000, 0);
+  container.appendChild(renderer.domElement);
+
+  const scene = new THREE.Scene();
+  const camera = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
+
+  const canvas = document.createElement('canvas');
+  const ctx = canvas.getContext('2d');
+  const texture = new THREE.CanvasTexture(canvas);
+  texture.minFilter = THREE.LinearFilter;
+  texture.generateMipmaps = false;
+  texture.colorSpace = THREE.NoColorSpace;
+
+  const uniforms = {
+    uMap: { value: texture },
+    uTime: { value: 0 },
+    uGlitch: { value: 0.5 },
+    uRes: { value: new THREE.Vector2(1, 1) },
+    uBox: { value: new THREE.Vector4(0, 0, 1, 1) },        // slot in uv space: minX, minY, maxX, maxY
+    uA: { value: new THREE.Color(colors[0]) },
+    uB: { value: new THREE.Color(colors[1]) }
+  };
+
+  const material = new THREE.ShaderMaterial({
+    uniforms, transparent: true, premultipliedAlpha: true, depthTest: false,
+    vertexShader: `varying vec2 vUv; void main() { vUv = uv; gl_Position = vec4(position.xy, 0.0, 1.0); }`,
+    fragmentShader: /* glsl */`
+      uniform sampler2D uMap;
+      uniform float uTime, uGlitch;
+      uniform vec2 uRes;
+      uniform vec4 uBox;
+      uniform vec3 uA, uB;
+      varying vec2 vUv;
+      float hash(float n) { return fract(sin(n * 127.1) * 43758.5453); }
+      float hash2(vec2 p) { return fract(sin(dot(p, vec2(41.3, 289.1))) * 43758.5453); }
+      void main() {
+        vec2 uv = vUv;
+        float g = uGlitch;
+        float t = floor(uTime * 14.0);
+        float boxH = uBox.w - uBox.y;
+        float ly = (uv.y - uBox.y) / boxH;                // 0..1 across the title height
+
+        // thin slices that jump sideways
+        float rows = 18.0 + floor(hash(t) * 30.0);
+        float row = floor(ly * rows);
+        float on = step(1.0 - (0.06 + g * 0.5), hash(row * 1.37 + t * 3.1));
+        float shift = (hash(row + t * 7.7) - 0.5) * on * (0.012 + 0.07 * g);
+        // a few big blocks
+        float blk = floor(ly * 4.0 + hash(t * 0.3) * 2.0);
+        shift += (hash(blk * 9.1 + t) - 0.5) * step(0.9 - g * 0.45, hash(blk * 3.3 + t * 1.9)) * 0.16 * g;
+        uv.x += shift;
+
+        // pixelate a few rows while bursting
+        float pix = step(0.93 - g * 0.25, hash(row * 5.1 + t * 0.7)) * step(0.25, g);
+        float cells = uRes.x / mix(14.0, 6.0, hash(row + t));
+        uv.x = mix(uv.x, (floor(uv.x * cells) + 0.5) / cells, pix);
+
+        float split = (2.5 + 26.0 * g * g + 6.0 * g) / uRes.x;
+        float yJ = (hash(t + 2.0) - 0.5) * g * 6.0 / uRes.y;
+        float aR = texture2D(uMap, uv + vec2(split, yJ)).a;
+        float aM = texture2D(uMap, uv).a;
+        float aC = texture2D(uMap, uv - vec2(split, -yJ)).a;
+
+        vec3 col = uA * aR + uB * aC;                    // red + cyan overlap reads as white
+        col = max(col, vec3(aM * aR * aC));
+        float a = max(max(aR, aC), aM * 0.9);
+
+        // scanlines and interference lines inside the title band
+        float inBand = step(uBox.y - 0.02, vUv.y) * step(vUv.y, uBox.w + 0.02);
+        col *= 0.82 + 0.18 * sin(gl_FragCoord.y * 1.9);
+        float line = step(0.992 - g * 0.03, hash(floor(vUv.y * uRes.y / 2.0) + t * 13.0)) * inBand;
+        float lx = smoothstep(uBox.x - 0.05, uBox.x + 0.1, vUv.x) * smoothstep(uBox.z + 0.05, uBox.z - 0.1, vUv.x);
+        vec3 lineCol = mix(uB, uA, hash(t + vUv.y * 40.0));
+        col += lineCol * line * lx * (0.25 + 0.5 * g);
+        a = max(a, line * lx * (0.25 + 0.5 * g));
+        // sparse static specks
+        float sp = step(0.9985 - g * 0.004, hash2(floor(gl_FragCoord.xy / 3.0) + t)) * inBand;
+        col += vec3(sp * 0.6); a = max(a, sp * 0.6);
+
+        col = min(col, vec3(1.0)) * a / max(a, 1e-3);
+        gl_FragColor = vec4(col, a);
+      }
+    `
+  });
+  const quad = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), material);
+  scene.add(quad);
+
+  const family = 'system-ui, -apple-system, "Segoe UI", Roboto, sans-serif';
+  const slotRect = { x: 0, y: 0, w: 1, h: 1 };
+
+  function paint(W, H) {
+    canvas.width = Math.round(W * pr); canvas.height = Math.round(H * pr);
+    ctx.setTransform(pr, 0, 0, pr, 0, 0);
+    ctx.clearRect(0, 0, W, H);
+    const cr = container.getBoundingClientRect(), sr = slot.getBoundingClientRect();
+    Object.assign(slotRect, { x: sr.left - cr.left, y: sr.top - cr.top, w: sr.width, h: sr.height });
+    const lines = sr.width / sr.height < 5 ? narrowText : text;
+    const font = s => `italic 900 ${s}px ${family}`;
+    ctx.font = font(100);
+    const ms = lines.map(l => ctx.measureText(l));
+    const asc = Math.max(...ms.map(m => m.actualBoundingBoxAscent)), desc = Math.max(...ms.map(m => m.actualBoundingBoxDescent));
+    const lh = (asc + desc) * 1.08, total = lh * lines.length - (asc + desc) * 0.08;
+    const s = Math.min(sr.height / total, sr.width * 0.97 / Math.max(...ms.map(m => m.width)));
+    ctx.font = font(100 * s);
+    ctx.fillStyle = '#fff'; ctx.textBaseline = 'alphabetic';
+    let y = slotRect.y + (sr.height - total * s) / 2 + asc * s;
+    for (const l of lines) { ctx.fillText(l, slotRect.x + 4, y); y += lh * s; }
+    uniforms.uBox.value.set(slotRect.x / W, 1 - (slotRect.y + slotRect.h) / H, (slotRect.x + slotRect.w) / W, 1 - slotRect.y / H);
+    texture.dispose();
+    texture.needsUpdate = true;
+  }
+
+  const render = () => renderer.render(scene, camera);
+
+  const resize = () => {
+    const w = Math.max(1, container.clientWidth), h = Math.max(1, container.clientHeight);
+    renderer.setSize(w, h, false);
+    uniforms.uRes.value.set(w * pr, h * pr);
+    paint(w, h);
+    render();
+  };
+  const ro = new ResizeObserver(resize);
+  ro.observe(container);
+
+  // Glitch intensity: idles low, bursts on hover / tap / at random
+  let glitch = 0.9, time = 0, nextAuto = 1.6, overTitle = false;
+  const burst = (amount = 1) => {
+    glitch = Math.max(glitch, amount);
+    if (reduceMotion) { time += 0.37; uniforms.uTime.value = time; uniforms.uGlitch.value = 0.55; render(); }
+  };
+  const inTitle = e => {
+    const r = container.getBoundingClientRect();
+    const x = e.clientX - r.left, y = e.clientY - r.top;
+    return x > slotRect.x - 10 && x < slotRect.x + slotRect.w && y > slotRect.y - 10 && y < slotRect.y + slotRect.h + 10;
+  };
+  const onMove = e => {
+    const over = inTitle(e);
+    if (over && !overTitle) burst(0.85);
+    overTitle = over;
+  };
+  const onDown = e => {
+    const r = container.getBoundingClientRect();
+    if (e.clientY >= r.top && e.clientY <= r.bottom) burst(1.15);
+  };
+  window.addEventListener('pointermove', onMove, { passive: true });
+  window.addEventListener('pointerdown', onDown, { passive: true });
+
+  let last = performance.now(), visible = true;
+  const frame = now => {
+    const dt = Math.min((now - last) / 1000, 0.1); last = now;
+    time += dt;
+    if (time > nextAuto) { glitch = Math.max(glitch, 0.35 + Math.random() * 0.45); nextAuto = time + 1.6 + Math.random() * 2.6; }
+    glitch += (idle - glitch) * (1 - Math.exp(-dt * 3.2));
+    uniforms.uTime.value = time;
+    uniforms.uGlitch.value = glitch + (Math.random() < 0.04 ? 0.25 : 0);
+    render();
+  };
+  const updateLoop = () => {
+    const run = visible && !document.hidden && !reduceMotion;
+    if (run) last = performance.now();
+    renderer.setAnimationLoop(run ? frame : null);
+  };
+  const io = new IntersectionObserver(([entry]) => { visible = entry.isIntersecting; updateLoop(); });
+  io.observe(container);
+  document.addEventListener('visibilitychange', updateLoop);
+
+  if (reduceMotion) { time = 3.71; uniforms.uTime.value = time; uniforms.uGlitch.value = 0.24; }
+  resize();
+  updateLoop();
+
+  return {
+    burst,
+    destroy() {
+      renderer.setAnimationLoop(null);
+      io.disconnect();
+      ro.disconnect();
+      document.removeEventListener('visibilitychange', updateLoop);
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerdown', onDown);
+      quad.geometry.dispose();
+      material.dispose();
+      texture.dispose();
+      renderer.dispose();
+      renderer.domElement.remove();
+    }
+  };
+}
+
+mount(document.querySelector('[data-fx]'), { slot: document.querySelector('[data-slot]') });
+</script>
+</body>
+</html>

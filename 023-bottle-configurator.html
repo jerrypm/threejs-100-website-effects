@@ -1,0 +1,432 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>023 · Bottle Configurator</title>
+<!--
+@title Bottle Configurator
+@category Product Showcase
+@use Skincare shop product page, the configurable product image next to price, options and add-to-cart
+@prompt Build a skincare product block in Three.js: copy, a 3D serum bottle on a plinth, then options, price and add-to-cart. Model the pump bottle with LatheGeometry profiles for glass, liquid, collar and pump, and wrap a CanvasTexture label on an open cylinder segment. Use MeshPhysicalMaterial transmission, thickness and attenuation color for the glass, lit by RoomEnvironment through PMREMGenerator, with a canvas contact shadow. Buttons switch tint, finish (frosted, gloss, soft-touch) and size, which also changes the price; colors ease over. The bottle sways and can be dragged to turn (touch-action: pan-y). Make it website-ready: mount it into a container element with a ResizeObserver, cap the pixel ratio, pause rendering when it is off-screen or the tab is hidden, show a still frame for prefers-reduced-motion, and return a destroy() function that cleans everything up. One HTML file, Three.js from a CDN import map, no external assets.
+@tech LatheGeometry, MeshPhysicalMaterial transmission and attenuation, CanvasTexture wrap label, RoomEnvironment PMREM, eased material transitions
+@stat 10 meshes, about 6.7k triangles, 1 transmission pass
+@controls Drag the bottle to turn it · Tint, finish and size buttons restyle the bottle · Size updates the price
+-->
+<style>
+  :root { --bg: #f7f1ec; --card: #efe3dc; --ink: #3b2a26; --muted: #86706a; --line: rgba(59,42,38,.14); --accent: #b4553f; }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; background: var(--bg); color: var(--ink); font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+  a { color: inherit; text-decoration: none; }
+  button { font: inherit; color: inherit; }
+  .serif { font-family: ui-serif, Georgia, "Times New Roman", serif; }
+
+  .bar { background: var(--ink); color: #f7f1ec; text-align: center; font-size: 13px; padding: 9px 16px; letter-spacing: .02em; }
+  .nav { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 18px clamp(16px, 4vw, 48px); }
+  .logo { font-size: 22px; letter-spacing: .32em; text-transform: uppercase; font-weight: 600; }
+  .links { display: flex; gap: 26px; font-size: 14px; color: var(--muted); }
+  .cart { font-size: 14px; }
+
+  .crumbs { font-size: 13px; color: var(--muted); padding: 0 clamp(16px, 4vw, 48px) 14px; }
+  .pdp { display: grid; grid-template-columns: minmax(0, .9fr) minmax(0, 1.25fr) minmax(0, .9fr); gap: clamp(16px, 3vw, 40px); padding: 0 clamp(16px, 4vw, 48px) 56px; align-items: center; }
+  .stage { position: relative; height: min(76svh, 720px); min-height: 520px; border-radius: 28px; overflow: hidden; background: var(--card); transition: background-color .6s; }
+  .fx { position: absolute; inset: 0; }
+  .fx canvas { display: block; width: 100%; height: 100%; touch-action: pan-y; cursor: grab; }
+  .fx canvas:active { cursor: grabbing; }
+  .tag { position: absolute; top: 18px; left: 18px; font-size: 12px; font-weight: 600; background: rgba(255,255,255,.7); padding: 6px 12px; border-radius: 999px; pointer-events: none; }
+  .drag { position: absolute; bottom: 16px; left: 0; right: 0; text-align: center; font-size: 12px; color: var(--muted); pointer-events: none; }
+
+  .eyebrow { font-size: 12px; letter-spacing: .18em; text-transform: uppercase; color: var(--accent); font-weight: 700; margin: 0 0 14px; }
+  h1 { font-size: clamp(2.2rem, 3.6vw, 3.2rem); line-height: 1.04; letter-spacing: -0.01em; font-weight: 500; margin: 0 0 14px; }
+  .rating { font-size: 13px; color: var(--muted); margin: 0 0 18px; }
+  .rating span { color: var(--accent); letter-spacing: 1px; }
+  .desc { line-height: 1.65; color: var(--muted); margin: 0 0 22px; }
+  .ingr { list-style: none; padding: 0; margin: 0; display: grid; gap: 10px; }
+  .ingr li { display: flex; gap: 12px; align-items: baseline; font-size: 14px; border-top: 1px solid var(--line); padding-top: 10px; }
+  .ingr b { min-width: 52px; font-size: 15px; }
+
+  .price { font-size: 30px; margin: 0 0 4px; letter-spacing: -0.01em; }
+  .unit { font-size: 13px; color: var(--muted); margin: 0 0 24px; }
+  .opt { margin: 0 0 20px; }
+  .opt p { font-size: 13px; margin: 0 0 10px; color: var(--muted); }
+  .opt p b { color: var(--ink); font-weight: 600; }
+  .dots { display: flex; gap: 12px; }
+  .dot { width: 34px; height: 34px; border-radius: 50%; border: 0; padding: 0; background: var(--c); cursor: pointer; box-shadow: inset 0 0 0 1px rgba(0,0,0,.12); position: relative; }
+  .dot[aria-pressed="true"]::after { content: ""; position: absolute; inset: -5px; border: 1.5px solid var(--ink); border-radius: 50%; }
+  .chips { display: flex; gap: 8px; flex-wrap: wrap; }
+  .chip { border: 1px solid var(--line); background: transparent; padding: 10px 14px; border-radius: 999px; font-size: 14px; cursor: pointer; }
+  .chip[aria-pressed="true"] { background: var(--ink); color: var(--bg); border-color: var(--ink); }
+  .add { width: 100%; border: 0; background: var(--accent); color: #fff; font-weight: 650; font-size: 15px; padding: 17px 20px; border-radius: 14px; cursor: pointer; display: flex; justify-content: space-between; margin: 6px 0 14px; }
+  .sub { display: flex; gap: 10px; align-items: center; font-size: 13px; color: var(--muted); margin: 0 0 18px; }
+  .sub input { accent-color: var(--accent); width: 16px; height: 16px; }
+  .perks { font-size: 13px; color: var(--muted); line-height: 1.9; margin: 0; padding: 0; list-style: none; }
+  .dot:focus-visible, .chip:focus-visible, .add:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+
+  @media (max-width: 1000px) {
+    .links { display: none; }
+    .pdp { grid-template-columns: 1fr 1fr; grid-template-areas: "stage stage" "info opts"; }
+    .stage { grid-area: stage; height: 60svh; min-height: 380px; }
+    .info { grid-area: info; } .opts { grid-area: opts; }
+  }
+  @media (max-width: 640px) {
+    .pdp { grid-template-columns: 1fr; grid-template-areas: "stage" "info" "opts"; }
+    .stage { height: 58svh; max-height: 520px; border-radius: 22px; }
+  }
+</style>
+</head>
+<body>
+<div class="bar">Free samples with every order over €40 · Carbon-neutral shipping</div>
+<nav class="nav" aria-label="Main">
+  <a class="logo serif" href="#">Saltmere</a>
+  <div class="links"><a href="#">Serums</a><a href="#">Cleansers</a><a href="#">Moisturisers</a><a href="#">Our lab</a></div>
+  <a class="cart" href="#">Cart (<span id="cartN">0</span>)</a>
+</nav>
+<p class="crumbs">Skincare / Serums / Barrier Serum</p>
+
+<main class="pdp">
+  <section class="info" aria-labelledby="pname">
+    <p class="eyebrow">Night serum · all skin types</p>
+    <h1 id="pname" class="serif">Barrier Serum with sea fennel</h1>
+    <p class="rating"><span>★★★★★</span> 4.9 · 2,184 reviews</p>
+    <p class="desc">A weightless gel serum that calms redness overnight and rebuilds the moisture barrier in 14 days. Fragrance-free, made in small batches on the Atlantic coast.</p>
+    <ul class="ingr">
+      <li><b>10%</b>Niacinamide, to even tone and refine pores</li>
+      <li><b>2%</b>Sea fennel extract, a gentle retinol alternative</li>
+      <li><b>1%</b>Ceramide complex, locks in moisture</li>
+    </ul>
+  </section>
+
+  <div class="stage" id="stage">
+    <div class="fx" data-fx role="img" aria-label="3D view of the Saltmere Barrier Serum bottle"></div>
+    <span class="tag">Refillable glass</span>
+    <p class="drag">Drag to turn</p>
+  </div>
+
+  <section class="opts" aria-label="Options">
+    <p class="price serif" id="price">€48</p>
+    <p class="unit" id="unit">50 ml · €96.00 / 100 ml</p>
+    <div class="opt">
+      <p>Tint · <b id="tintName">Blush</b></p>
+      <div class="dots" role="group" aria-label="Tint">
+        <button class="dot" style="--c:#e6b3a6" data-tint="0" aria-pressed="true" aria-label="Blush"></button>
+        <button class="dot" style="--c:#c8833f" data-tint="1" aria-pressed="false" aria-label="Amber"></button>
+        <button class="dot" style="--c:#9fb59a" data-tint="2" aria-pressed="false" aria-label="Sage"></button>
+      </div>
+    </div>
+    <div class="opt">
+      <p>Finish</p>
+      <div class="chips" role="group" aria-label="Finish">
+        <button class="chip" data-finish="0" aria-pressed="true">Frosted</button>
+        <button class="chip" data-finish="1" aria-pressed="false">Gloss</button>
+        <button class="chip" data-finish="2" aria-pressed="false">Soft-touch</button>
+      </div>
+    </div>
+    <div class="opt">
+      <p>Size</p>
+      <div class="chips" role="group" aria-label="Size">
+        <button class="chip" data-size="30" aria-pressed="false">30 ml</button>
+        <button class="chip" data-size="50" aria-pressed="true">50 ml</button>
+      </div>
+    </div>
+    <button class="add" id="add"><span>Add to cart</span><span id="addPrice">€48</span></button>
+    <label class="sub"><input type="checkbox" checked> Subscribe &amp; save 15% · refill every 8 weeks</label>
+    <ul class="perks"><li>✓ Dermatologist tested on sensitive skin</li><li>✓ Return the empty bottle, get €4 back</li></ul>
+  </section>
+</main>
+
+<script type="importmap">
+{
+  "imports": {
+    "three": "https://cdn.jsdelivr.net/npm/three@0.186.1/build/three.module.js",
+    "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.186.1/examples/jsm/"
+  }
+}
+</script>
+
+<script type="module">
+import * as THREE from 'three';
+import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
+
+const TINTS = [
+  { name: 'Blush', glass: '#f0b7a8', liquid: '#f7d7cc', opaque: '#e8b4a6', bg: '#efe3dc', label: '#fbf4ef' },
+  { name: 'Amber', glass: '#c77a32', liquid: '#e8b06a', opaque: '#b8743c', bg: '#efe4d6', label: '#f6ecdc' },
+  { name: 'Sage', glass: '#9cb895', liquid: '#d9e6cf', opaque: '#9fb59a', bg: '#e4e9e0', label: '#f4f6f0' }
+];
+const FINISHES = [
+  { transmission: 1, roughness: 0.42, clearcoat: 0 },     // frosted
+  { transmission: 1, roughness: 0.04, clearcoat: 1 },     // gloss
+  { transmission: 0, roughness: 0.62, clearcoat: 0 }      // soft-touch
+];
+
+/**
+ * Serum bottle configurator.
+ * Usage: const fx = mount(el, { tint: 0, finish: 0 }); fx.set({ tint, finish, size }); fx.destroy();
+ */
+function mount(container, { tint = 0, finish = 0, sway = 1 } = {}) {
+  const reduceMotion = matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+  const renderer = new THREE.WebGLRenderer({ antialias: true });
+  renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+  renderer.toneMapping = THREE.NeutralToneMapping;
+  container.appendChild(renderer.domElement);
+  const canvas = renderer.domElement;
+
+  const scene = new THREE.Scene();
+  scene.background = new THREE.Color(TINTS[tint].bg);
+  const pmrem = new THREE.PMREMGenerator(renderer);
+  const room = new RoomEnvironment();
+  const envTex = pmrem.fromScene(room, 0.03).texture;
+  scene.environment = envTex;
+  room.dispose(); pmrem.dispose();
+
+  const key = new THREE.DirectionalLight(0xfff3ea, 1.6);
+  key.position.set(-3, 4, 3);
+  scene.add(key);
+  const back = new THREE.DirectionalLight(0xffffff, 1.2);
+  back.position.set(2, 2, -3);
+  scene.add(back);
+
+  const camera = new THREE.PerspectiveCamera(24, 1, 0.1, 50);
+
+  const tex = (w, h, draw) => {
+    const c = document.createElement('canvas'); c.width = w; c.height = h;
+    draw(c.getContext('2d'), w, h);
+    const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; t.anisotropy = 8;
+    return t;
+  };
+
+  // ---------- profiles (x = radius, y = height) ----------
+  const R = 0.46, BH = 1.36;
+  const glassPts = [];
+  glassPts.push(new THREE.Vector2(0.0, 0.0));
+  for (let i = 0; i <= 6; i++) { const a = -Math.PI / 2 + (i / 6) * (Math.PI / 2); glassPts.push(new THREE.Vector2(R - 0.06 + Math.cos(a) * 0.06, 0.06 + Math.sin(a) * 0.06)); }
+  glassPts.push(new THREE.Vector2(R, BH - 0.16));
+  for (let i = 1; i <= 10; i++) { const a = (i / 10) * (Math.PI / 2); glassPts.push(new THREE.Vector2(0.19 + (R - 0.19) * Math.cos(a), BH - 0.16 + 0.2 * Math.sin(a))); }
+  glassPts.push(new THREE.Vector2(0.17, BH + 0.06));
+  glassPts.push(new THREE.Vector2(0.17, BH + 0.14));
+  const glassGeo = new THREE.LatheGeometry(glassPts, 96);
+
+  const liqPts = [new THREE.Vector2(0, 0.07), new THREE.Vector2(R - 0.07, 0.07), new THREE.Vector2(R - 0.045, 0.11), new THREE.Vector2(R - 0.045, 0.98), new THREE.Vector2(0, 0.98)];
+  const liquidGeo = new THREE.LatheGeometry(liqPts, 64);
+
+  const collarPts = [new THREE.Vector2(0.0, 0), new THREE.Vector2(0.205, 0), new THREE.Vector2(0.215, 0.015), new THREE.Vector2(0.215, 0.17), new THREE.Vector2(0.2, 0.19), new THREE.Vector2(0.12, 0.2), new THREE.Vector2(0.06, 0.2), new THREE.Vector2(0.06, 0.24), new THREE.Vector2(0, 0.24)];
+  const collarGeo = new THREE.LatheGeometry(collarPts, 64);
+  const stemGeo = new THREE.CylinderGeometry(0.04, 0.04, 0.12, 24);
+  const headPts = [new THREE.Vector2(0, 0), new THREE.Vector2(0.15, 0), new THREE.Vector2(0.16, 0.02), new THREE.Vector2(0.16, 0.13), new THREE.Vector2(0.14, 0.16), new THREE.Vector2(0, 0.165)];
+  const headGeo = new THREE.LatheGeometry(headPts, 64);
+  const nozzleGeo = new THREE.CylinderGeometry(0.035, 0.04, 0.24, 20);
+  nozzleGeo.rotateZ(Math.PI / 2); nozzleGeo.translate(0.2, 0, 0);
+
+  // ---------- label ----------
+  const labelCanvas = document.createElement('canvas'); labelCanvas.width = 1024; labelCanvas.height = 560;
+  const labelTex = new THREE.CanvasTexture(labelCanvas); labelTex.colorSpace = THREE.SRGBColorSpace; labelTex.anisotropy = 8;
+  const drawLabel = (paper, size) => {
+    const g = labelCanvas.getContext('2d'), W = 1024, H = 560;
+    g.fillStyle = paper; g.fillRect(0, 0, W, H);
+    // paper fibre
+    for (let i = 0; i < 2200; i++) { g.fillStyle = `rgba(80,50,40,${Math.random() * 0.035})`; g.fillRect(Math.random() * W, Math.random() * H, 2, 1); }
+    g.fillStyle = '#3b2a26'; g.textAlign = 'center';
+    g.font = '600 34px system-ui, sans-serif'; g.letterSpacing = '18px';
+    g.fillText('SALTMERE', W / 2 + 9, 96);
+    g.letterSpacing = '0px';
+    g.fillStyle = '#b4553f'; g.fillRect(W / 2 - 28, 126, 56, 3);
+    g.fillStyle = '#3b2a26'; g.font = '500 92px Georgia, "Times New Roman", serif';
+    g.fillText('Barrier', W / 2, 250);
+    g.font = 'italic 400 64px Georgia, "Times New Roman", serif';
+    g.fillText('Serum', W / 2, 322);
+    g.font = '500 25px system-ui, sans-serif'; g.fillStyle = '#86706a'; g.letterSpacing = '4px';
+    g.fillText('NIACINAMIDE 10% · SEA FENNEL 2%', W / 2, 400);
+    g.letterSpacing = '0px';
+    g.strokeStyle = 'rgba(59,42,38,.3)'; g.lineWidth = 2; g.beginPath(); g.moveTo(180, 446); g.lineTo(W - 180, 446); g.stroke();
+    g.fillStyle = '#3b2a26'; g.font = '600 26px system-ui, sans-serif';
+    g.fillText(`${size} ml · ${size === 50 ? '1.7' : '1.0'} fl oz`, W / 2, 496);
+    labelTex.needsUpdate = true;
+  };
+  const LABEL_H = 0.62, LABEL_ARC = 2.2;
+  const labelGeo = new THREE.CylinderGeometry(R + 0.004, R + 0.004, LABEL_H, 64, 1, true, -LABEL_ARC / 2, LABEL_ARC);
+  labelGeo.translate(0, 0.56, 0);
+
+  // ---------- materials ----------
+  const T = TINTS[tint], F = FINISHES[finish];
+  const glassMat = new THREE.MeshPhysicalMaterial({
+    color: 0xffffff, metalness: 0, roughness: F.roughness, transmission: F.transmission, thickness: 0.35, ior: 1.5,
+    attenuationColor: new THREE.Color(T.glass), attenuationDistance: 0.55, clearcoat: F.clearcoat, clearcoatRoughness: 0.05,
+    specularIntensity: 1
+  });
+  // the liquid is opaque so it shows up inside the transmission pass of the glass
+  const liquidMat = new THREE.MeshPhysicalMaterial({ color: T.liquid, roughness: 0.25, sheen: 0.5, sheenColor: new THREE.Color(0xffffff) });
+  const goldMat = new THREE.MeshPhysicalMaterial({ color: '#d8b48a', metalness: 1, roughness: 0.22 });
+  const capMat = new THREE.MeshPhysicalMaterial({ color: '#f6eee8', roughness: 0.38, clearcoat: 0.5 });
+  const labelMat = new THREE.MeshStandardMaterial({ map: labelTex, roughness: 0.75, side: THREE.DoubleSide });
+  drawLabel(T.label, 50);
+
+  const bottle = new THREE.Group();
+  const glass = new THREE.Mesh(glassGeo, glassMat); glass.renderOrder = 1;
+  const liquid = new THREE.Mesh(liquidGeo, liquidMat);
+  const label = new THREE.Mesh(labelGeo, labelMat);
+  const collar = new THREE.Mesh(collarGeo, goldMat); collar.position.y = 0.02;
+  const stem = new THREE.Mesh(stemGeo, goldMat); stem.position.y = 0.28;
+  const head = new THREE.Mesh(headGeo, capMat); head.position.y = 0.33;
+  const nozzle = new THREE.Mesh(nozzleGeo, capMat); nozzle.position.y = 0.42;
+  const neck = new THREE.Group(); neck.position.y = BH; neck.add(collar, stem, head, nozzle);
+  bottle.add(glass, liquid, label, neck);
+  scene.add(bottle);
+
+  // ---------- plinth, shadow, halo ----------
+  const plinthMat = new THREE.MeshStandardMaterial({ color: '#ffffff', roughness: 0.85 });
+  const plinth = new THREE.Mesh(new THREE.CylinderGeometry(0.95, 0.95, 0.5, 96), plinthMat);
+  plinth.position.y = -0.25;
+  scene.add(plinth);
+  const shadowTex = tex(256, 256, (g, w, h) => {
+    const grd = g.createRadialGradient(w / 2, h / 2, 0, w / 2, h / 2, w / 2);
+    grd.addColorStop(0, 'rgba(60,35,25,.55)'); grd.addColorStop(.42, 'rgba(60,35,25,.22)'); grd.addColorStop(1, 'rgba(60,35,25,0)');
+    g.fillStyle = grd; g.fillRect(0, 0, w, h);
+  });
+  const shadowMat = new THREE.MeshBasicMaterial({ map: shadowTex, transparent: true, depthWrite: false, toneMapped: false });
+  const shadow = new THREE.Mesh(new THREE.PlaneGeometry(1.5, 1.5), shadowMat);
+  shadow.rotation.x = -Math.PI / 2; shadow.position.set(0.12, 0.002, 0.04);
+  scene.add(shadow);
+  const haloTex = tex(256, 256, (g, w, h) => {
+    const grd = g.createRadialGradient(w / 2, h / 2, 0, w / 2, h / 2, w / 2);
+    grd.addColorStop(0, 'rgba(255,255,255,.85)'); grd.addColorStop(.5, 'rgba(255,255,255,.3)'); grd.addColorStop(1, 'rgba(255,255,255,0)');
+    g.fillStyle = grd; g.fillRect(0, 0, w, h);
+  });
+  const haloMat = new THREE.MeshBasicMaterial({ map: haloTex, transparent: true, depthWrite: false, toneMapped: false });
+  const halo = new THREE.Mesh(new THREE.PlaneGeometry(4.2, 4.2), haloMat);
+  halo.position.set(0, 1.1, -2.2);
+  scene.add(halo);
+
+  // ---------- state ----------
+  const state = { tint, finish, size: 50 };
+  const goal = { glass: new THREE.Color(T.glass), liquid: new THREE.Color(T.liquid), bg: new THREE.Color(T.bg), opaque: new THREE.Color(T.opaque), rough: F.roughness, trans: F.transmission, coat: F.clearcoat, sy: 1 };
+  const cur = { opaque: new THREE.Color(T.opaque), white: new THREE.Color(0xffffff) };
+
+  let angle = 0.35, vel = 0, time = 0, dragOffset = 0;
+  const applyMaterials = k => {
+    glassMat.attenuationColor.lerp(goal.glass, k);
+    liquidMat.color.lerp(goal.liquid, k);
+    scene.background.lerp(goal.bg, k);
+    glassMat.roughness += (goal.rough - glassMat.roughness) * k;
+    glassMat.transmission += (goal.trans - glassMat.transmission) * k;
+    if (goal.trans === 0 && glassMat.transmission < 0.02) glassMat.transmission = 0;
+    if (goal.trans > 0 && glassMat.transmission < 0.02) glassMat.transmission = 0.02;
+    glassMat.clearcoat += (goal.coat - glassMat.clearcoat) * k;
+    // opaque finish tints the glass body itself
+    const op = 1 - glassMat.transmission;
+    glassMat.color.copy(cur.white).lerp(goal.opaque, op);
+    liquid.visible = glassMat.transmission > 0.05;
+    bottle.scale.y += (goal.sy - bottle.scale.y) * k;
+    neck.scale.y = 1 / bottle.scale.y;   // keep the pump the same size
+  };
+
+  const set = ({ tint: ti = state.tint, finish: fi = state.finish, size = state.size }) => {
+    const tChanged = ti !== state.tint, sChanged = size !== state.size;
+    Object.assign(state, { tint: ti, finish: fi, size });
+    const t = TINTS[ti], f = FINISHES[fi];
+    goal.glass.set(t.glass); goal.liquid.set(t.liquid); goal.bg.set(t.bg); goal.opaque.set(t.opaque);
+    goal.rough = f.roughness; goal.trans = f.transmission; goal.coat = f.clearcoat;
+    goal.sy = size === 30 ? 0.8 : 1;
+    if (tChanged || sChanged) drawLabel(t.label, size);
+    if (!running) { applyMaterials(1); render(); }
+  };
+
+  // ---------- drag ----------
+  let dragging = false, lastX = 0, lastT = 0;
+  const down = e => { dragging = true; lastX = e.clientX; lastT = performance.now(); canvas.setPointerCapture(e.pointerId); };
+  const move = e => {
+    if (!dragging) return;
+    const now = performance.now(), d = (e.clientX - lastX) * 0.01;
+    dragOffset += d; vel = d / Math.max(0.016, (now - lastT) / 1000);
+    lastX = e.clientX; lastT = now;
+    if (!running) { pose(); render(); }
+  };
+  const up = e => { dragging = false; if (canvas.hasPointerCapture(e.pointerId)) canvas.releasePointerCapture(e.pointerId); };
+  canvas.addEventListener('pointerdown', down);
+  canvas.addEventListener('pointermove', move);
+  canvas.addEventListener('pointerup', up);
+  canvas.addEventListener('pointercancel', up);
+
+  const pose = () => {
+    bottle.rotation.y = angle + dragOffset + (reduceMotion ? 0 : Math.sin(time * 0.45) * 0.5 * sway);
+  };
+
+  const render = () => renderer.render(scene, camera);
+  let running = false;
+
+  const resize = () => {
+    const w = Math.max(1, container.clientWidth), h = Math.max(1, container.clientHeight);
+    renderer.setSize(w, h, false);
+    camera.aspect = w / h;
+    const vf = THREE.MathUtils.degToRad(camera.fov);
+    const fitH = 2.75, fitW = 2.3;
+    const dist = Math.max(fitH / 2 / Math.tan(vf / 2), fitW / 2 / (Math.tan(vf / 2) * camera.aspect));
+    camera.position.set(0, 0.95 + dist * 0.17, dist);
+    camera.lookAt(0, 0.82, 0);
+    camera.updateProjectionMatrix();
+    pose(); render();
+  };
+  const ro = new ResizeObserver(resize);
+  ro.observe(container);
+
+  let last = performance.now(), visible = true;
+  const frame = now => {
+    const dt = Math.min((now - last) / 1000, 0.1); last = now;
+    time += dt;
+    if (!dragging) { dragOffset += vel * dt; vel *= Math.pow(0.04, dt); }
+    applyMaterials(Math.min(1, dt * 4));
+    pose();
+    render();
+  };
+  const updateLoop = () => {
+    running = visible && !document.hidden && !reduceMotion;
+    if (running) last = performance.now();
+    renderer.setAnimationLoop(running ? frame : null);
+  };
+  const io = new IntersectionObserver(([entry]) => { visible = entry.isIntersecting; updateLoop(); });
+  io.observe(container);
+  document.addEventListener('visibilitychange', updateLoop);
+
+  applyMaterials(1);
+  resize();
+  updateLoop();
+
+  return {
+    set,
+    destroy() {
+      renderer.setAnimationLoop(null);
+      io.disconnect(); ro.disconnect();
+      document.removeEventListener('visibilitychange', updateLoop);
+      canvas.removeEventListener('pointerdown', down);
+      canvas.removeEventListener('pointermove', move);
+      canvas.removeEventListener('pointerup', up);
+      canvas.removeEventListener('pointercancel', up);
+      [glassGeo, liquidGeo, collarGeo, stemGeo, headGeo, nozzleGeo, labelGeo, plinth.geometry, shadow.geometry, halo.geometry].forEach(g => g.dispose());
+      [glassMat, liquidMat, goldMat, capMat, labelMat, plinthMat, shadowMat, haloMat].forEach(m => m.dispose());
+      [labelTex, shadowTex, haloTex, envTex].forEach(t => t.dispose());
+      renderer.dispose();
+      canvas.remove();
+    }
+  };
+}
+
+const fx = mount(document.querySelector('[data-fx]'));
+const $ = id => document.getElementById(id);
+const PRICES = { 30: 34, 50: 48 };
+const press = (sel, btn) => document.querySelectorAll(sel).forEach(b => b.setAttribute('aria-pressed', String(b === btn)));
+document.querySelectorAll('[data-tint]').forEach(b => b.addEventListener('click', () => {
+  press('[data-tint]', b); const i = +b.dataset.tint;
+  $('tintName').textContent = TINTS[i].name; $('stage').style.backgroundColor = TINTS[i].bg;
+  fx.set({ tint: i });
+}));
+document.querySelectorAll('[data-finish]').forEach(b => b.addEventListener('click', () => { press('[data-finish]', b); fx.set({ finish: +b.dataset.finish }); }));
+document.querySelectorAll('[data-size]').forEach(b => b.addEventListener('click', () => {
+  press('[data-size]', b); const ml = +b.dataset.size, p = PRICES[ml];
+  $('price').textContent = $('addPrice').textContent = '€' + p;
+  $('unit').textContent = `${ml} ml · €${(p / ml * 100).toFixed(2)} / 100 ml`;
+  fx.set({ size: ml });
+}));
+let n = 0;
+$('add').addEventListener('click', () => { $('cartN').textContent = ++n; $('add').firstElementChild.textContent = 'Added to cart ✓'; });
+</script>
+</body>
+</html>

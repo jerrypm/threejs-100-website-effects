@@ -1,0 +1,293 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>038 · Type Tunnel</title>
+<!--
+@title Type Tunnel
+@category Text Effects
+@use Design and technology conference hero, an endless tunnel lined with the conference themes behind the event details
+@prompt Build a conference hero where the camera drifts forever through a tunnel lined with words, in Three.js. Draw the conference themes in a bold system font on a wide canvas strip with alternating accent colours and use it as a repeating CanvasTexture inside an open-ended CylinderGeometry rendered BackSide. A ShaderMaterial wraps the strip as one continuous helix so the text never breaks at a seam, scrolls it toward the camera and fades into teal fog. The far end bends with a slow sine, the camera leans toward the pointer, and scrolling speeds up the flight. Date, headline and ticket buttons stay HTML in a centre card over a radial vignette. Make it website-ready: mount it into a container element with a ResizeObserver, cap the pixel ratio, pause rendering when it is off-screen or the tab is hidden, show a still frame for prefers-reduced-motion, and return a destroy() function that cleans everything up. One HTML file, Three.js from a CDN import map, no external assets.
+@tech BackSide CylinderGeometry tunnel, repeating CanvasTexture, helical UV mapping in ShaderMaterial, distance fog, pointer-steered camera
+@stat 1 tunnel mesh (4,160 vertices), 1 draw call
+@controls Move the cursor to steer the camera · Scroll to fly faster · Drifts on its own when idle
+-->
+<style>
+  :root { --bg: #04191c; --ink: #effcf8; --muted: #9cc3bd; --mint: #5cf2c4; --amber: #ffcf5c; --line: rgba(239,252,248,.16); }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; background: var(--bg); color: var(--ink); font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+  a { color: inherit; text-decoration: none; }
+
+  .hero { position: relative; min-height: 100vh; min-height: 100svh; display: grid; grid-template-rows: auto 1fr auto; overflow: hidden; isolation: isolate; }
+  .fx { position: absolute; inset: 0; z-index: -2; pointer-events: none; }
+  .fx canvas { display: block; width: 100%; height: 100%; }
+  .hero::before { content: ""; position: absolute; inset: 0; z-index: -1; pointer-events: none; background: radial-gradient(46% 50% at 50% 50%, rgba(4,25,28,.95), rgba(4,25,28,.88) 45%, rgba(4,25,28,.4) 75%, rgba(4,25,28,0) 100%); }
+  @media (max-width: 760px) { .hero::before { background: radial-gradient(75% 46% at 50% 52%, rgba(4,25,28,.96), rgba(4,25,28,.9) 55%, rgba(4,25,28,.35) 85%, rgba(4,25,28,0) 100%); } }
+
+  .nav { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 22px clamp(16px, 5vw, 64px); }
+  .logo { font-weight: 800; letter-spacing: -0.02em; font-size: 18px; display: flex; align-items: center; gap: 10px; }
+  .logo i { width: 22px; height: 22px; border-radius: 50%; border: 3px solid var(--mint); box-shadow: inset 0 0 0 4px var(--bg), inset 0 0 0 9px var(--mint); display: block; }
+  .links { display: flex; gap: 26px; font-size: 14px; color: var(--muted); }
+  .links a:hover { color: var(--ink); }
+  .btn { display: inline-flex; align-items: center; gap: 8px; padding: 14px 22px; border-radius: 10px; font-weight: 650; font-size: 15px; }
+  .btn.small { padding: 10px 16px; font-size: 14px; }
+  .btn.primary { background: var(--mint); color: #032b23; }
+  .btn.ghost { border: 1px solid var(--line); background: rgba(4,25,28,.55); }
+  .btn:focus-visible { outline: 2px solid var(--amber); outline-offset: 3px; }
+
+  .card { align-self: center; justify-self: center; text-align: center; max-width: 760px; padding: 24px clamp(16px, 5vw, 40px) 40px; }
+  .date { display: inline-flex; flex-wrap: wrap; justify-content: center; gap: 6px 14px; font-size: 13px; font-weight: 650; letter-spacing: .12em; text-transform: uppercase; color: var(--mint); margin: 0 0 18px; }
+  .date span { color: var(--muted); }
+  h1 { font-size: clamp(2.5rem, 6.2vw, 5rem); line-height: 1; letter-spacing: -0.04em; margin: 0 0 18px; font-weight: 800; text-wrap: balance; }
+  h1 em { font-style: normal; color: var(--amber); }
+  .sub { font-size: clamp(1rem, 1.5vw, 1.18rem); line-height: 1.6; color: #b9d8d2; max-width: 50ch; margin: 0 auto 28px; text-shadow: 0 1px 12px #04191c, 0 0 4px #04191c; }
+  .cta { display: flex; flex-wrap: wrap; gap: 12px; justify-content: center; }
+  .price { margin: 18px 0 0; font-size: 13px; color: #b9d8d2; text-shadow: 0 0 6px #04191c, 0 0 12px #04191c; }
+  .date, h1 { text-shadow: 0 2px 18px rgba(4,25,28,.9); }
+  .price b { color: var(--ink); }
+
+  .stats { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); border-top: 1px solid var(--line); background: rgba(4,25,28,.75); backdrop-filter: blur(8px); }
+  .stats div { padding: 18px clamp(12px, 3vw, 32px); border-right: 1px solid var(--line); font-size: 13px; color: var(--muted); }
+  .stats div:last-child { border-right: 0; }
+  .stats b { display: block; font-size: clamp(1.2rem, 2.2vw, 1.6rem); color: var(--ink); letter-spacing: -0.02em; }
+
+  @media (max-width: 760px) { .links { display: none; } .stats { grid-template-columns: repeat(2, minmax(0, 1fr)); } .stats div:nth-child(2) { border-right: 0; } .stats div:nth-child(-n+2) { border-bottom: 1px solid var(--line); } }
+</style>
+</head>
+<body>
+<section class="hero">
+  <div class="fx" data-fx aria-hidden="true"></div>
+
+  <nav class="nav" aria-label="Main">
+    <a class="logo" href="#"><i></i>Interface/North</a>
+    <div class="links"><a href="#">Programme</a><a href="#">Speakers</a><a href="#">Venue</a><a href="#">Sponsors</a></div>
+    <a class="btn small ghost" href="#">Tickets</a>
+  </nav>
+
+  <div class="card">
+    <p class="date">Sept 17–18, 2027 <span>·</span> Old Grain Hall, Rotterdam</p>
+    <h1>Two days inside the <em>future of interfaces</em>.</h1>
+    <p class="sub">40 talks and 12 hands-on workshops on spatial UI, voice, accessibility and the craft of design systems, from the people building them.</p>
+    <div class="cta">
+      <a class="btn primary" href="#">Get your ticket</a>
+      <a class="btn ghost" href="#">See the programme</a>
+    </div>
+    <p class="price">Early bird <b>€390</b> until June 30 · Student tickets €95</p>
+  </div>
+
+  <div class="stats">
+    <div><b>40</b>talks</div>
+    <div><b>12</b>workshops</div>
+    <div><b>1,100</b>attendees</div>
+    <div><b>9th</b>edition</div>
+  </div>
+</section>
+
+<script type="importmap">
+{
+  "imports": {
+    "three": "https://cdn.jsdelivr.net/npm/three@0.186.1/build/three.module.js",
+    "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.186.1/examples/jsm/"
+  }
+}
+</script>
+
+<script type="module">
+import * as THREE from 'three';
+
+/** Paint one horizontal strip of words; alternating words get the accent colour. */
+function paintStrip(canvas, words, h, colors) {
+  const ctx = canvas.getContext('2d');
+  const font = `850 ${Math.round(h * 0.62)}px system-ui, -apple-system, "Segoe UI", Roboto, sans-serif`;
+  ctx.font = font;
+  const gap = h * 0.55;
+  const total = words.reduce((a, w) => a + ctx.measureText(w).width + gap, 0);
+  canvas.width = Math.min(8192, Math.ceil(total)); canvas.height = h;
+  const k = canvas.width / total;
+  ctx.setTransform(k, 0, 0, 1, 0, 0);
+  ctx.fillStyle = '#000'; ctx.fillRect(0, 0, total, h);
+  ctx.font = font; ctx.textBaseline = 'middle';
+  let x = 0;
+  words.forEach((w, i) => {
+    ctx.fillStyle = colors[i % colors.length];
+    ctx.fillText(w, x, h * 0.53);
+    x += ctx.measureText(w).width + gap / 2;
+    ctx.fillStyle = 'rgba(255,255,255,.55)';
+    ctx.beginPath(); ctx.arc(x, h * 0.5, h * 0.06, 0, Math.PI * 2); ctx.fill();
+    x += gap / 2;
+  });
+}
+
+/**
+ * Endless tunnel lined with words.
+ * Usage: const fx = mount(element, { words, colors, fog, speed }); later fx.destroy();
+ */
+function mount(container, {
+  words = ['SPATIAL UI', 'VOICE', 'ACCESSIBILITY', 'DESIGN SYSTEMS', 'MOTION', 'PROTOTYPING', 'AI TOOLS', 'TYPE'],
+  colors = ['#effcf8', '#5cf2c4', '#effcf8', '#ffcf5c'], fog = '#04191c', speed = 1
+} = {}) {
+  const reduceMotion = matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+  const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: false, powerPreference: 'high-performance' });
+  const pr = Math.min(devicePixelRatio, 2);
+  renderer.setPixelRatio(pr);
+  renderer.setClearColor(fog);
+  container.appendChild(renderer.domElement);
+
+  const scene = new THREE.Scene();
+  const camera = new THREE.PerspectiveCamera(70, 1, 0.1, 200);
+
+  const R = 4, L = 120, RADIAL = 64, SEG = 64;
+  const geometry = new THREE.CylinderGeometry(R, R, L, RADIAL, SEG, true);
+  geometry.rotateX(Math.PI / 2);                          // tunnel axis along z
+
+  const canvas = document.createElement('canvas');
+  const texture = new THREE.CanvasTexture(canvas);
+  texture.wrapS = texture.wrapT = THREE.RepeatWrapping;
+  texture.anisotropy = renderer.capabilities.getMaxAnisotropy();
+  texture.colorSpace = THREE.SRGBColorSpace;
+
+  const RINGS_PER_UNIT = 1 / 1.25;                         // one ring of text every 1.25 world units
+  const uniforms = {
+    uMap: { value: texture },
+    uTime: { value: 0 },
+    uTravel: { value: 0 },
+    uRings: { value: L * RINGS_PER_UNIT },
+    uWraps: { value: 3 },
+    uFog: { value: new THREE.Color(fog) },
+    uBend: { value: new THREE.Vector2() },
+    uLen: { value: L }
+  };
+  const material = new THREE.ShaderMaterial({
+    uniforms, side: THREE.BackSide,
+    vertexShader: /* glsl */`
+      uniform vec2 uBend;
+      uniform float uLen;
+      varying vec2 vUv;
+      varying float vDepth;
+      void main() {
+        vUv = uv;
+        vec3 p = position;
+        float d = clamp(-p.z / uLen + 0.5, 0.0, 1.0);    // 0 near the camera end, 1 far end
+        p.xy += uBend * d * d * 18.0;                    // curve the far end of the tunnel
+        vec4 mv = modelViewMatrix * vec4(p, 1.0);
+        vDepth = -mv.z;
+        gl_Position = projectionMatrix * mv;
+      }
+    `,
+    fragmentShader: /* glsl */`
+      uniform sampler2D uMap;
+      uniform float uTime, uTravel, uRings, uWraps;
+      uniform vec3 uFog;
+      varying vec2 vUv;
+      varying float vDepth;
+      void main() {
+        // one continuous helix: the band rises by one ring per revolution, so the text never breaks at a seam
+        float s = vUv.y * uRings - uTravel + vUv.x;
+        float band = floor(s);
+        float v = fract(s);
+        float u = (vUv.x - band) * uWraps + uTime * 0.018;   // uWraps = fraction of the strip per revolution
+        float edge = smoothstep(0.0, 0.06, v) * smoothstep(1.0, 0.94, v);
+        vec3 col = texture2D(uMap, vec2(u, 1.0 - v)).rgb * edge;
+        col += vec3(0.02, 0.09, 0.08) * (1.0 - edge);    // faint lines between turns
+        float fog = smoothstep(4.0, 46.0, vDepth);
+        col = mix(col * 0.82, uFog, fog);
+        gl_FragColor = vec4(col, 1.0);
+        #include <colorspace_fragment>
+      }
+    `
+  });
+  const tunnel = new THREE.Mesh(geometry, material);
+  tunnel.position.z = -L / 2 + 6;
+  scene.add(tunnel);
+
+  const render = () => renderer.render(scene, camera);
+
+  let stripH = 0;
+  const resize = () => {
+    const w = Math.max(1, container.clientWidth), h = Math.max(1, container.clientHeight);
+    renderer.setSize(w, h, false);
+    camera.aspect = w / h;
+    camera.fov = w / h < 0.8 ? 84 : 70;                    // wider view on phones so the rings still frame the content
+    camera.updateProjectionMatrix();
+    // ring height on screen near the camera ~ (1.25 / distance) of the view: size the strip to that times the pixel ratio
+    const nearRingPx = h * 1.25 / (2 * Math.tan(THREE.MathUtils.degToRad(camera.fov / 2)) * R * 0.9);
+    const want = Math.min(256, Math.max(64, Math.ceil(nearRingPx * pr * 0.6 / 32) * 32));
+    if (want !== stripH) {
+      stripH = want;
+      paintStrip(canvas, words, stripH, colors);
+      texture.dispose(); texture.needsUpdate = true;
+      // fraction of the strip per revolution so letters keep their natural aspect
+      const circ = Math.PI * 2 * R, ringH = 1.25;
+      uniforms.uWraps.value = circ / (ringH * canvas.width / canvas.height);
+    }
+    render();
+  };
+  const ro = new ResizeObserver(resize);
+  ro.observe(container);
+
+  const pointer = new THREE.Vector2(), target = new THREE.Vector2();
+  const onMove = e => {
+    const r = container.getBoundingClientRect();
+    target.set(((e.clientX - r.left) / r.width - 0.5) * 2, ((e.clientY - r.top) / r.height - 0.5) * 2).clampScalar(-1, 1);
+  };
+  let scrollBoost = 0, lastScroll = window.scrollY;
+  const onScroll = () => { scrollBoost += Math.abs(window.scrollY - lastScroll) * 0.02; lastScroll = window.scrollY; };
+  window.addEventListener('pointermove', onMove, { passive: true });
+  window.addEventListener('scroll', onScroll, { passive: true });
+
+  let last = performance.now(), visible = true, time = 6, travel = 0;
+  const pose = () => {
+    const bx = Math.sin(time * 0.17) * 0.35 + pointer.x * 0.25;
+    const by = Math.cos(time * 0.13) * 0.25 - pointer.y * 0.2;
+    uniforms.uBend.value.set(bx, by);
+    camera.position.set(pointer.x * 0.6, -pointer.y * 0.45, 0);
+    camera.lookAt(bx * 4 + pointer.x * 0.8, by * 4 - pointer.y * 0.6, -20);
+    camera.rotation.z += Math.sin(time * 0.1) * 0.06;
+    uniforms.uTime.value = time;
+    uniforms.uTravel.value = travel;
+  };
+  const frame = now => {
+    const dt = Math.min((now - last) / 1000, 0.1); last = now;
+    scrollBoost = Math.min(scrollBoost, 6) * Math.exp(-dt * 1.8);
+    time += dt * speed;
+    travel += dt * speed * (0.55 + scrollBoost);
+    pointer.lerp(target, 1 - Math.exp(-dt * 2.5));
+    pose();
+    render();
+  };
+  const updateLoop = () => {
+    const run = visible && !document.hidden && !reduceMotion;
+    if (run) last = performance.now();
+    renderer.setAnimationLoop(run ? frame : null);
+  };
+  const io = new IntersectionObserver(([entry]) => { visible = entry.isIntersecting; updateLoop(); });
+  io.observe(container);
+  document.addEventListener('visibilitychange', updateLoop);
+
+  pose();
+  resize();
+  updateLoop();
+
+  return {
+    destroy() {
+      renderer.setAnimationLoop(null);
+      io.disconnect();
+      ro.disconnect();
+      document.removeEventListener('visibilitychange', updateLoop);
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('scroll', onScroll);
+      geometry.dispose();
+      material.dispose();
+      texture.dispose();
+      renderer.dispose();
+      renderer.domElement.remove();
+    }
+  };
+}
+
+mount(document.querySelector('[data-fx]'));
+</script>
+</body>
+</html>

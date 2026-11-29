@@ -1,0 +1,396 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>087 · Flip Countdown</title>
+<!--
+@title Flip Countdown
+@category UI & Micro-interactions
+@use Product launch page countdown to the opening of pre-orders, with a notify-me form
+@prompt Build a 3D flip-clock countdown for a camera launch page in Three.js. Each of eight digit cards has a static top half, a static bottom half and a hinged flap Group showing the old digit's top on its front and the new digit's bottom on its back, falling 180° with an accelerating ease whenever a digit changes. All halves share one canvas-drawn digit atlas through a ShaderMaterial that picks the cell and half, rounds the card corners and shades the falling flap. Add RoundedBoxGeometry backs, canvas labels and blinking colons, switch to a 2×2 grid on phones, and count down to a date computed from page load, mirrored in a hidden role="timer" text. Make it website-ready: mount it into a container element with a ResizeObserver, cap the pixel ratio, pause rendering when it is off-screen or the tab is hidden, show a still frame for prefers-reduced-motion, and return a destroy() function that cleans everything up. One HTML file, Three.js from a CDN import map, no external assets.
+@tech Hinged flap groups, CanvasTexture digit atlas, ShaderMaterial cell lookup with rounded-corner SDF, responsive camera fit
+@stat 8 cards (16 static + up to 16 flap quads), 8 RoundedBox backs, 4 labels, 6 colon dots, 34 to 50 draw calls
+@controls Ticks down on its own, every change flips a card · Move the cursor to tilt the clock · Notify-me form below
+-->
+<style>
+  :root { --bg: #1d3bc6; --bg2: #1631a6; --ink: #ffffff; --muted: #c4cdf7; --accent: #ffd34d; --line: rgba(255,255,255,.2); }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; background: var(--bg2); color: var(--ink); font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+  a { color: inherit; text-decoration: none; }
+  .sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0; }
+
+  .launch { min-height: 100vh; min-height: 100svh; display: grid; grid-template-rows: auto 1fr auto; overflow: hidden;
+    background: radial-gradient(ellipse 80% 60% at 50% 45%, #2a4ee0 0%, var(--bg) 45%, var(--bg2) 100%); }
+  .nav { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 22px clamp(16px, 5vw, 64px); }
+  .logo { font-weight: 800; letter-spacing: .14em; font-size: 15px; display: flex; align-items: center; gap: 10px; text-transform: uppercase; }
+  .logo i { width: 24px; height: 18px; border: 2px solid currentColor; border-radius: 4px; display: block; position: relative; }
+  .logo i::after { content: ""; position: absolute; width: 8px; height: 8px; border: 2px solid currentColor; border-radius: 50%; left: 6px; top: 3px; }
+  .links { display: flex; gap: 26px; font-size: 14px; color: var(--muted); }
+  .links a:hover { color: var(--ink); }
+  .pill { font-size: 14px; border: 1px solid var(--line); border-radius: 999px; padding: 8px 14px; }
+  a:focus-visible, button:focus-visible, input:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+
+  .main { display: grid; justify-items: center; align-content: center; text-align: center; padding: 8px clamp(16px, 5vw, 64px) 40px; }
+  .eyebrow { display: inline-flex; align-items: center; gap: 8px; font-size: 13px; font-weight: 650; letter-spacing: .08em; text-transform: uppercase; color: #1b1606; background: var(--accent); border-radius: 999px; padding: 6px 12px; margin: 0 0 18px; }
+  h1 { font-size: clamp(2.2rem, 5.2vw, 4.2rem); line-height: 1.04; letter-spacing: -0.035em; margin: 0 0 8px; font-weight: 760; text-wrap: balance; }
+  h1 span { color: var(--accent); }
+  .clock { width: min(100%, 860px); aspect-ratio: 4.1 / 1; margin: 14px 0 4px; }
+  .clock canvas { display: block; width: 100%; height: 100%; }
+  .when { font-size: 14px; color: var(--muted); margin: 0 0 24px; }
+  .when b { color: var(--ink); font-weight: 600; }
+  .notify { display: flex; gap: 8px; width: min(100%, 440px); padding: 6px; background: rgba(10,20,80,.35); border: 1px solid var(--line); border-radius: 14px; }
+  .notify input { flex: 1; min-width: 0; font: inherit; font-size: 15px; color: var(--ink); background: transparent; border: 0; padding: 10px 12px; }
+  .notify input::placeholder { color: #9fabe6; }
+  .notify input:focus { outline: none; }
+  .notify:focus-within { border-color: var(--accent); }
+  .notify button { font: inherit; font-weight: 700; font-size: 15px; border: 0; border-radius: 10px; padding: 10px 18px; background: var(--ink); color: var(--bg2); cursor: pointer; }
+  .status { min-height: 1.5em; font-size: 14px; color: var(--muted); margin: 12px 0 0; }
+  .status b { color: var(--accent); font-weight: 600; }
+
+  .specs { display: flex; justify-content: center; flex-wrap: wrap; gap: 10px 36px; padding: 18px clamp(16px, 5vw, 64px) 24px; border-top: 1px solid var(--line); font-size: 13px; color: var(--muted); }
+  .specs b { color: var(--ink); font-weight: 650; }
+
+  @media (max-width: 760px) { .links { display: none; } }
+  @media (max-width: 560px) {
+    .clock { aspect-ratio: 1 / 0.94; width: min(100%, 360px); margin-top: 10px; }
+    .notify { flex-direction: column; }
+  }
+</style>
+</head>
+<body>
+<section class="launch">
+  <header class="nav">
+    <a class="logo" href="#"><i></i>Fernway</a>
+    <nav class="links" aria-label="Main"><a href="#">Cameras</a><a href="#">Film lab</a><a href="#">Journal</a><a href="#">Support</a></nav>
+    <a class="pill" href="#notify">Get notified</a>
+  </header>
+
+  <main class="main">
+    <p class="eyebrow">Pre-orders open in</p>
+    <h1>Fernway Mk&nbsp;II. <span>Film, made easy again.</span></h1>
+    <div class="clock" data-fx aria-hidden="true"></div>
+    <p class="sr-only" role="timer" aria-atomic="true" id="timerText"></p>
+    <p class="when">First batch of 600 cameras · <b id="launchDate">—</b></p>
+    <form class="notify" id="notify" novalidate>
+      <label class="sr-only" for="email">Email address</label>
+      <input id="email" type="email" required autocomplete="email" placeholder="Your email address">
+      <button type="submit">Notify me</button>
+    </form>
+    <p class="status" id="status" aria-live="polite"></p>
+  </main>
+
+  <div class="specs"><span><b>35 mm</b> rangefinder</span><span><b>Selenium</b> light meter, no batteries</span><span><b>40 mm f/2.8</b> lens</span><span><b>$489</b> launch price</span></div>
+</section>
+
+<script type="importmap">
+{
+  "imports": {
+    "three": "https://cdn.jsdelivr.net/npm/three@0.186.1/build/three.module.js",
+    "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.186.1/examples/jsm/"
+  }
+}
+</script>
+
+<script type="module">
+import * as THREE from 'three';
+import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
+
+/**
+ * 3D flip-clock countdown.
+ * Usage: const fx = mount(el, { target: Date | ms, labels, card, digit }); fx.destroy();
+ */
+function mount(container, { target = Date.now() + 864e5, labels = ['Days', 'Hours', 'Minutes', 'Seconds'], card = '#15161c', digit = '#f4f0e6', accent = '#ffd34d', onTick = null } = {}) {
+  const reduceMotion = matchMedia('(prefers-reduced-motion: reduce)').matches;
+  const targetMs = +target;
+
+  const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
+  renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+  renderer.setClearColor(0x000000, 0);
+  container.appendChild(renderer.domElement);
+
+  const scene = new THREE.Scene();
+  const camera = new THREE.PerspectiveCamera(22, 4, 0.1, 100);
+
+  // Digit atlas: 10 cells, full card face per cell
+  const CW = 1, CH = 1.44, GAP = 0.022, RAD = 0.1;
+  const cellW = 200, cellH = Math.round(cellW * CH / CW);
+  const atlasCanvas = document.createElement('canvas');
+  atlasCanvas.width = cellW * 10; atlasCanvas.height = cellH;
+  {
+    const g = atlasCanvas.getContext('2d');
+    for (let d = 0; d < 10; d++) {
+      const x0 = d * cellW;
+      const grd = g.createLinearGradient(0, 0, 0, cellH);
+      const base = new THREE.Color(card);
+      grd.addColorStop(0, '#' + base.clone().offsetHSL(0, 0, 0.06).getHexString());
+      grd.addColorStop(0.5, '#' + base.getHexString());
+      grd.addColorStop(1, '#' + base.clone().offsetHSL(0, 0, -0.03).getHexString());
+      g.fillStyle = grd; g.fillRect(x0, 0, cellW, cellH);
+      g.fillStyle = digit;
+      g.font = `700 ${Math.round(cellH * 0.74)}px system-ui, -apple-system, "Segoe UI", Roboto, sans-serif`;
+      g.textAlign = 'center'; g.textBaseline = 'alphabetic';
+      const m = g.measureText(String(d));
+      const asc = m.actualBoundingBoxAscent || cellH * 0.52, desc = m.actualBoundingBoxDescent || 0;
+      g.fillText(String(d), x0 + cellW / 2, cellH / 2 + (asc - desc) / 2);
+    }
+  }
+  const atlas = new THREE.CanvasTexture(atlasCanvas);
+  atlas.colorSpace = THREE.SRGBColorSpace;
+  atlas.anisotropy = 4;
+
+  const faceVert = /* glsl */`
+    varying vec2 vUv;
+    void main() { vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }
+  `;
+  const faceFrag = /* glsl */`
+    uniform sampler2D uAtlas;
+    uniform float uDigit, uHalf, uShade;
+    varying vec2 vUv;
+    const float CW = ${CW.toFixed(3)}, CH = ${CH.toFixed(3)}, GAP = ${GAP.toFixed(3)}, RAD = ${RAD.toFixed(3)};
+    void main() {
+      float hh = CH * 0.5 - GAP * 0.5;
+      // position on the full card (origin at card center)
+      float y = uHalf < 0.5 ? GAP * 0.5 + vUv.y * hh : -CH * 0.5 + vUv.y * hh;
+      vec2 p = vec2((vUv.x - 0.5) * CW, y);
+      vec2 q = abs(p) - vec2(CW, CH) * 0.5 + RAD;
+      float d = length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - RAD;
+      float aa = fwidth(d);
+      float alpha = 1.0 - smoothstep(-aa, aa, d);
+      if (alpha <= 0.0) discard;
+      vec2 cell = vec2((uDigit + vUv.x) / 10.0, p.y / CH + 0.5);
+      vec3 col = texture2D(uAtlas, cell).rgb;
+      // inner edge darkening near the split, like a real flap card
+      col *= 1.0 - 0.35 * smoothstep(0.08, 0.0, abs(p.y) - GAP * 0.5);
+      col *= uShade;
+      gl_FragColor = vec4(col, alpha);
+      #include <colorspace_fragment>
+    }
+  `;
+  const materials = [];
+  const faceMat = (half) => {
+    const m = new THREE.ShaderMaterial({
+      uniforms: { uAtlas: { value: atlas }, uDigit: { value: 0 }, uHalf: { value: half }, uShade: { value: 1 } },
+      vertexShader: faceVert, fragmentShader: faceFrag, transparent: true
+    });
+    materials.push(m);
+    return m;
+  };
+  const halfGeo = new THREE.PlaneGeometry(CW, CH / 2 - GAP / 2);
+  const backGeo = new RoundedBoxGeometry(CW * 1.0, CH * 1.0, 0.08, 2, 0.06);
+  const backMat = new THREE.MeshBasicMaterial({ color: new THREE.Color(card).offsetHSL(0, 0, -0.04) });
+  const HY = (CH / 2 - GAP / 2) / 2 + GAP / 2;   // center offset of a half
+
+  const clock = new THREE.Group();
+  scene.add(clock);
+  const slots = [];
+  const makeSlot = () => {
+    const g = new THREE.Group();
+    const back = new THREE.Mesh(backGeo, backMat); back.position.z = -0.045;
+    const top = new THREE.Mesh(halfGeo, faceMat(0)); top.position.y = HY;
+    const bot = new THREE.Mesh(halfGeo, faceMat(1)); bot.position.y = -HY;
+    const pivot = new THREE.Group(); pivot.position.z = 0.006;
+    const front = new THREE.Mesh(halfGeo, faceMat(0)); front.position.y = HY;
+    const backFace = new THREE.Mesh(halfGeo, faceMat(1)); backFace.rotation.x = Math.PI; backFace.position.y = HY;
+    // after the pivot turns -π the rotated back face lands exactly on the bottom half
+    pivot.add(front, backFace);
+    pivot.visible = false;
+    g.add(back, top, bot, pivot);
+    const s = { g, top, bot, pivot, front, backFace, cur: -1, p: -1 };
+    slots.push(s);
+    return s;
+  };
+  const groups = [];
+  for (let i = 0; i < 4; i++) {
+    const grp = new THREE.Group();
+    const a = makeSlot(), b = makeSlot();
+    a.g.position.x = -(CW / 2 + 0.05); b.g.position.x = CW / 2 + 0.05;
+    grp.add(a.g, b.g);
+    clock.add(grp);
+    groups.push(grp);
+  }
+
+  // Labels under each pair
+  const labelTex = [], labelMats = [];
+  const labelGeo = new THREE.PlaneGeometry(2.1, 0.26);
+  labels.forEach((txt, i) => {
+    const c = document.createElement('canvas'); c.width = 512; c.height = 64;
+    const g = c.getContext('2d');
+    g.fillStyle = 'rgba(255,255,255,0.78)';
+    g.font = '600 30px system-ui, -apple-system, "Segoe UI", Roboto, sans-serif';
+    g.textAlign = 'center'; g.textBaseline = 'middle';
+    if ('letterSpacing' in g) g.letterSpacing = '6px';
+    g.fillText(txt.toUpperCase(), 256, 34);
+    const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; t.anisotropy = 4;
+    const m = new THREE.MeshBasicMaterial({ map: t, transparent: true, depthWrite: false });
+    labelTex.push(t); labelMats.push(m);
+    const mesh = new THREE.Mesh(labelGeo, m);
+    mesh.position.y = -CH / 2 - 0.3;
+    groups[i].add(mesh);
+  });
+
+  // Colon dots between groups (one-row layout only)
+  const dotGeo = new THREE.CircleGeometry(0.07, 24);
+  const dotMat = new THREE.MeshBasicMaterial({ color: accent, transparent: true });
+  const colons = [];
+  for (let i = 0; i < 3; i++) {
+    const c = new THREE.Group();
+    const d1 = new THREE.Mesh(dotGeo, dotMat), d2 = new THREE.Mesh(dotGeo, dotMat);
+    d1.position.y = 0.26; d2.position.y = -0.26;
+    c.add(d1, d2);
+    clock.add(c);
+    colons.push(c);
+  }
+
+  // Layout
+  let contentW = 10, contentH = 2;
+  const layout = (w, h) => {
+    const stacked = w / h < 1.6;
+    const sx = 2.78;
+    if (!stacked) {
+      groups.forEach((g, i) => g.position.set((i - 1.5) * sx, 0.2, 0));
+      colons.forEach((c, i) => { c.visible = true; c.position.set((i - 1) * sx, 0.2, 0); });
+      contentW = 3 * sx + 2.2; contentH = CH + 0.75;
+    } else {
+      groups.forEach((g, i) => g.position.set((i % 2 - 0.5) * 2.55, (i < 2 ? 1 : -1) * 1.3 + 0.18, 0));
+      colons.forEach(c => { c.visible = false; });
+      contentW = 2.55 + 2.2; contentH = 2.6 + CH + 0.75;
+    }
+    camera.aspect = w / h;
+    const t = Math.tan(THREE.MathUtils.degToRad(camera.fov / 2));
+    const dist = Math.max(contentH / 2 / t, contentW / 2 / (t * camera.aspect)) * 1.1;
+    camera.position.set(0, dist * 0.12, dist);
+    camera.lookAt(0, 0, 0);
+    camera.updateProjectionMatrix();
+  };
+
+  // Countdown logic
+  const DUR = 0.62;
+  const setDigit = (s, v, animate) => {
+    if (s.cur === v) return;
+    if (s.p >= 0) { s.bot.material.uniforms.uDigit.value = s.backFace.material.uniforms.uDigit.value; s.pivot.visible = false; s.p = -1; }
+    const old = s.cur < 0 ? v : s.cur;
+    s.cur = v;
+    s.top.material.uniforms.uDigit.value = v;
+    if (!animate || old === v) { s.bot.material.uniforms.uDigit.value = v; return; }
+    s.bot.material.uniforms.uDigit.value = old;
+    s.front.material.uniforms.uDigit.value = old;
+    s.backFace.material.uniforms.uDigit.value = v;
+    s.p = 0; s.pivot.visible = true; s.pivot.rotation.x = 0;
+  };
+  let lastText = '';
+  const tick = animate => {
+    const rem = Math.max(0, targetMs - Date.now());
+    const sec = Math.floor(rem / 1000);
+    const parts = [Math.min(99, Math.floor(sec / 86400)), Math.floor(sec / 3600) % 24, Math.floor(sec / 60) % 60, sec % 60];
+    parts.forEach((v, i) => { setDigit(slots[i * 2], Math.floor(v / 10), animate); setDigit(slots[i * 2 + 1], v % 10, animate); });
+    const text = parts.join(':');
+    if (text !== lastText) { lastText = text; onTick && onTick(parts); }
+    return rem;
+  };
+  const animateFlaps = dt => {
+    for (const s of slots) {
+      if (s.p < 0) { s.bot.material.uniforms.uShade.value = 1; s.top.material.uniforms.uShade.value = 1; continue; }
+      s.p = Math.min(1, s.p + dt / DUR);
+      const e = s.p * s.p * (1.4 - 0.4 * s.p);          // accelerating fall
+      const ang = Math.min(1, e) * Math.PI;
+      s.pivot.rotation.x = -ang;
+      const sn = Math.sin(ang);
+      s.front.material.uniforms.uShade.value = 1 - 0.45 * (ang < Math.PI / 2 ? sn : 1);
+      s.backFace.material.uniforms.uShade.value = 0.55 + 0.45 * (ang > Math.PI / 2 ? 1 - sn : 0);
+      s.bot.material.uniforms.uShade.value = ang > Math.PI / 2 ? 1 - 0.35 * sn : 1;      // shadow of the landing flap
+      s.top.material.uniforms.uShade.value = 0.82 + 0.18 * (ang / Math.PI);
+      if (s.p >= 1) { s.bot.material.uniforms.uDigit.value = s.cur; s.pivot.visible = false; s.p = -1; s.bot.material.uniforms.uShade.value = 1; s.top.material.uniforms.uShade.value = 1; }
+    }
+  };
+
+  // Pointer tilt
+  const tilt = new THREE.Vector2(), tiltTarget = new THREE.Vector2();
+  const onMove = e => {
+    const r = container.getBoundingClientRect();
+    tiltTarget.set(THREE.MathUtils.clamp(((e.clientX - r.left) / r.width) * 2 - 1, -1, 1), THREE.MathUtils.clamp(((e.clientY - r.top) / r.height) * 2 - 1, -1.5, 1.5));
+  };
+  window.addEventListener('pointermove', onMove, { passive: true });
+
+  const render = () => renderer.render(scene, camera);
+  const resize = () => {
+    const w = Math.max(1, container.clientWidth), h = Math.max(1, container.clientHeight);
+    renderer.setSize(w, h, false);
+    layout(w, h);
+    render();
+  };
+  const ro = new ResizeObserver(resize);
+  ro.observe(container);
+
+  let last = performance.now(), visible = true, time = 0;
+  const frame = now => {
+    const dt = Math.min(Math.max((now - last) / 1000, 0), 0.1); last = now;
+    time += dt;
+    tick(true);
+    animateFlaps(dt);
+    tilt.lerp(tiltTarget, Math.min(1, dt * 3));
+    clock.rotation.set(tilt.y * 0.07 - 0.02, tilt.x * 0.08, 0);
+    dotMat.opacity = 0.45 + 0.55 * (Math.cos((Date.now() % 1000) / 1000 * Math.PI * 2) * 0.5 + 0.5);
+    render();
+  };
+  // Reduced motion: no flips, just swap digits once per second
+  let interval = 0;
+  const updateLoop = () => {
+    const run = visible && !document.hidden;
+    clearInterval(interval); interval = 0;
+    if (reduceMotion) {
+      renderer.setAnimationLoop(null);
+      if (run) interval = setInterval(() => { tick(false); render(); }, 1000);
+      return;
+    }
+    if (run) last = performance.now();
+    renderer.setAnimationLoop(run ? frame : null);
+  };
+  const io = new IntersectionObserver(([entry]) => { visible = entry.isIntersecting; updateLoop(); });
+  io.observe(container);
+  document.addEventListener('visibilitychange', updateLoop);
+
+  tick(false);
+  resize();
+  updateLoop();
+
+  return {
+    destroy() {
+      renderer.setAnimationLoop(null);
+      clearInterval(interval);
+      io.disconnect();
+      ro.disconnect();
+      document.removeEventListener('visibilitychange', updateLoop);
+      window.removeEventListener('pointermove', onMove);
+      [halfGeo, backGeo, labelGeo, dotGeo].forEach(g => g.dispose());
+      materials.forEach(m => m.dispose());
+      [backMat, dotMat, ...labelMats].forEach(m => m.dispose());
+      [atlas, ...labelTex].forEach(t => t.dispose());
+      renderer.dispose();
+      renderer.domElement.remove();
+    }
+  };
+}
+
+// Launch is always 9 d 14 h 27 min ahead of page load, so the demo never expires.
+const target = Date.now() + (((9 * 24 + 14) * 60 + 27) * 60 + 45) * 1000;
+document.getElementById('launchDate').textContent = new Date(target).toLocaleString('en-US', { weekday: 'long', month: 'long', day: 'numeric', hour: 'numeric', minute: '2-digit' });
+const timerText = document.getElementById('timerText');
+mount(document.querySelector('[data-fx]'), {
+  target,
+  onTick: ([d, h, m, s]) => { timerText.textContent = `${d} days, ${h} hours, ${m} minutes and ${s} seconds until pre-orders open`; }
+});
+
+const status = document.getElementById('status');
+const email = document.getElementById('email');
+document.getElementById('notify').addEventListener('submit', e => {
+  e.preventDefault();
+  if (!email.checkValidity() || !email.value) { status.textContent = 'Please enter a valid email address.'; email.focus(); return; }
+  status.textContent = '';
+  const b = document.createElement('b'); b.textContent = email.value;
+  status.append('Done. We will email ', b, ' the minute pre-orders open.');
+  email.value = '';
+});
+</script>
+</body>
+</html>

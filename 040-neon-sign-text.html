@@ -1,0 +1,451 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>040 · Neon Sign</title>
+<!--
+@title Neon Sign
+@category Text Effects
+@use Cocktail bar website hero, the bar's name as a flickering neon sign mounted on a brick wall beside the opening hours
+@prompt Create a cocktail bar hero where the bar's name glows as a neon sign on a dark brick wall, in Three.js. Paint the sign on a canvas sized to its slot times the pixel ratio, with the tube in red, a blurred core in green and a per-piece id in blue. A ShaderMaterial reads each piece's colour and flicker level from uniform arrays and outputs HDR colour; EffectComposer with UnrealBloomPass and OutputPass adds the glow. The brick wall shader is lit by a blurred light-spill canvas scaled by the live flicker levels. Pieces stutter at random, one letter is faulty, and a click power-cycles the sign. Copy and buttons stay HTML. Make it website-ready: mount it into a container element with a ResizeObserver, cap the pixel ratio, pause rendering when it is off-screen or the tab is hidden, show a still frame for prefers-reduced-motion, and return a destroy() function that cleans everything up. One HTML file, Three.js from a CDN import map, no external assets.
+@tech Canvas-painted tube atlas with per-piece ids, HDR ShaderMaterial, UnrealBloomPass + OutputPass, blurred light-spill map on a brick wall shader, per-letter flicker state machine
+@stat 2 planes, 2 draw calls + bloom (5 blur levels)
+@controls Click or tap the sign to power-cycle it · Move the cursor for parallax · Flickers on its own when idle
+-->
+<style>
+  :root { --bg: #120a0c; --ink: #fbeef0; --muted: #c2a9ad; --pink: #ff4fa3; --amber: #ffb547; --cyan: #4fe3ff; --line: rgba(251,238,240,.16); }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; background: var(--bg); color: var(--ink); font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+  a { color: inherit; text-decoration: none; }
+  .sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0 0 0 0); clip-path: inset(50%); white-space: nowrap; border: 0; }
+
+  .hero { position: relative; min-height: 100vh; min-height: 100svh; display: grid; grid-template-rows: auto 1fr; overflow: hidden; isolation: isolate; }
+  .fx { position: absolute; inset: 0; z-index: -2; pointer-events: none; }
+  .fx canvas { display: block; width: 100%; height: 100%; }
+  .hero::before { content: ""; position: absolute; inset: 0; z-index: -1; pointer-events: none; background: linear-gradient(90deg, rgba(18,10,12,.94) 0%, rgba(18,10,12,.82) 34%, rgba(18,10,12,.2) 56%, rgba(18,10,12,0) 70%); }
+
+  .nav { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 22px clamp(16px, 5vw, 64px); position: relative; }
+  .logo { font-style: italic; font-weight: 300; letter-spacing: .02em; font-size: 20px; }
+  .logo b { color: var(--pink); font-weight: 300; }
+  .links { display: flex; gap: 28px; font-size: 14px; color: var(--muted); }
+  .links a:hover { color: var(--ink); }
+  .status { display: inline-flex; align-items: center; gap: 8px; font-size: 13px; color: var(--muted); }
+  .status i { width: 8px; height: 8px; border-radius: 50%; background: #6dff9e; box-shadow: 0 0 10px #6dff9e; }
+
+  .layout { display: grid; grid-template-columns: minmax(0, 0.95fr) minmax(0, 1.05fr); gap: clamp(20px, 4vw, 56px); align-items: center; padding: 8px clamp(16px, 5vw, 64px) 56px; }
+  .copy { max-width: 520px; position: relative; }
+  .eyebrow { font-size: 13px; font-weight: 600; letter-spacing: .2em; text-transform: uppercase; color: var(--amber); margin: 0 0 16px; }
+  .lead { font-size: clamp(1.9rem, 3.6vw, 3rem); line-height: 1.08; letter-spacing: -0.025em; margin: 0 0 16px; font-weight: 700; text-wrap: balance; }
+  .sub { font-size: clamp(1rem, 1.3vw, 1.1rem); line-height: 1.65; color: var(--muted); margin: 0 0 26px; }
+  .cta { display: flex; flex-wrap: wrap; gap: 12px; margin-bottom: 30px; }
+  .btn { display: inline-flex; align-items: center; gap: 8px; padding: 14px 22px; border-radius: 999px; font-weight: 650; font-size: 15px; }
+  .btn.primary { background: var(--pink); color: #24040f; box-shadow: 0 0 24px -4px rgba(255,79,163,.7); }
+  .btn.ghost { border: 1px solid var(--line); background: rgba(18,10,12,.5); }
+  .btn:focus-visible { outline: 2px solid var(--cyan); outline-offset: 3px; }
+  .hours { display: grid; grid-template-columns: auto 1fr; gap: 6px 18px; font-size: 14px; color: var(--muted); border-top: 1px solid var(--line); padding-top: 18px; margin: 0; }
+  .hours dt { color: var(--ink); font-weight: 600; }
+  .hours dd { margin: 0; font-variant-numeric: tabular-nums; }
+  .slot { width: 100%; aspect-ratio: 1.18 / 1; max-height: 70svh; cursor: pointer; }
+
+  @media (max-width: 860px) {
+    .links { display: none; }
+    .layout { grid-template-columns: 1fr; padding-top: 0; }
+    .slot { order: -1; aspect-ratio: 1.2 / 1; }
+    .hero::before { background: linear-gradient(180deg, rgba(18,10,12,0) 0, rgba(18,10,12,0) calc(70px + 82vw), rgba(18,10,12,.88) calc(150px + 82vw), rgba(18,10,12,.95) 100%); }
+  }
+</style>
+</head>
+<body>
+<section class="hero">
+  <div class="fx" data-fx aria-hidden="true"></div>
+
+  <nav class="nav" aria-label="Main">
+    <a class="logo" href="#">Velvet <b>Moth</b></a>
+    <div class="links"><a href="#">Menu</a><a href="#">Events</a><a href="#">Private hire</a><a href="#">Find us</a></div>
+    <span class="status"><i></i>Open tonight until 01:00</span>
+  </nav>
+
+  <div class="layout">
+    <div class="copy">
+      <h1 class="sr-only">Velvet Moth</h1>
+      <p class="eyebrow">Cocktail bar · 14 Harbour Street</p>
+      <p class="lead">Low lights, loud records, very cold martinis.</p>
+      <p class="sub">A 40-seat bar under the old print works. Seasonal cocktails, natural wine and small plates from our open kitchen, with vinyl sets every Friday and Saturday.</p>
+      <div class="cta">
+        <a class="btn primary" href="#">Book a table</a>
+        <a class="btn ghost" href="#">See the menu</a>
+      </div>
+      <dl class="hours">
+        <dt>Tue – Thu</dt><dd>17:00 – 00:00</dd>
+        <dt>Fri – Sat</dt><dd>17:00 – 02:00</dd>
+        <dt>Sun</dt><dd>16:00 – 23:00 · Mon closed</dd>
+      </dl>
+    </div>
+    <div class="slot" data-slot aria-hidden="true"></div>
+  </div>
+</section>
+
+<script type="importmap">
+{
+  "imports": {
+    "three": "https://cdn.jsdelivr.net/npm/three@0.186.1/build/three.module.js",
+    "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.186.1/examples/jsm/"
+  }
+}
+</script>
+
+<script type="module">
+import * as THREE from 'three';
+import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
+import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
+import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
+import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
+
+const SANS = 'system-ui, -apple-system, "Segoe UI", Roboto, sans-serif';
+const PIECES = 6;                     // id 0 = empty, 1..5 = pieces
+
+/** Lay out the sign inside a w × h box. Returns drawable pieces: { id, group, draw(ctx) } in box coordinates. */
+function layoutSign(w, h, { line1, line2a, line2b, tagline }) {
+  const m = document.createElement('canvas').getContext('2d');
+  const font = s => `italic 200 ${s}px ${SANS}`;
+  m.font = font(100);
+  const w1 = m.measureText(line1).width, w2a = m.measureText(line2a).width, w2b = m.measureText(line2b).width;
+  const asc = m.measureText(line1 + line2a).actualBoundingBoxAscent, desc = m.measureText(line1 + line2a + line2b).actualBoundingBoxDescent;
+  const tube = Math.max(2.2, Math.min(w, h) * 0.012);
+  const pad = tube * 2 + 2, fx = pad, fy = pad, fw = w - pad * 2, fh = h - pad * 2, fr = Math.min(fw, fh) * 0.09;
+  const cw = fw * 0.8, ch = fh * 0.74;
+  const lineH = asc + desc * 0.6, tagS = 0.16;
+  const totalH = lineH * 2 + 100 * tagS * 1.9;
+  const indent = 26;                                           // line 2 is pushed right, script-sign style
+  const blockW = Math.max(w1, w2a + w2b + indent);
+  const s = Math.min(cw / blockW, ch / totalH);
+  const x0 = w / 2 - blockW * s / 2;
+  const top = h / 2 - totalH * s / 2;
+  const y1 = top + asc * s, y2 = y1 + lineH * s;
+  const x2 = x0 + (blockW - w2a - w2b) * s;
+  const stroke = Math.max(1, s * 100 * 0.022);
+  const text = (str, x, y, size) => ctx => {
+    ctx.font = font(size); ctx.lineWidth = stroke; ctx.lineJoin = ctx.lineCap = 'round';
+    ctx.fillText(str, x, y); ctx.strokeText(str, x, y);
+  };
+  const tagSize = 100 * s * tagS, tagY = y2 + desc * s * 0.6 + tagSize * 1.75;
+  const tagFont = `500 ${tagSize}px ${SANS}`;
+  m.font = tagFont;
+  const track = tagSize * 0.32;
+  const tagW = [...tagline].reduce((a, c) => a + m.measureText(c).width + track, -track);
+  return [
+    { id: 1, group: 0, draw: text(line1, x0, y1, 100 * s) },
+    { id: 2, group: 0, draw: text(line2a, x2, y2, 100 * s) },
+    { id: 3, group: 0, draw: text(line2b, x2 + w2a * s, y2, 100 * s) },
+    { id: 4, group: 1, draw: ctx => {
+      ctx.lineWidth = tube; ctx.lineJoin = 'round';
+      ctx.beginPath(); ctx.roundRect(fx, fy, fw, fh, fr); ctx.stroke();
+    } },
+    { id: 5, group: 2, draw: ctx => {
+      ctx.font = tagFont; ctx.lineWidth = Math.max(0.8, tagSize * 0.03);
+      let x = w / 2 - tagW / 2;
+      for (const c of tagline) { ctx.fillText(c, x, tagY); ctx.strokeText(c, x, tagY); x += ctx.measureText(c).width + track; }
+    } }
+  ];
+}
+
+/** Draw blurred shapes with the shadow trick (works in every browser, unlike ctx.filter): the shape is drawn far off-canvas and only its blurred shadow lands in place. */
+function drawBlurred(ctx, sigmaPx, color, scale, draw) {
+  const OFF = 20000;
+  ctx.save();
+  ctx.shadowColor = color; ctx.shadowBlur = sigmaPx * 2; ctx.shadowOffsetX = OFF * scale;
+  ctx.translate(-OFF, 0);
+  ctx.fillStyle = ctx.strokeStyle = color;
+  draw(ctx);
+  ctx.restore();
+}
+
+/** Brick wall tile (albedo with baked recess shading). */
+function paintBricks(canvas) {
+  const S = 512; canvas.width = canvas.height = S;
+  const c = canvas.getContext('2d');
+  c.fillStyle = '#2a2224'; c.fillRect(0, 0, S, S);                     // mortar
+  const rows = 8, bw = S / 2, bh = S / rows, g = 6;
+  let seed = 7; const rnd = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
+  for (let r = 0; r < rows; r++) {
+    const off = r % 2 ? bw / 2 : 0;
+    for (let k = -1; k < 3; k++) {
+      const x = k * bw + off + g / 2, y = r * bh + g / 2, w = bw - g, h = bh - g;
+      const l = 30 + rnd() * 16, hue = 5 + rnd() * 14;
+      c.fillStyle = `hsl(${hue} 34% ${l}%)`; c.fillRect(x, y, w, h);
+      c.fillStyle = 'rgba(255,255,255,.07)'; c.fillRect(x, y, w, 3);       // top lip catches light
+      c.fillStyle = 'rgba(0,0,0,.28)'; c.fillRect(x, y + h - 4, w, 4);     // bottom in shade
+      for (let i = 0; i < 40; i++) {                                       // pitting
+        c.fillStyle = `rgba(${rnd() < 0.5 ? '0,0,0' : '255,230,220'},${0.05 + rnd() * 0.08})`;
+        c.fillRect(x + rnd() * w, y + rnd() * h, 2 + rnd() * 5, 1 + rnd() * 3);
+      }
+    }
+  }
+}
+
+/**
+ * Neon sign with flicker and bloom on a brick wall.
+ * Usage: const fx = mount(element, { slot, colors, text }); fx.powerCycle(); later fx.destroy();
+ */
+function mount(container, {
+  slot = container,
+  text = { line1: 'Velvet', line2a: 'Mot', line2b: 'h', tagline: 'COCKTAILS · OPEN LATE' },
+  colors = { pink: '#ff3d9a', cyan: '#3fd8ff', amber: '#ffab3d' }, bloom = 0.55
+} = {}) {
+  const reduceMotion = matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+  const renderer = new THREE.WebGLRenderer({ antialias: false, alpha: false, powerPreference: 'high-performance' });
+  const pr = Math.min(devicePixelRatio, 1.5);
+  renderer.setPixelRatio(pr);
+  renderer.toneMapping = THREE.ACESFilmicToneMapping;
+  renderer.toneMappingExposure = 1.0;
+  container.appendChild(renderer.domElement);
+
+  const scene = new THREE.Scene();
+  const camera = new THREE.PerspectiveCamera(30, 1, 1, 10000);
+  const SIGN_Z = 22;
+
+  const pink = new THREE.Color(colors.pink), cyan = new THREE.Color(colors.cyan), amber = new THREE.Color(colors.amber);
+  const pieceColors = [pink, pink, pink, pink, cyan, amber];          // index = piece id
+  const flick = new Float32Array(PIECES).fill(1);
+
+  // Canvases + textures
+  const signCanvas = document.createElement('canvas'), spillCanvas = document.createElement('canvas'), brickCanvas = document.createElement('canvas');
+  paintBricks(brickCanvas);
+  const signTex = new THREE.CanvasTexture(signCanvas);
+  signTex.colorSpace = THREE.NoColorSpace; signTex.minFilter = THREE.LinearFilter; signTex.generateMipmaps = false;
+  const spillTex = new THREE.CanvasTexture(spillCanvas);
+  spillTex.colorSpace = THREE.NoColorSpace; spillTex.minFilter = THREE.LinearFilter; spillTex.generateMipmaps = false;
+  const brickTex = new THREE.CanvasTexture(brickCanvas);
+  brickTex.colorSpace = THREE.SRGBColorSpace; brickTex.wrapS = brickTex.wrapT = THREE.RepeatWrapping;
+
+  // Wall
+  const wallUniforms = {
+    uBrick: { value: brickTex }, uSpill: { value: spillTex }, uSign: { value: signTex },
+    uTile: { value: 300 },
+    uSpillRect: { value: new THREE.Vector4() }, uSignRect: { value: new THREE.Vector4() },
+    uPink: { value: pink }, uCyan: { value: cyan }, uAmber: { value: amber },
+    uK: { value: new THREE.Vector3(1, 1, 1) }
+  };
+  const wallMat = new THREE.ShaderMaterial({
+    uniforms: wallUniforms,
+    vertexShader: `varying vec2 vPos; void main() { vPos = position.xy; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }`,
+    fragmentShader: /* glsl */`
+      uniform sampler2D uBrick, uSpill, uSign;
+      uniform float uTile;
+      uniform vec4 uSpillRect, uSignRect;
+      uniform vec3 uPink, uCyan, uAmber, uK;
+      varying vec2 vPos;
+      float inside(vec2 u) { return step(0.0, u.x) * step(u.x, 1.0) * step(0.0, u.y) * step(u.y, 1.0); }
+      void main() {
+        vec3 alb = texture2D(uBrick, vPos / uTile).rgb;
+        vec2 su = (vPos - uSpillRect.xy) / uSpillRect.zw;
+        vec3 s = texture2D(uSpill, su).rgb * inside(su);
+        vec3 light = uPink * s.r * uK.x + uCyan * s.g * uK.y + uAmber * s.b * uK.z;
+        vec3 col = alb * (0.12 + light * 2.0);
+        vec2 tu = (vPos - uSignRect.xy - vec2(5.0, -9.0)) / uSignRect.zw;  // faint shadow of the tubes
+        col *= 1.0 - texture2D(uSign, tu).r * inside(tu) * 0.55;
+        gl_FragColor = vec4(col, 1.0);
+        #include <colorspace_fragment>
+      }
+    `
+  });
+  const wall = new THREE.Mesh(new THREE.PlaneGeometry(1, 1), wallMat);
+  scene.add(wall);
+
+  // Sign tubes
+  const signUniforms = { uMap: { value: signTex }, uColor: { value: pieceColors }, uFlick: { value: flick } };
+  const signMat = new THREE.ShaderMaterial({
+    uniforms: signUniforms, transparent: true, depthWrite: false,
+    vertexShader: `varying vec2 vUv; void main() { vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }`,
+    fragmentShader: /* glsl */`
+      uniform sampler2D uMap;
+      uniform vec3 uColor[${PIECES}];
+      uniform float uFlick[${PIECES}];
+      varying vec2 vUv;
+      void main() {
+        vec4 t = texture2D(uMap, vUv);
+        float core = t.r;
+        if (core < 0.004) discard;
+        int id = int(clamp(floor(t.b / core * 255.0 / 40.0 + 0.5), 0.0, ${PIECES - 1}.0));
+        vec3 c = uColor[id];
+        float f = uFlick[id];
+        float hot = smoothstep(0.45, 0.95, t.g) * core;
+        vec3 lit = c * 2.2 * core + vec3(1.0, 0.9, 0.94) * hot * 0.75;
+        vec3 off = (c * 0.06 + vec3(0.035)) * core;             // unlit glass tube
+        gl_FragColor = vec4(mix(off, lit, f), core);
+        #include <colorspace_fragment>
+      }
+    `
+  });
+  const sign = new THREE.Mesh(new THREE.PlaneGeometry(1, 1), signMat);
+  sign.position.z = SIGN_Z;
+  scene.add(sign);
+
+  // Post-processing: bloom is the point of this effect
+  const composer = new EffectComposer(renderer);
+  const renderPass = new RenderPass(scene, camera);
+  const bloomPass = new UnrealBloomPass(new THREE.Vector2(256, 256), bloom, 0.3, 0.7);
+  const outputPass = new OutputPass();
+  composer.addPass(renderPass); composer.addPass(bloomPass); composer.addPass(outputPass);
+
+  const groupOf = [0, 0, 0, 0, 1, 2];
+  let D = 1000, slotRect = { x: 0, y: 0, w: 1, h: 1 };
+
+  function paint(W, H) {
+    const cr = container.getBoundingClientRect(), sr = slot.getBoundingClientRect();
+    const sw = Math.max(1, sr.width), sh = Math.max(1, sr.height);
+    slotRect = { x: sr.left - cr.left, y: sr.top - cr.top, w: sw, h: sh };
+    const pieces = layoutSign(sw, sh, text);
+
+    // Tube atlas: R = tube, G = blurred tube (core profile), B = id * 40 * coverage
+    signCanvas.width = Math.round(sw * pr); signCanvas.height = Math.round(sh * pr);
+    const c = signCanvas.getContext('2d');
+    c.setTransform(1, 0, 0, 1, 0, 0);
+    c.globalCompositeOperation = 'source-over'; c.filter = 'none';
+    c.fillStyle = '#000'; c.fillRect(0, 0, signCanvas.width, signCanvas.height);
+    c.setTransform(pr, 0, 0, pr, 0, 0);
+    c.textBaseline = 'alphabetic';
+    for (const p of pieces) { c.fillStyle = c.strokeStyle = `rgb(255,0,${p.id * 40})`; p.draw(c); }
+    c.globalCompositeOperation = 'lighter';
+    const coreBlur = Math.max(1, Math.min(sw, sh) * 0.004 * pr);
+    for (const p of pieces) drawBlurred(c, coreBlur, 'rgb(0,255,0)', pr, p.draw);
+    c.globalCompositeOperation = 'source-over';
+    signTex.dispose(); signTex.needsUpdate = true;
+
+    // Light spill: one colour group per channel, heavily blurred, larger than the sign
+    const margin = Math.max(sw, sh) * 0.75, k = 0.25;
+    spillCanvas.width = Math.round((sw + margin * 2) * k); spillCanvas.height = Math.round((sh + margin * 2) * k);
+    const s = spillCanvas.getContext('2d');
+    s.setTransform(1, 0, 0, 1, 0, 0);
+    s.globalCompositeOperation = 'source-over';
+    s.fillStyle = '#000'; s.fillRect(0, 0, spillCanvas.width, spillCanvas.height);
+    s.globalCompositeOperation = 'lighter';
+    s.setTransform(k, 0, 0, k, margin * k, margin * k);
+    const groupColor = ['rgb(255,0,0)', 'rgb(0,255,0)', 'rgb(0,0,255)'];
+    for (const [blur, alpha] of [[margin * k * 0.42, 1.0], [margin * k * 0.12, 0.9], [margin * k * 0.035, 0.6]]) {
+      s.globalAlpha = alpha;
+      for (const p of pieces) drawBlurred(s, blur, groupColor[p.group], k, p.draw);
+    }
+    s.globalAlpha = 1;
+    spillTex.dispose(); spillTex.needsUpdate = true;
+
+    // World placement: z = 0 plane maps 1 unit = 1 CSS px, origin at the container centre (y up)
+    const cx = slotRect.x + sw / 2 - W / 2, cy = -(slotRect.y + sh / 2 - H / 2);
+    wallUniforms.uSignRect.value.set(cx - sw / 2, cy - sh / 2, sw, sh);
+    wallUniforms.uSpillRect.value.set(cx - sw / 2 - margin, cy - sh / 2 - margin, sw + margin * 2, sh + margin * 2);
+    const kz = (D - SIGN_Z) / D;                       // sign sits in front of the wall; scale so it lines up with the slot
+    sign.scale.set(sw * kz, sh * kz, 1);
+    sign.position.set(cx * kz, cy * kz, SIGN_Z);
+  }
+
+  const render = () => composer.render();
+
+  const resize = () => {
+    const w = Math.max(1, container.clientWidth), h = Math.max(1, container.clientHeight);
+    renderer.setSize(w, h, false);
+    composer.setPixelRatio(pr);
+    composer.setSize(w, h);
+    camera.aspect = w / h;
+    D = h / (2 * Math.tan(THREE.MathUtils.degToRad(camera.fov / 2)));
+    camera.position.set(0, 0, D);
+    camera.near = D * 0.1; camera.far = D * 3;
+    camera.updateProjectionMatrix();
+    wall.scale.set(w + 240, h + 240, 1);
+    paint(w, h);
+    render();
+  };
+  const ro = new ResizeObserver(resize);
+  ro.observe(container);
+
+  // Flicker state machine
+  const st = Array.from({ length: PIECES }, (_, i) => ({ level: 1, stutterEnd: -1, nextToggle: 0, on: true, next: 2 + Math.random() * 5 + (i === 3 ? -1.5 : 0), dimEnd: -1, delay: 0 }));
+  let time = 0, powerOffUntil = -1;
+  const powerCycle = () => {
+    if (reduceMotion) return;
+    powerOffUntil = time + 0.45;
+    [4, 1, 2, 5, 3].forEach((id, k) => { const p = st[id]; p.stutterEnd = powerOffUntil + 0.12 + k * 0.16 + 0.35; p.delay = powerOffUntil + k * 0.16; });
+  };
+  function stepFlicker(dt) {
+    for (let id = 1; id < PIECES; id++) {
+      const p = st[id];
+      let target = 1;
+      if (time < powerOffUntil || time < p.delay) target = 0;
+      else if (time < p.stutterEnd) {
+        if (time > p.nextToggle) { p.on = Math.random() < 0.55; p.nextToggle = time + 0.03 + Math.random() * 0.09; }
+        target = p.on ? 1 : 0.08;
+      } else if (time < p.dimEnd) target = 0.35 + Math.random() * 0.1;
+      else if (time > p.next) {                        // schedule the next random fault
+        const faulty = id === 3;
+        if (faulty && Math.random() < 0.4) p.dimEnd = time + 0.6 + Math.random() * 1.2;
+        else p.stutterEnd = time + 0.18 + Math.random() * (faulty ? 0.9 : 0.4);
+        p.next = time + (faulty ? 1.8 + Math.random() * 3 : 5 + Math.random() * 9);
+      }
+      const rate = target > p.level ? 40 : 25;         // tubes strike fast and die fast
+      p.level += (target - p.level) * (1 - Math.exp(-dt * rate));
+      flick[id] = p.level * (0.985 + 0.015 * Math.sin(time * 60 + id * 1.7));
+    }
+    wallUniforms.uK.value.set(flick[1] * 0.45 + flick[2] * 0.38 + flick[3] * 0.17, flick[4], flick[5]);
+  }
+
+  // Pointer: parallax + click to power-cycle
+  const ptr = new THREE.Vector2(), ptrTarget = new THREE.Vector2();
+  const onMove = e => {
+    const r = container.getBoundingClientRect();
+    ptrTarget.set(((e.clientX - r.left) / r.width - 0.5) * 2, ((e.clientY - r.top) / r.height - 0.5) * 2).clampScalar(-1, 1);
+  };
+  const onDown = e => {
+    const r = slot.getBoundingClientRect();
+    if (e.clientX >= r.left && e.clientX <= r.right && e.clientY >= r.top && e.clientY <= r.bottom) powerCycle();
+  };
+  window.addEventListener('pointermove', onMove, { passive: true });
+  window.addEventListener('pointerdown', onDown, { passive: true });
+
+  let last = performance.now(), visible = true;
+  const frame = now => {
+    const dt = Math.min((now - last) / 1000, 0.1); last = now;
+    time += dt;
+    stepFlicker(dt);
+    ptr.lerp(ptrTarget, 1 - Math.exp(-dt * 3));
+    camera.position.set(ptr.x * 26, -ptr.y * 18, D);
+    camera.lookAt(0, 0, 0);
+    render();
+  };
+  const updateLoop = () => {
+    const run = visible && !document.hidden && !reduceMotion;
+    if (run) last = performance.now();
+    renderer.setAnimationLoop(run ? frame : null);
+  };
+  const io = new IntersectionObserver(([entry]) => { visible = entry.isIntersecting; updateLoop(); });
+  io.observe(container);
+  document.addEventListener('visibilitychange', updateLoop);
+
+  stepFlicker(0);
+  resize();
+  updateLoop();
+
+  return {
+    powerCycle,
+    destroy() {
+      renderer.setAnimationLoop(null);
+      io.disconnect();
+      ro.disconnect();
+      document.removeEventListener('visibilitychange', updateLoop);
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerdown', onDown);
+      wall.geometry.dispose(); wallMat.dispose();
+      sign.geometry.dispose(); signMat.dispose();
+      signTex.dispose(); spillTex.dispose(); brickTex.dispose();
+      renderPass.dispose(); bloomPass.dispose(); outputPass.dispose();
+      composer.dispose();
+      renderer.dispose();
+      renderer.domElement.remove();
+    }
+  };
+}
+
+mount(document.querySelector('[data-fx]'), { slot: document.querySelector('[data-slot]') });
+</script>
+</body>
+</html>

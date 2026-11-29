@@ -1,0 +1,510 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>067 · Polaroid Table</title>
+<!--
+@title Polaroid Table
+@category Cards & Galleries
+@use Wedding or event photographer's portfolio, a "recent weddings" section styled as prints scattered on a table
+@prompt Create a "recent weddings" section for a wedding photographer in Three.js: fourteen instant prints lie scattered on a walnut table. Paint each print on a 2D canvas (white frame, film-graded generative wedding scene, handwritten caption; stand-ins for the real photos) as a CanvasTexture on MeshStandardMaterial, with blurred contact-shadow planes that grow as cards lift and a ShaderMaterial table with drifting window light. Hover lifts a card, dragging slides it (touch-action: pan-y), and a click flies it to the camera with an eased position and quaternion tween while the rest dim; HTML caption, prev/next/close buttons, Escape and a Shuffle button. Make it website-ready: mount it into a container element with a ResizeObserver, cap the pixel ratio, pause rendering when it is off-screen or the tab is hidden, show a still frame for prefers-reduced-motion, and return a destroy() function that cleans everything up. One HTML file, Three.js from a CDN import map, no external assets.
+@tech CanvasTexture prints on MeshStandardMaterial, fake contact shadows, position + quaternion tweening toward the camera, ShaderMaterial window light, Raycaster drag and pick
+@stat 14 cards + 14 contact-shadow planes + table, up to 29 draw calls, 116 vertices
+@controls Click or tap a print to bring it forward · Drag prints around the table · Prev/next, Escape and arrow keys · Shuffle button
+-->
+<style>
+  :root { --bg: #1b1410; --ink: #f4ebe0; --muted: #b8a999; --accent: #e8a87c; --line: rgba(244,235,224,.14); --panel: #241b16; }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; background: var(--bg); color: var(--ink); font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+  a { color: inherit; text-decoration: none; }
+  button { font: inherit; color: inherit; }
+
+  .nav { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 22px clamp(16px, 4vw, 48px); }
+  .logo { font-family: ui-serif, Georgia, serif; font-size: 22px; font-style: italic; letter-spacing: .01em; }
+  .links { display: flex; gap: 26px; font-size: 14px; color: var(--muted); }
+  .links a:hover, .links a[aria-current] { color: var(--ink); }
+  .enq { border: 1px solid var(--accent); color: var(--accent); padding: 10px 16px; border-radius: 999px; font-size: 14px; font-weight: 600; }
+
+  .weddings { padding-bottom: 56px; }
+  .head { text-align: center; padding: 26px 16px 20px; max-width: 760px; margin: 0 auto; }
+  .eyebrow { font-size: 12px; letter-spacing: .22em; text-transform: uppercase; color: var(--accent); margin: 0 0 14px; font-weight: 600; }
+  h1 { font-family: ui-serif, Georgia, serif; font-weight: 500; font-size: clamp(2.2rem, 5vw, 3.9rem); line-height: 1.04; letter-spacing: -0.015em; margin: 0 0 14px; }
+  h1 em { color: var(--accent); }
+  .lede { color: var(--muted); line-height: 1.6; margin: 0 auto; max-width: 56ch; }
+
+  .stage { position: relative; height: clamp(440px, 62vh, 680px); margin: 0 clamp(0px, 2vw, 24px); border-radius: clamp(0px, 2vw, 22px); overflow: hidden; touch-action: pan-y; outline: none; }
+  .stage canvas { display: block; width: 100%; height: 100%; }
+  .stage:focus-visible { box-shadow: inset 0 0 0 2px var(--accent); }
+
+  .bar { display: flex; justify-content: space-between; align-items: center; gap: 16px; padding: 18px clamp(16px, 4vw, 48px) 0; min-height: 76px; flex-wrap: wrap; }
+  .cap { min-width: 0; }
+  .cap b { display: block; font-family: ui-serif, Georgia, serif; font-weight: 500; font-size: 1.3rem; }
+  .cap span { color: var(--muted); font-size: 14px; }
+  .acts { display: flex; gap: 8px; flex-wrap: wrap; }
+  .acts button { border: 1px solid var(--line); background: var(--panel); border-radius: 999px; padding: 11px 16px; cursor: pointer; font-size: 14px; font-weight: 600; }
+  .acts button:hover { border-color: rgba(244,235,224,.4); }
+  .acts button.primary { background: var(--accent); color: #2a1a10; border-color: var(--accent); }
+  .acts [hidden] { display: none; }
+  a:focus-visible, button:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+  .sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; margin: 0; padding: 0; list-style: none; }
+
+  @media (max-width: 720px) {
+    .links { display: none; }
+    .stage { height: 520px; }
+  }
+</style>
+</head>
+<body>
+<nav class="nav" aria-label="Main">
+  <a class="logo" href="#">Wren &amp; Holloway</a>
+  <div class="links"><a href="#" aria-current="page">Weddings</a><a href="#">Elopements</a><a href="#">Pricing</a><a href="#">About us</a></div>
+  <a class="enq" href="#">Check our dates</a>
+</nav>
+
+<section class="weddings" aria-labelledby="w-title">
+  <div class="head">
+    <p class="eyebrow">Recent weddings · 2026 season</p>
+    <h1 id="w-title">Pictures you'll want to <em>hold</em>, not scroll past.</h1>
+    <p class="lede">Every couple gets a box of instant prints on the night, alongside the full gallery. Here are a few from this summer. Pick one up.</p>
+  </div>
+
+  <div class="stage" data-fx tabindex="-1" aria-label="Table of instant prints"></div>
+  <ul class="sr" id="list" aria-label="Prints on the table"></ul>
+
+  <div class="bar">
+    <div class="cap" aria-live="polite" id="cap"><b>Tap any print to look closer</b><span>14 prints from 9 weddings · drag them around the table</span></div>
+    <div class="acts">
+      <button type="button" id="prev" hidden aria-label="Previous print">← Prev</button>
+      <button type="button" id="next" hidden aria-label="Next print">Next →</button>
+      <button type="button" id="close" hidden>Back to the table</button>
+      <button type="button" id="shuffle">Shuffle the table</button>
+    </div>
+  </div>
+</section>
+
+<script type="importmap">
+{
+  "imports": {
+    "three": "https://cdn.jsdelivr.net/npm/three@0.186.1/build/three.module.js",
+    "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.186.1/examples/jsm/"
+  }
+}
+</script>
+
+<script type="module">
+import * as THREE from 'three';
+
+/* ---------- Prints: invented couples and a film-photo generator (stand-ins for real photos) ---------- */
+const PRINTS = [
+  ['Ana & Dev', 'First kiss under the arch', 'Larkfield Barn, June', 'arch'],
+  ['Mira & Jonas', 'Peonies, tea roses, eucalyptus', 'Old Mill Estate, May', 'bouquet'],
+  ['Sol & Rae', 'The rings, before the vows', 'City Hall, April', 'rings'],
+  ['Ana & Dev', 'Dinner under the lights', 'Larkfield Barn, June', 'table'],
+  ['Priya & Tom', 'Confetti exit', 'St Agnes Chapel, July', 'confetti'],
+  ['Elle & Marco', 'Three tiers of lemon & elderflower', 'Villa Ostra, August', 'cake'],
+  ['Kit & Ines', 'Golden hour in the vines', 'Cresta Vineyard, September', 'vines'],
+  ['Mira & Jonas', 'First dance', 'Old Mill Estate, May', 'dance'],
+  ['Elle & Marco', 'The champagne tower', 'Villa Ostra, August', 'tower'],
+  ['Noor & Sam', 'Veil and a westerly wind', 'Cliffside, Pembrokeshire, June', 'veil'],
+  ['Kit & Ines', 'Sparkler send-off', 'Cresta Vineyard, September', 'sparklers'],
+  ['Hana & Leo', 'Barefoot on the sand', 'Whitesands Bay, July', 'beach'],
+  ['Juno & Abe', 'Elopement at 2,100 m', 'Glen Corran, October', 'peaks'],
+  ['Priya & Tom', 'The invitation suite', 'St Agnes Chapel, July', 'flatlay']
+];
+function rng(seed) { let a = seed >>> 0; return () => { a = (a + 0x6D2B79F5) | 0; let t = Math.imul(a ^ (a >>> 15), 1 | a); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; }; }
+
+function paintScene(g, kind, S, r) {
+  const sky = (stops) => { const lg = g.createLinearGradient(0, 0, 0, S); stops.forEach((c, k) => lg.addColorStop(k / (stops.length - 1), c)); g.fillStyle = lg; g.fillRect(0, 0, S, S); };
+  const glow = (x, y, rad, col, a = 1) => { const rg = g.createRadialGradient(x, y, 0, x, y, rad); rg.addColorStop(0, col); rg.addColorStop(1, col + '00'); g.globalAlpha = a; g.fillStyle = rg; g.fillRect(0, 0, S, S); g.globalAlpha = 1; };
+  const disc = (x, y, rad, col) => { g.fillStyle = col; g.beginPath(); g.arc(x, y, rad, 0, 7); g.fill(); };
+  const person = (x, base, h, col, dress = false) => { g.fillStyle = col; disc(x, base - h * .9, h * .07, col); g.beginPath();
+    if (dress) { g.moveTo(x - h * .06, base - h * .8); g.lineTo(x + h * .06, base - h * .8); g.lineTo(x + h * .2, base); g.lineTo(x - h * .2, base); }
+    else { g.moveTo(x - h * .08, base - h * .8); g.lineTo(x + h * .08, base - h * .8); g.lineTo(x + h * .07, base); g.lineTo(x - h * .07, base); }
+    g.fill(); };
+  const bokeh = (n, cols, maxY) => { for (let k = 0; k < n; k++) { g.globalAlpha = .25 + r() * .45; disc(r() * S, r() * maxY, 4 + r() * 14, cols[k % cols.length]); } g.globalAlpha = 1; };
+  switch (kind) {
+    case 'arch': sky(['#f3b88c', '#f6d2b0', '#d98e74']); glow(S * .5, S * .62, S * .5, '#fff1d0', .8);
+      g.strokeStyle = '#6b4a3a'; g.lineWidth = S * .025; g.beginPath(); g.moveTo(S * .22, S); g.lineTo(S * .22, S * .45); g.arc(S * .5, S * .45, S * .28, Math.PI, 0); g.lineTo(S * .78, S); g.stroke();
+      for (let k = 0; k < 40; k++) { const a = Math.PI + r() * Math.PI, rad = S * .28; disc(S * .5 + Math.cos(a) * rad + (r() - .5) * 18, S * .45 + Math.sin(a) * rad + (r() - .5) * 18, 6 + r() * 9, ['#f7e3de', '#e9a3a0', '#ffffff', '#a8b98f'][k % 4]); }
+      person(S * .45, S * .95, S * .5, '#3b2a24'); person(S * .56, S * .95, S * .46, '#f6efe6', true); break;
+    case 'bouquet': sky(['#d8dccd', '#eef0e6']); glow(S * .3, S * .2, S * .6, '#ffffff', .7);
+      g.fillStyle = '#7c8f6a'; for (let k = 0; k < 9; k++) { g.save(); g.translate(S * .5, S * .62); g.rotate(-1.2 + k * .3); g.beginPath(); g.ellipse(0, -S * .3, S * .04, S * .1, 0, 0, 7); g.fill(); g.restore(); }
+      [['#f2c4c8', .38, .42, .13], ['#ffffff', .6, .38, .12], ['#e89aa3', .5, .52, .14], ['#f7e6d8', .34, .6, .1], ['#f2c4c8', .66, .58, .11], ['#c96f7d', .52, .3, .08]].forEach(([c, x, y, rr]) => {
+        for (let k = 5; k > 0; k--) { disc(S * x, S * y, S * rr * k / 5, k % 2 ? c : 'rgba(0,0,0,.06)'); } disc(S * x, S * y, S * rr * .25, 'rgba(120,60,60,.25)'); });
+      g.fillStyle = '#efe6d6'; g.beginPath(); g.moveTo(S * .44, S * .7); g.lineTo(S * .56, S * .7); g.lineTo(S * .53, S); g.lineTo(S * .47, S); g.fill(); break;
+    case 'rings': sky(['#e7ddd0', '#d2c4b2']); glow(S * .5, S * .45, S * .5, '#fff7ea', .7);
+      g.fillStyle = '#b9a58c'; g.beginPath(); g.ellipse(S * .5, S * .6, S * .34, S * .16, 0, 0, 7); g.fill(); g.fillStyle = '#cdbba3'; g.beginPath(); g.ellipse(S * .5, S * .57, S * .3, S * .13, 0, 0, 7); g.fill();
+      g.lineWidth = S * .03; g.strokeStyle = '#d9a940'; g.beginPath(); g.ellipse(S * .44, S * .52, S * .1, S * .07, -.2, 0, 7); g.stroke(); g.strokeStyle = '#e8e3da'; g.beginPath(); g.ellipse(S * .57, S * .54, S * .09, S * .065, .3, 0, 7); g.stroke();
+      disc(S * .57, S * .47, S * .025, '#ffffff'); glow(S * .57, S * .47, S * .06, '#ffffff', .8); break;
+    case 'table': sky(['#1d1a2a', '#3a2b35', '#5a3b30']); bokeh(40, ['#ffd38a', '#ffe7b8', '#ffb86b'], S * .45);
+      g.strokeStyle = 'rgba(255,220,160,.5)'; g.lineWidth = 1.5; for (let k = 0; k < 3; k++) { g.beginPath(); for (let x = 0; x <= S; x += 8) g.lineTo(x, S * (.12 + k * .1) + Math.sin(x / S * Math.PI) * S * .06); g.stroke(); }
+      g.fillStyle = '#efe5d6'; g.beginPath(); g.moveTo(S * .1, S); g.lineTo(S * .42, S * .55); g.lineTo(S * .58, S * .55); g.lineTo(S * .9, S); g.fill();
+      for (let k = 0; k < 7; k++) { const t = k / 6, x = S * (.44 + (k % 2 ? .1 : -.1) * (.3 + t)), y = S * (.58 + t * .38); disc(x, y - 8 - t * 10, 2 + t * 3, '#ffcf7a'); glow(x, y - 8 - t * 10, 10 + t * 14, '#ffbf66', .6); g.fillStyle = '#f6efe2'; g.fillRect(x - 1 - t, y - 8 - t * 8, 2 + t * 2, 8 + t * 10); } break;
+    case 'confetti': sky(['#a9c8de', '#e6eef1']); g.fillStyle = '#8a7b6c'; g.fillRect(0, S * .78, S, S);
+      g.fillStyle = '#6e5e52'; g.fillRect(S * .05, S * .2, S * .14, S * .6); g.fillRect(S * .81, S * .2, S * .14, S * .6);
+      person(S * .44, S * .92, S * .56, '#2d2d3a'); person(S * .56, S * .92, S * .52, '#fbf6ee', true);
+      for (let k = 0; k < 160; k++) { g.save(); g.translate(r() * S, r() * S * .85); g.rotate(r() * 3); g.fillStyle = ['#f6a6b2', '#ffffff', '#f9d37a', '#9fd3c7', '#c5a3e0'][k % 5]; g.fillRect(-4, -2, 8, 4); g.restore(); } break;
+    case 'cake': sky(['#f0e3d6', '#e3cbb7']); glow(S * .4, S * .3, S * .6, '#fffaf0', .8);
+      [[.36, .7, .16], [.3, .55, .13], [.24, .42, .11]].forEach(([w, y, h]) => { g.fillStyle = '#fbf7f0'; g.fillRect(S * (.5 - w / 2), S * y - S * h, S * w, S * h); g.fillStyle = 'rgba(0,0,0,.06)'; g.fillRect(S * (.5 + w / 2) - S * .05, S * y - S * h, S * .05, S * h); g.fillStyle = '#e9c35a'; g.fillRect(S * (.5 - w / 2), S * y - S * .02, S * w, S * .012); });
+      disc(S * .46, S * .29, S * .04, '#f7d24e'); disc(S * .54, S * .3, S * .035, '#ffffff'); disc(S * .5, S * .27, S * .03, '#a8c48b');
+      g.fillStyle = '#c7b39b'; g.fillRect(S * .2, S * .7, S * .6, S * .04); break;
+    case 'vines': sky(['#f2c27b', '#f6dca8']); glow(S * .7, S * .3, S * .5, '#fff1c8', .9); disc(S * .7, S * .3, S * .06, '#fff6dc');
+      g.fillStyle = '#c6a46a'; g.fillRect(0, S * .45, S, S);
+      for (let k = 0; k < 9; k++) { g.strokeStyle = k % 2 ? '#5d6b3a' : '#6f7d44'; g.lineWidth = 10 + k * 3; g.beginPath(); g.moveTo(S * .5, S * .45); g.lineTo(-S * .8 + k * S * .32, S * 1.1); g.stroke(); }
+      person(S * .3, S * .84, S * .34, '#2f2a26'); person(S * .37, S * .84, S * .32, '#f8f1e4', true); break;
+    case 'dance': sky(['#120f1d', '#2a1f3a', '#3c2a3a']); bokeh(60, ['#ffd38a', '#ffe7b8', '#ff9fb2', '#9fd3ff'], S);
+      glow(S * .5, S * .45, S * .35, '#ffdca8', .45); g.fillStyle = '#2a2024'; g.fillRect(0, S * .85, S, S);
+      person(S * .47, S * .9, S * .56, '#151218'); g.save(); g.translate(S * .55, 0); g.rotate(.06); person(0, S * .9, S * .54, '#f4ece4', true); g.restore(); break;
+    case 'tower': sky(['#2b2a33', '#4b3f3a']); bokeh(30, ['#ffd38a', '#ffefc9'], S * .5);
+      for (let row = 0; row < 5; row++) for (let k = 0; k <= row; k++) { const x = S * .5 + (k - row / 2) * S * .13, y = S * (.24 + row * .13); g.fillStyle = 'rgba(255,230,170,.65)'; g.beginPath(); g.moveTo(x - S * .05, y); g.lineTo(x + S * .05, y); g.lineTo(x + S * .01, y + S * .06); g.lineTo(x - S * .01, y + S * .06); g.fill(); g.fillStyle = 'rgba(255,255,255,.7)'; g.fillRect(x - 1, y + S * .06, 2, S * .05); }
+      glow(S * .5, S * .5, S * .4, '#ffd27a', .35); g.fillStyle = '#efe5d3'; g.fillRect(0, S * .92, S, S); break;
+    case 'veil': sky(['#8fb3cf', '#d5e3ea']); g.fillStyle = '#7d8a6a'; g.beginPath(); g.moveTo(0, S * .82); g.quadraticCurveTo(S * .5, S * .72, S, S * .8); g.lineTo(S, S); g.lineTo(0, S); g.fill();
+      g.fillStyle = 'rgba(255,255,255,.75)'; g.beginPath(); g.moveTo(S * .42, S * .3); g.bezierCurveTo(S * .7, S * .2, S * .9, S * .35, S * .98, S * .26); g.bezierCurveTo(S * .9, S * .5, S * .7, S * .55, S * .48, S * .7); g.fill();
+      person(S * .42, S * .95, S * .7, '#f8f2ea', true); break;
+    case 'sparklers': sky(['#07070f', '#151527']);
+      for (let k = 0; k < 14; k++) { const x = S * (.08 + k * .065), y = S * (.3 + Math.sin(k) * .05); g.strokeStyle = 'rgba(255,214,140,.9)'; g.lineWidth = 2; g.beginPath(); for (let a = 0; a < 6; a += .2) g.lineTo(x + Math.sin(a * 2 + k) * 14, y + a * 6); g.stroke(); glow(x, y, 26, '#ffcf7a', .7); }
+      person(S * .46, S * .98, S * .55, '#1b1a22'); person(S * .56, S * .98, S * .52, '#d9d2c8', true); glow(S * .5, S * .6, S * .3, '#ffb35c', .25); break;
+    case 'beach': sky(['#9cc6dc', '#e9f0ea']); g.fillStyle = '#5e98b3'; g.fillRect(0, S * .5, S, S * .14); g.fillStyle = '#e8d9bf'; g.fillRect(0, S * .64, S, S);
+      g.fillStyle = 'rgba(255,255,255,.7)'; g.fillRect(0, S * .63, S, 4);
+      for (let k = 0; k < 6; k++) { g.fillStyle = '#ffffff'; g.fillRect(S * (.08 + k * .05), S * (.74 + k % 2 * .02), 10, 16); g.fillRect(S * (.66 + k * .05), S * (.74 + k % 2 * .02), 10, 16); }
+      person(S * .47, S * .9, S * .42, '#c9b8a2'); person(S * .55, S * .9, S * .4, '#fbf7f0', true); break;
+    case 'peaks': sky(['#b6c3cf', '#e8e4dd']);
+      g.fillStyle = '#7c8794'; g.beginPath(); g.moveTo(0, S * .7); g.lineTo(S * .25, S * .3); g.lineTo(S * .45, S * .55); g.lineTo(S * .7, S * .22); g.lineTo(S, S * .6); g.lineTo(S, S); g.lineTo(0, S); g.fill();
+      g.fillStyle = '#f4f2ee'; g.beginPath(); g.moveTo(S * .7, S * .22); g.lineTo(S * .78, S * .33); g.lineTo(S * .66, S * .3); g.fill(); g.beginPath(); g.moveTo(S * .25, S * .3); g.lineTo(S * .31, S * .38); g.lineTo(S * .21, S * .37); g.fill();
+      g.fillStyle = '#4d5a52'; g.beginPath(); g.moveTo(0, S * .82); g.quadraticCurveTo(S * .5, S * .7, S, S * .85); g.lineTo(S, S); g.lineTo(0, S); g.fill();
+      person(S * .48, S * .8, S * .12, '#2a2a2a'); person(S * .52, S * .8, S * .11, '#ffffff', true); break;
+    case 'flatlay': sky(['#e9e2d8', '#ded4c6']);
+      g.save(); g.translate(S * .5, S * .5); g.rotate(-.12); g.fillStyle = 'rgba(0,0,0,.12)'; g.fillRect(-S * .25 + 6, -S * .32 + 8, S * .5, S * .64); g.fillStyle = '#fbf8f2'; g.fillRect(-S * .25, -S * .32, S * .5, S * .64);
+      g.fillStyle = '#8a6d5c'; g.font = `italic ${S * .06}px ui-serif, Georgia, serif`; g.textAlign = 'center'; g.fillText('Priya & Tom', 0, -S * .08); g.font = `${S * .03}px ui-serif, Georgia, serif`; g.fillText('12 · 07 · 2026', 0, 0); g.fillText('St Agnes Chapel', 0, S * .05); g.restore();
+      disc(S * .72, S * .74, S * .06, '#9c3b3b'); disc(S * .72, S * .74, S * .04, '#b14a46');
+      g.fillStyle = '#9fb08b'; for (let k = 0; k < 6; k++) { g.beginPath(); g.ellipse(S * .18 + k * 10, S * .2 + k * 14, 14, 6, .8, 0, 7); g.fill(); } break;
+  }
+}
+function paintPrint(i, CW = 400, CH = 486) {
+  const [names, title, , kind] = PRINTS[i];
+  const r = rng(300 + i * 41);
+  const c = document.createElement('canvas'); c.width = CW; c.height = CH;
+  const g = c.getContext('2d');
+  // white frame with a little warmth and wear
+  const fg = g.createLinearGradient(0, 0, CW, CH); fg.addColorStop(0, '#fbf8f2'); fg.addColorStop(1, '#ece6db'); g.fillStyle = fg; g.fillRect(0, 0, CW, CH);
+  const m = 26, S = CW - m * 2;
+  g.save(); g.translate(m, m); g.beginPath(); g.rect(0, 0, S, S); g.clip();
+  paintScene(g, kind, S, r);
+  // film grade: lifted blacks, warm cast, vignette, grain
+  g.fillStyle = 'rgba(255,214,170,.10)'; g.fillRect(0, 0, S, S);
+  g.fillStyle = 'rgba(40,30,60,.08)'; g.globalCompositeOperation = 'lighten'; g.fillRect(0, 0, S, S); g.globalCompositeOperation = 'source-over';
+  const vg = g.createRadialGradient(S / 2, S / 2, S * .3, S / 2, S / 2, S * .75); vg.addColorStop(0, 'rgba(0,0,0,0)'); vg.addColorStop(1, 'rgba(0,0,0,.32)'); g.fillStyle = vg; g.fillRect(0, 0, S, S);
+  const img = g.getImageData(m, m, S, S), d = img.data;
+  for (let p = 0; p < d.length; p += 4) { const n = (r() - .5) * 22; d[p] += n; d[p + 1] += n; d[p + 2] += n; }
+  g.putImageData(img, m, m);
+  g.restore();
+  g.strokeStyle = 'rgba(0,0,0,.08)'; g.strokeRect(m + .5, m + .5, S - 1, S - 1);
+  // handwritten-style caption
+  g.fillStyle = '#2f3550'; g.font = 'italic 30px ui-serif, Georgia, serif';
+  g.save(); g.translate(CW / 2, m + S + 52); g.rotate((r() - .5) * .05); g.textAlign = 'center'; g.fillText(names, 0, 0);
+  g.font = 'italic 17px ui-serif, Georgia, serif'; g.globalAlpha = .7; g.fillText(title.toLowerCase(), 0, 28); g.restore();
+  return c;
+}
+
+/**
+ * Polaroid table.
+ * Usage: const t = mount(el, { onOpen(i), onClose() }); t.open(3); t.close(); t.shuffle(); later t.destroy();
+ */
+function mount(container, { cardHeight = 1.07, tilt = 0.24, onOpen = () => {}, onClose = () => {} } = {}) {
+  const reduceMotion = matchMedia('(prefers-reduced-motion: reduce)').matches;
+  const N = PRINTS.length, CW = cardHeight * 400 / 486, CH = cardHeight;
+
+  const renderer = new THREE.WebGLRenderer({ antialias: true });
+  renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+  renderer.setClearColor('#1b1410', 1);
+  container.appendChild(renderer.domElement);
+  const scene = new THREE.Scene();
+  const camera = new THREE.PerspectiveCamera(30, 1, 0.1, 60);
+  scene.add(camera);
+
+  scene.add(new THREE.HemisphereLight('#fff4e6', '#6a4a36', 2.5));
+  const sun = new THREE.DirectionalLight('#ffe2bf', 1.3); sun.position.set(-3, 4, 6); scene.add(sun);
+
+  // ---- table: walnut planks + drifting window light ----
+  const woodCanvas = document.createElement('canvas'); woodCanvas.width = 1024; woodCanvas.height = 1024;
+  {
+    const g = woodCanvas.getContext('2d'), r = rng(77);
+    for (let p = 0; p < 6; p++) {
+      const y0 = p * 1024 / 6, h = 1024 / 6, base = 52 + r() * 14;
+      g.fillStyle = `rgb(${base + 26},${base + 10},${base - 6})`; g.fillRect(0, y0, 1024, h);
+      // grain frequencies are whole cycles across the tile so the texture repeats without a seam
+      for (let k = 0; k < 70; k++) { const yy = y0 + r() * h, amp = 2 + r() * 5, ph = r() * 6, f1 = 2 + Math.floor(r() * 9), f2 = 13 + Math.floor(r() * 9); g.strokeStyle = `rgba(${r() > .5 ? '20,10,5' : '150,100,60'},${.12 + r() * .18})`; g.lineWidth = .6 + r() * 1.6; g.beginPath(); for (let x = 0; x <= 1024; x += 8) { const u = x / 1024 * Math.PI * 2; g.lineTo(x, yy + Math.sin(u * f1 + ph) * amp + Math.sin(u * f2 + ph * 2) * amp * .25); } g.stroke(); }
+      g.fillStyle = 'rgba(0,0,0,.45)'; g.fillRect(0, y0, 1024, 2);
+    }
+  }
+  const woodTex = new THREE.CanvasTexture(woodCanvas); woodTex.colorSpace = THREE.SRGBColorSpace; woodTex.wrapS = woodTex.wrapT = THREE.RepeatWrapping; woodTex.anisotropy = 8;
+  const tableUniforms = { uTex: { value: woodTex }, uTime: { value: 6 }, uDim: { value: 0 } };
+  const tableGeo = new THREE.PlaneGeometry(40, 40);
+  const tableMat = new THREE.ShaderMaterial({
+    uniforms: tableUniforms,
+    vertexShader: `varying vec2 vP; void main(){ vP = position.xy; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }`,
+    fragmentShader: /* glsl */`
+      uniform sampler2D uTex; uniform float uTime, uDim; varying vec2 vP;
+      void main() {
+        vec3 col = texture2D(uTex, vP * 0.16).rgb;
+        // window light: a soft four-pane rectangle drifting slowly across the table
+        vec2 c = vec2(-1.5 + sin(uTime * 0.05) * 1.6, 0.6 + cos(uTime * 0.04) * 0.5);
+        vec2 q = vP - c; q = mat2(0.94, -0.34, 0.34, 0.94) * q;
+        float win = smoothstep(4.2, 2.6, abs(q.x)) * smoothstep(2.6, 1.4, abs(q.y));
+        float bars = smoothstep(0.05, 0.22, abs(q.x)) * smoothstep(0.05, 0.22, abs(q.y));
+        float light = 0.55 + 0.75 * win * mix(0.55, 1.0, bars);
+        float vig = smoothstep(9.0, 2.0, length(vP * vec2(0.7, 1.0)));
+        col *= light * (0.55 + 0.45 * vig) * vec3(1.06, 0.98, 0.9);
+        gl_FragColor = vec4(col * (1.0 - uDim), 1.0);
+        #include <colorspace_fragment>
+      }`
+  });
+  const table = new THREE.Mesh(tableGeo, tableMat);
+  scene.add(table);
+
+  // ---- shared shadow texture (blurred rounded rect) ----
+  const shCanvas = document.createElement('canvas'); shCanvas.width = 128; shCanvas.height = 150;
+  { const g = shCanvas.getContext('2d'); g.filter = 'blur(9px)'; g.fillStyle = 'rgba(0,0,0,1)'; g.fillRect(22, 22, 84, 106); }
+  const shTex = new THREE.CanvasTexture(shCanvas);
+  const shGeo = new THREE.PlaneGeometry(CW * 1.5, CH * 1.42);
+
+  // ---- cards ----
+  const cardGeo = new THREE.PlaneGeometry(CW, CH);
+  const cards = PRINTS.map((_, i) => {
+    const tex = new THREE.CanvasTexture(paintPrint(i)); tex.colorSpace = THREE.SRGBColorSpace; tex.anisotropy = 8;
+    const mat = new THREE.MeshStandardMaterial({ map: tex, roughness: 0.48, metalness: 0 });
+    const mesh = new THREE.Mesh(cardGeo, mat); mesh.userData.index = i;
+    const sMat = new THREE.MeshBasicMaterial({ map: shTex, transparent: true, depthWrite: false, opacity: 0.6, color: 0x000000 });
+    sMat.alphaMap = shTex; sMat.map = null;
+    const shadow = new THREE.Mesh(shGeo, sMat);
+    scene.add(shadow, mesh);
+    return { mesh, tex, mat, shadow, sMat, n: new THREE.Vector2(), rot: 0, order: i, lift: 0, liftT: 0, open: 0, openT: 0, from: null, fly: 1, flyFrom: new THREE.Vector3(), flyRot: 0, pos: new THREE.Vector3() };
+  });
+
+  // ---- layout: jittered grid adapted to the visible table area ----
+  let half = new THREE.Vector2(4, 2), orderTop = N, seed = 1;
+  const deal = (animate) => {
+    const r = rng(seed * 7919);
+    const cols = Math.max(2, Math.round(Math.sqrt(N * half.x / half.y))), rows = Math.ceil(N / cols);
+    const slots = [...Array(cols * rows).keys()].sort(() => r() - 0.5).slice(0, N);
+    cards.forEach((c, i) => {
+      const s = slots[i], cx = s % cols, cy = Math.floor(s / cols);
+      if (animate) { c.flyFrom.copy(c.pos); c.flyRot = c.rot; c.fly = 0; c.delay = i * 0.04; }
+      c.n.set(((cx + 0.5 + (r() - 0.5) * 0.55) / cols) * 2 - 1, ((cy + 0.5 + (r() - 0.5) * 0.5) / rows) * 2 - 1);
+      c.rot = (r() - 0.5) * 0.7;
+      c.order = i;
+    });
+    orderTop = N;
+  };
+  const rest = new THREE.Vector3(), tmpQ = new THREE.Quaternion(), restQ = new THREE.Quaternion(), focusPos = new THREE.Vector3(), focusQ = new THREE.Quaternion(), euler = new THREE.Euler();
+  let focusDist = 3;
+
+  const resize = () => {
+    const w = Math.max(1, container.clientWidth), h = Math.max(1, container.clientHeight);
+    renderer.setSize(w, h, false);
+    camera.aspect = w / h;
+    const tanV = Math.tan(THREE.MathUtils.degToRad(camera.fov / 2));
+    const px = THREE.MathUtils.clamp(Math.sqrt(w * h * 0.42 / N / 0.823), 84, 172);   // on-screen card height: cards cover ~42% of the table
+    const halfH = CH * h / (2 * px);
+    const d = halfH / tanV;
+    camera.position.set(0, -d * Math.sin(tilt), d * Math.cos(tilt));
+    camera.lookAt(0, 0, 0);
+    camera.updateProjectionMatrix();
+    half.set(halfH * camera.aspect * 0.86 - CW * 0.35, halfH * 0.8 - CH * 0.3);
+    focusDist = Math.max(CH / (0.8 * 2 * tanV), CW / (0.8 * 2 * tanV * camera.aspect));
+    if (!dealt) { deal(false); dealt = true; }
+    cards.forEach(c => { if (!c.dragging && c.fly >= 1) c.pos.set(c.n.x * half.x, c.n.y * half.y, 0); });
+    render();
+  };
+  let dealt = false;
+
+  const ease = x => x < 0.5 ? 4 * x * x * x : 1 - Math.pow(-2 * x + 2, 3) / 2;
+  const place = () => {
+    camera.updateMatrixWorld();
+    focusQ.copy(camera.quaternion);
+    focusPos.set(0, 0, -focusDist).applyMatrix4(camera.matrixWorld);
+    for (const c of cards) {
+      if (!c.dragging) {
+        const target = rest.set(c.n.x * half.x, c.n.y * half.y, 0);
+        if (c.fly < 1) { const k = ease(Math.max(0, c.fly)); c.pos.lerpVectors(c.flyFrom, target, k); c.pos.z = Math.sin(k * Math.PI) * 0.9; c.curRot = THREE.MathUtils.lerp(c.flyRot, c.rot, k) + Math.sin(k * Math.PI) * 0.6; }
+        else { c.pos.copy(target); c.curRot = c.rot; }
+      } else c.curRot = c.rot;
+      const z = 0.012 + c.order * 0.004 + c.lift * 0.12 + Math.max(0, c.pos.z);
+      euler.set(0, 0, c.curRot ?? c.rot); restQ.setFromEuler(euler);
+      const k = ease(c.open);
+      c.mesh.position.set(c.pos.x, c.pos.y, z).lerp(focusPos, k);
+      c.mesh.quaternion.slerpQuaternions(restQ, focusQ, k);
+      c.mesh.scale.setScalar(1 + c.lift * 0.03);
+      const hgt = z + k * 3;
+      c.shadow.position.set(c.pos.x + 0.04 + hgt * 0.35, c.pos.y - 0.06 - hgt * 0.45, z - 0.003);
+      c.shadow.rotation.z = c.curRot ?? c.rot;
+      c.shadow.scale.setScalar(1 + hgt * 0.5);
+      c.sMat.opacity = 0.62 * (1 - Math.min(1, hgt * 0.9)) * (1 - k);
+      c.shadow.visible = c.sMat.opacity > 0.01;
+    }
+  };
+  const render = () => {
+    place();
+    const dim = tableUniforms.uDim.value;
+    for (let k = 0; k < N; k++) cards[k].mat.color.setScalar(k === opened ? 1 : 1 - dim * 0.9);
+    renderer.render(scene, camera);
+  };
+  const ro = new ResizeObserver(resize);
+  ro.observe(container);
+
+  // ---- open / close ----
+  let opened = -1;
+  const open = i => {
+    if (opened === i) return;
+    if (opened >= 0) cards[opened].openT = 0;
+    opened = i; cards[i].openT = 1; cards[i].order = ++orderTop;
+    tableUniforms.uDim.value = reduceMotion ? 0.5 : tableUniforms.uDim.value;
+    onOpen(i); kick();
+  };
+  const close = () => { if (opened < 0) return; cards[opened].openT = 0; opened = -1; onClose(); kick(); };
+  const shuffle = () => { close(); seed++; deal(!reduceMotion); kick(); };
+
+  // ---- input ----
+  const raycaster = new THREE.Raycaster(), ndc = new THREE.Vector2(), plane = new THREE.Plane(new THREE.Vector3(0, 0, 1), 0), hitP = new THREE.Vector3();
+  const setRay = e => { const r = container.getBoundingClientRect(); ndc.set(((e.clientX - r.left) / r.width) * 2 - 1, -((e.clientY - r.top) / r.height) * 2 + 1); raycaster.setFromCamera(ndc, camera); };
+  const pick = e => { setRay(e); const hit = raycaster.intersectObjects(cards.map(c => c.mesh))[0]; return hit ? hit.object.userData.index : -1; };
+  let drag = null, hovered = -1;
+  const setHover = i => { if (i === hovered) return; hovered = i; cards.forEach((c, k) => c.liftT = k === i ? 1 : 0); container.style.cursor = i >= 0 ? (opened >= 0 ? 'zoom-out' : 'pointer') : (opened >= 0 ? 'zoom-out' : ''); kick(); };
+  const down = e => {
+    if (e.button !== undefined && e.button !== 0) return;
+    const i = pick(e);
+    if (opened >= 0) { drag = { i: -1, x: e.clientX, y: e.clientY, id: e.pointerId, moved: 0 }; return; }
+    if (i < 0) return;
+    const c = cards[i]; c.order = ++orderTop;
+    setRay(e); raycaster.ray.intersectPlane(plane, hitP);
+    drag = { i, x: e.clientX, y: e.clientY, id: e.pointerId, moved: 0, off: new THREE.Vector2(c.pos.x - hitP.x, c.pos.y - hitP.y) };
+    container.setPointerCapture(e.pointerId);
+    kick();
+  };
+  const move = e => {
+    if (!drag) { if (e.pointerType === 'mouse' && opened < 0) setHover(pick(e)); return; }
+    if (e.pointerId !== drag.id) return;
+    drag.moved = Math.max(drag.moved, Math.hypot(e.clientX - drag.x, e.clientY - drag.y));
+    if (drag.i < 0 || drag.moved < 6) return;
+    const c = cards[drag.i];
+    c.dragging = true; c.liftT = 1; c.fly = 1;
+    setRay(e); raycaster.ray.intersectPlane(plane, hitP);
+    const nx = THREE.MathUtils.clamp((hitP.x + drag.off.x) / half.x, -1.15, 1.15), ny = THREE.MathUtils.clamp((hitP.y + drag.off.y) / half.y, -1.15, 1.15);
+    c.rot += (nx - c.n.x) * 0.25;
+    c.n.set(nx, ny); c.pos.set(nx * half.x, ny * half.y, 0);
+    kick();
+  };
+  const up = e => {
+    if (!drag || e.pointerId !== drag.id) return;
+    try { container.releasePointerCapture(e.pointerId); } catch (_) {}
+    const { i, moved } = drag; drag = null;
+    if (i >= 0) { cards[i].dragging = false; cards[i].liftT = hovered === i ? 1 : 0; }
+    if (moved < 6) { if (opened >= 0) close(); else if (i >= 0) open(i); }
+    kick();
+  };
+  const leave = () => setHover(-1);
+  const key = e => {
+    if (e.key === 'Escape' && opened >= 0) { close(); e.preventDefault(); }
+    else if (opened >= 0 && e.key === 'ArrowRight') { open((opened + 1) % N); e.preventDefault(); }
+    else if (opened >= 0 && e.key === 'ArrowLeft') { open((opened - 1 + N) % N); e.preventDefault(); }
+  };
+  container.addEventListener('pointerdown', down);
+  container.addEventListener('pointermove', move);
+  container.addEventListener('pointerup', up);
+  container.addEventListener('pointercancel', up);
+  container.addEventListener('pointerleave', leave);
+  document.addEventListener('keydown', key);
+
+  let pending = 0;
+  function kick() {
+    if (running || pending) return;
+    pending = requestAnimationFrame(() => {
+      pending = 0;
+      for (const c of cards) { c.open = c.openT; c.lift = c.liftT; c.fly = 1; }
+      tableUniforms.uDim.value = opened >= 0 ? 0.5 : 0;
+      render();
+    });
+  }
+
+  // ---- loop ----
+  let last = performance.now(), visible = true, running = false;
+  const frame = now => {
+    const dt = Math.min((now - last) / 1000, 0.1); last = now;
+    tableUniforms.uTime.value += dt;
+    for (const c of cards) {
+      c.open += (c.openT - c.open) * Math.min(1, dt * 4.5);
+      c.lift += (c.liftT - c.lift) * Math.min(1, dt * 10);
+      if (c.fly < 1) { if (c.delay > 0) c.delay -= dt; else c.fly = Math.min(1, c.fly + dt / 0.9); }
+    }
+    tableUniforms.uDim.value += ((opened >= 0 ? 0.5 : 0) - tableUniforms.uDim.value) * Math.min(1, dt * 5);
+    render();
+  };
+  const updateLoop = () => {
+    const run = visible && !document.hidden && !reduceMotion;
+    if (run && !running) last = performance.now();
+    running = run;
+    renderer.setAnimationLoop(run ? frame : null);
+  };
+  const io = new IntersectionObserver(([entry]) => { visible = entry.isIntersecting; updateLoop(); });
+  io.observe(container);
+  document.addEventListener('visibilitychange', updateLoop);
+
+  resize();
+  updateLoop();
+
+  return {
+    open, close, shuffle, focus: i => setHover(i), count: N, get opened() { return opened; },
+    destroy() {
+      renderer.setAnimationLoop(null);
+      cancelAnimationFrame(pending);
+      io.disconnect(); ro.disconnect();
+      document.removeEventListener('visibilitychange', updateLoop);
+      document.removeEventListener('keydown', key);
+      container.removeEventListener('pointerdown', down);
+      container.removeEventListener('pointermove', move);
+      container.removeEventListener('pointerup', up);
+      container.removeEventListener('pointercancel', up);
+      container.removeEventListener('pointerleave', leave);
+      cards.forEach(c => { c.tex.dispose(); c.mat.dispose(); c.sMat.dispose(); });
+      cardGeo.dispose(); shGeo.dispose(); shTex.dispose(); tableGeo.dispose(); tableMat.dispose(); woodTex.dispose();
+      renderer.dispose();
+      renderer.domElement.remove();
+    }
+  };
+}
+
+// ----- page wiring -----
+const $ = id => document.getElementById(id);
+const cap = $('cap'), prevB = $('prev'), nextB = $('next'), closeB = $('close');
+const table = mount(document.querySelector('[data-fx]'), {
+  onOpen(i) {
+    const [names, title, place] = PRINTS[i];
+    cap.innerHTML = '';
+    const b = document.createElement('b'); b.textContent = `${names} — ${title}`;
+    const s = document.createElement('span'); s.textContent = `${place} · print ${i + 1} of ${PRINTS.length}`;
+    cap.append(b, s);
+    prevB.hidden = nextB.hidden = closeB.hidden = false;
+  },
+  onClose() {
+    cap.innerHTML = '<b>Tap any print to look closer</b><span>14 prints from 9 weddings · drag them around the table</span>';
+    prevB.hidden = nextB.hidden = closeB.hidden = true;
+  }
+});
+prevB.addEventListener('click', () => table.open((table.opened - 1 + table.count) % table.count));
+nextB.addEventListener('click', () => table.open((table.opened + 1) % table.count));
+closeB.addEventListener('click', () => table.close());
+$('shuffle').addEventListener('click', () => table.shuffle());
+// keyboard access: one real button per print (screen-reader list), focusing one lifts its card
+const list = $('list');
+PRINTS.forEach(([names, title], i) => {
+  const li = document.createElement('li'), b = document.createElement('button');
+  b.type = 'button'; b.textContent = `Open print: ${names}, ${title}`;
+  b.addEventListener('click', () => table.open(i));
+  b.addEventListener('focus', () => table.focus(i));
+  b.addEventListener('blur', () => table.focus(-1));
+  li.appendChild(b); list.appendChild(li);
+});
+</script>
+</body>
+</html>

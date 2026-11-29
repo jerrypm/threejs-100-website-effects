@@ -1,0 +1,402 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>078 · Hex Map Pings</title>
+<!--
+@title Hex Map Pings
+@category Data & SaaS Visuals
+@use Logistics or last-mile delivery platform, a full-bleed "live operations" hero behind a copy card
+@prompt Build a hex-tile city map for a last-mile delivery hero in Three.js, light theme, behind a floating copy card. Generate a fictional metro area from axial hex coordinates with a noise coastline and a bay, drawn as one InstancedMesh of six-sided cylinders. Read fictional hubs (orders per hour, couriers) from mount() options: hub pillars are proportional to orders, nearby tiles take a neutral-to-orange demand tint, and delivery pings spawn near hubs weighted by orders as instanced rings whose age attribute drives a fading ripple. Hub labels are HTML buttons placed with Vector3.project with tooltips, and a counter ticks up per ping. Make it website-ready: mount it into a container element with a ResizeObserver, cap the pixel ratio, pause rendering when it is off-screen or the tab is hidden, show a still frame for prefers-reduced-motion, and return a destroy() function that cleans everything up. One HTML file, Three.js from a CDN import map, no external assets.
+@tech Axial hex grid with noise coastline, InstancedMesh cylinders, instanced ripple rings with per-instance age attribute, Vector3.project HTML labels
+@stat 230 hex tiles, 6 hub pillars, 48 ping rings, 3 instanced draw calls
+@controls Hover, focus or tap a hub label for its stats · The map leans toward the pointer · Pings arrive on their own
+-->
+<style>
+  :root { --bg: #e7eef4; --ink: #10213a; --ink-2: #44546c; --muted: #6f7d92; --line: rgba(16,33,58,.12); --accent: #f2621f; }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; background: var(--bg); color: var(--ink); font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+  a { color: inherit; text-decoration: none; }
+  .hero { position: relative; min-height: 100vh; min-height: 100svh; display: grid; grid-template-rows: auto 1fr; overflow: hidden; isolation: isolate;
+          background: radial-gradient(120% 90% at 65% 55%, #f2f6f9 0%, var(--bg) 60%); }
+  .fx { position: absolute; inset: 0; z-index: -1; touch-action: pan-y; }
+  .fx canvas { display: block; width: 100%; height: 100%; }
+  .fx-labels { position: absolute; inset: 0; pointer-events: none; }
+  .hub { position: absolute; left: 0; top: 0; pointer-events: auto; display: inline-flex; align-items: center; gap: 6px; padding: 5px 9px; border-radius: 8px; border: 1px solid var(--line);
+         background: rgba(255,255,255,.92); color: var(--ink); font: 650 12px/1.1 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; white-space: nowrap; cursor: pointer;
+         box-shadow: 0 6px 16px -8px rgba(16,33,58,.35); will-change: transform; }
+  .hub small { font-weight: 500; color: var(--muted); font-variant-numeric: tabular-nums; }
+  .hub:hover, .hub:focus-visible, .hub.on { border-color: var(--accent); outline: none; }
+  .tip { position: absolute; left: 0; top: 0; width: 200px; padding: 11px 13px; border-radius: 12px; background: var(--ink); color: #fff; font-size: 12px; line-height: 1.45; opacity: 0; transition: opacity .15s; pointer-events: none; will-change: transform; box-shadow: 0 16px 34px -12px rgba(16,33,58,.6); }
+  .tip.show { opacity: 1; }
+  .tip strong { display: block; font-size: 15px; margin-bottom: 4px; }
+  .tip .g { display: grid; grid-template-columns: 1fr auto; gap: 2px 10px; color: #c4cede; }
+  .tip .g b { color: #fff; text-align: right; font-variant-numeric: tabular-nums; }
+
+  .nav { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 20px clamp(16px, 5vw, 64px); }
+  .logo { font-weight: 800; letter-spacing: -0.02em; font-size: 18px; display: flex; align-items: center; gap: 10px; }
+  .logo i { width: 22px; height: 24px; display: block; background: var(--accent); clip-path: polygon(50% 0, 100% 25%, 100% 75%, 50% 100%, 0 75%, 0 25%); position: relative; }
+  .links { display: flex; gap: 26px; font-size: 14px; color: var(--ink-2); }
+  .btn { display: inline-flex; align-items: center; padding: 13px 20px; border-radius: 10px; font-weight: 650; font-size: 15px; }
+  .btn.primary { background: var(--accent); color: #fff; }
+  .btn.ghost { border: 1px solid var(--line); background: #fff; }
+  .btn:focus-visible { outline: 2px solid var(--ink); outline-offset: 3px; }
+
+  .main { position: relative; padding: 0 clamp(16px, 5vw, 64px) 40px; display: flex; align-items: center; pointer-events: none; }
+  .card { pointer-events: auto; width: min(480px, 100%); background: rgba(255,255,255,.94); border: 1px solid var(--line); border-radius: 20px; padding: clamp(22px, 3vw, 34px);
+          box-shadow: 0 30px 60px -30px rgba(16,33,58,.35); backdrop-filter: blur(8px); -webkit-backdrop-filter: blur(8px); }
+  .eyebrow { display: inline-flex; align-items: center; gap: 8px; font-size: 13px; font-weight: 650; color: var(--accent); margin: 0 0 14px; }
+  .eyebrow b { width: 8px; height: 8px; border-radius: 50%; background: var(--accent); animation: blink 1.6s infinite; }
+  @keyframes blink { 50% { opacity: .25; } }
+  @media (prefers-reduced-motion: reduce) { .eyebrow b { animation: none; } }
+  h1 { font-size: clamp(2rem, 3.8vw, 3.1rem); line-height: 1.05; letter-spacing: -0.035em; margin: 0 0 14px; font-weight: 780; text-wrap: balance; }
+  .sub { font-size: 1.02rem; line-height: 1.6; color: var(--ink-2); margin: 0 0 22px; }
+  .cta { display: flex; flex-wrap: wrap; gap: 10px; }
+  .kpis { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; margin-top: 24px; padding-top: 18px; border-top: 1px solid var(--line); }
+  .kpis b { display: block; font-size: 1.35rem; letter-spacing: -0.02em; font-variant-numeric: tabular-nums; }
+  .kpis span { font-size: 12px; color: var(--muted); line-height: 1.35; display: block; }
+  .key { position: absolute; right: clamp(16px, 5vw, 64px); bottom: 24px; display: flex; flex-wrap: wrap; gap: 6px 16px; font-size: 12px; color: var(--ink-2); background: rgba(255,255,255,.85); border: 1px solid var(--line); border-radius: 10px; padding: 8px 12px; pointer-events: none; max-width: calc(100% - 32px); }
+  .key span { display: inline-flex; align-items: center; gap: 6px; }
+  .key i { display: block; }
+
+  @media (max-width: 900px) {
+    .hero { grid-template-rows: auto auto auto; }
+    .fx { position: relative; inset: auto; height: 440px; order: 2; z-index: 0; }
+    .main { order: 3; padding-top: 0; margin-top: -40px; }
+    .card { width: 100%; }
+    .key { position: static; order: 4; margin: 14px clamp(16px, 5vw, 64px) 32px; max-width: none; }
+  }
+  @media (max-width: 640px) { .links { display: none; } .nav .btn { padding: 10px 14px; font-size: 14px; } .fx { height: 400px; } .hub { font-size: 11px; padding: 4px 7px; } }
+</style>
+</head>
+<body>
+<section class="hero">
+  <nav class="nav" aria-label="Main">
+    <a class="logo" href="#"><i></i>Hexpost</a>
+    <div class="links"><a href="#">Dispatch</a><a href="#">Courier app</a><a href="#">Integrations</a><a href="#">Pricing</a></div>
+    <a class="btn ghost" href="#">Book a demo</a>
+  </nav>
+
+  <div class="fx" data-fx></div>
+
+  <div class="main">
+    <div class="card">
+      <p class="eyebrow"><b></b>Live in Lowmark Bay</p>
+      <h1>Same-day delivery that plans itself.</h1>
+      <p class="sub">Hexpost batches orders by neighborhood, assigns the nearest courier and re-routes around traffic in real time, so drops land inside the promised window.</p>
+      <div class="cta"><a class="btn primary" href="#">Start dispatching</a><a class="btn ghost" href="#">See a live city</a></div>
+      <div class="kpis">
+        <div><b data-count>18,240</b><span>deliveries today</span></div>
+        <div><b>27 min</b><span>median order-to-door</span></div>
+        <div><b>98.4%</b><span>inside the promised window</span></div>
+      </div>
+    </div>
+  </div>
+
+  <div class="key" aria-hidden="true">
+    <span><i style="width:9px;height:12px;background:#21406f;border-radius:2px"></i>Hub height = orders per hour</span>
+    <span><i style="width:10px;height:10px;border:2px solid #f2621f;border-radius:50%"></i>Delivery ping (simulated)</span>
+    <span><i style="width:26px;height:8px;border-radius:4px;background:linear-gradient(90deg,#d5dee7,#f2621f)"></i>Demand</span>
+  </div>
+</section>
+
+<script type="importmap">
+{
+  "imports": {
+    "three": "https://cdn.jsdelivr.net/npm/three@0.186.1/build/three.module.js",
+    "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.186.1/examples/jsm/"
+  }
+}
+</script>
+
+<script type="module">
+import * as THREE from 'three';
+
+// Fictional city and hubs. q/r are axial hex coordinates; orders = orders per hour (sample data).
+const CITY = {
+  name: 'Lowmark Bay',
+  radius: 11,
+  hubs: [
+    { name: 'Dockside', q: -3, r: 1, orders: 420, couriers: 96, eta: 24 },
+    { name: 'Old Town', q: 1, r: -2, orders: 360, couriers: 81, eta: 26 },
+    { name: 'Riverside', q: 5, r: -5, orders: 210, couriers: 47, eta: 29 },
+    { name: 'Hillcrest', q: -6, r: 7, orders: 150, couriers: 33, eta: 31 },
+    { name: 'Eastgate', q: 7, r: 0, orders: 260, couriers: 58, eta: 27 },
+    { name: 'Southmere', q: 0, r: 6, orders: 190, couriers: 41, eta: 30 }
+  ]
+};
+
+/**
+ * Hex-tile city map with hub pillars and live delivery pings.
+ * Usage: const fx = mount(element, { city, accent, speed, counter }); later fx.destroy();
+ */
+function mount(container, { city = CITY, accent = '#f2621f', speed = 1, counter = document.querySelector('[data-count]') } = {}) {
+  const reduceMotion = matchMedia('(prefers-reduced-motion: reduce)').matches;
+  const HEX = 0.5, SQ3 = Math.sqrt(3);
+  const toXZ = (q, r, out = new THREE.Vector3()) => out.set(HEX * SQ3 * (q + r / 2), 0, HEX * 1.5 * r);
+
+  // value noise for the fictional coastline
+  const hash = (x, y) => { const h = Math.sin(x * 127.1 + y * 311.7) * 43758.5453; return h - Math.floor(h); };
+  const vn = (x, y) => { const xi = Math.floor(x), yi = Math.floor(y), xf = x - xi, yf = y - yi, u = xf * xf * (3 - 2 * xf), v = yf * yf * (3 - 2 * yf);
+    return (hash(xi, yi) * (1 - u) + hash(xi + 1, yi) * u) * (1 - v) + (hash(xi, yi + 1) * (1 - u) + hash(xi + 1, yi + 1) * u) * v; };
+
+  const tiles = [];
+  const R = city.radius;
+  const hubAt = new Map(city.hubs.map((h, i) => [`${h.q},${h.r}`, i]));
+  for (let q = -R; q <= R; q++) for (let r = Math.max(-R, -q - R); r <= Math.min(R, -q + R); r++) {
+    const p = toXZ(q, r), d = p.length() / (R * HEX * SQ3);
+    const n = vn(p.x * 0.35 + 3, p.z * 0.35 + 7) * 0.55 + vn(p.x * 0.9, p.z * 0.9) * 0.2;
+    const bay = Math.hypot(p.x + 2.2, p.z + 5.6) < 2.6 + n; // a bay cuts into the north-west
+    const isHub = hubAt.has(`${q},${r}`);
+    if (!isHub && (d + n * 0.5 > 0.98 || bay)) continue;
+    tiles.push({ q, r, x: p.x, z: p.z, hub: isHub ? hubAt.get(`${q},${r}`) : -1 });
+  }
+  const maxOrders = Math.max(...city.hubs.map(h => h.orders));
+  const hubPos = city.hubs.map(h => toXZ(h.q, h.r));
+  tiles.forEach(t => {
+    let dem = 0;
+    hubPos.forEach((p, i) => { dem += (city.hubs[i].orders / maxOrders) * Math.exp(-((t.x - p.x) ** 2 + (t.z - p.z) ** 2) / 4.5); });
+    t.demand = Math.min(1, dem);
+  });
+
+  const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
+  renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+  renderer.setClearColor(0x000000, 0);
+  renderer.domElement.setAttribute('aria-hidden', 'true');
+  container.appendChild(renderer.domElement);
+  const scene = new THREE.Scene();
+  const camera = new THREE.PerspectiveCamera(30, 1, 0.1, 100);
+  scene.add(new THREE.HemisphereLight(0xffffff, 0xaebbc9, 2.0));
+  const sun = new THREE.DirectionalLight(0xffffff, 1.5); sun.position.set(-6, 10, 4); scene.add(sun);
+  const map = new THREE.Group(); scene.add(map);
+
+  // Tiles
+  const tileGeo = new THREE.CylinderGeometry(HEX * 0.93, HEX * 0.93, 1, 6); tileGeo.translate(0, 0.5, 0); tileGeo.rotateY(Math.PI / 6);
+  const tileMat = new THREE.MeshStandardMaterial({ roughness: 0.85 });
+  const landTiles = tiles.filter(t => t.hub < 0);
+  const tileMesh = new THREE.InstancedMesh(tileGeo, tileMat, landTiles.length);
+  const m4 = new THREE.Matrix4(), p3 = new THREE.Vector3(), q4 = new THREE.Quaternion(), s3 = new THREE.Vector3();
+  const low = new THREE.Color('#d5dee7'), high = new THREE.Color(accent), tmpC = new THREE.Color();
+  landTiles.forEach((t, i) => {
+    const h = 0.12 + t.demand * 0.28 + hash(t.q, t.r) * 0.04;
+    tileMesh.setMatrixAt(i, m4.compose(p3.set(t.x, 0, t.z), q4, s3.set(1, h, 1)));
+    tileMesh.setColorAt(i, tmpC.copy(low).lerp(high, Math.pow(t.demand, 1.4) * 0.85));
+    t.h = h;
+  });
+  map.add(tileMesh);
+
+  // Hub pillars: height ∝ orders per hour
+  const PILLAR = 2.4;
+  const hubMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.5, metalness: 0.1 });
+  const hubMesh = new THREE.InstancedMesh(tileGeo, hubMat, city.hubs.length);
+  const hubH = city.hubs.map(h => 0.3 + (h.orders / maxOrders) * PILLAR);
+  city.hubs.forEach((h, i) => hubMesh.setMatrixAt(i, m4.compose(p3.copy(hubPos[i]), q4, s3.set(1, hubH[i], 1))));
+  map.add(hubMesh);
+  const hubHi = new THREE.Color('#4a74c0'), hubBase = new THREE.Color('#21406f');
+  city.hubs.forEach((_, i) => hubMesh.setColorAt(i, hubBase));
+
+  // Ping rings: per-instance age drives the ripple
+  const PINGS = 48;
+  const ringGeo = new THREE.PlaneGeometry(1, 1); ringGeo.rotateX(-Math.PI / 2);
+  const aAge = new Float32Array(PINGS).fill(2);
+  ringGeo.setAttribute('aAge', new THREE.InstancedBufferAttribute(aAge, 1).setUsage(THREE.DynamicDrawUsage));
+  const ringMat = new THREE.ShaderMaterial({
+    uniforms: { uColor: { value: new THREE.Color(accent) } },
+    vertexShader: /* glsl */`
+      attribute float aAge; varying float vAge; varying vec2 vUv;
+      void main() { vAge = aAge; vUv = uv; gl_Position = projectionMatrix * viewMatrix * modelMatrix * instanceMatrix * vec4(position, 1.0); }`,
+    fragmentShader: /* glsl */`
+      uniform vec3 uColor; varying float vAge; varying vec2 vUv;
+      void main() {
+        if (vAge >= 1.0) discard;
+        float d = length(vUv - 0.5) * 2.0;
+        float rad = 0.12 + vAge * 0.88;
+        float ring = smoothstep(0.09, 0.0, abs(d - rad)) * (1.0 - vAge);
+        float dot = smoothstep(0.14, 0.08, d) * (1.0 - smoothstep(0.6, 1.0, vAge));
+        float a = max(ring, dot);
+        if (a < 0.01) discard;
+        gl_FragColor = vec4(uColor, a);
+        #include <colorspace_fragment>
+      }`,
+    transparent: true, depthWrite: false
+  });
+  const rings = new THREE.InstancedMesh(ringGeo, ringMat, PINGS);
+  rings.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+  rings.frustumCulled = false;
+  map.add(rings);
+  const pingData = Array.from({ length: PINGS }, () => ({ x: 0, y: 0, z: 0, age: 2, life: 1.6 }));
+  // tiles near each hub, used to place pings
+  const nearHub = city.hubs.map((_, i) => landTiles.filter(t => Math.hypot(t.x - hubPos[i].x, t.z - hubPos[i].z) < 2.4));
+  const totalOrders = city.hubs.reduce((s, h) => s + h.orders, 0);
+  let seed = 7;
+  const rnd = () => { seed = (seed * 16807) % 2147483647; return seed / 2147483647; };
+  const spawn = k => {
+    let x = rnd() * totalOrders, i = 0;
+    while (x > city.hubs[i].orders && i < city.hubs.length - 1) { x -= city.hubs[i].orders; i++; }
+    const list = nearHub[i].length ? nearHub[i] : landTiles;
+    const t = list[Math.floor(rnd() * list.length)];
+    Object.assign(pingData[k], { x: t.x, y: t.h + 0.01, z: t.z, age: 0, life: 1.4 + rnd() * 0.8 });
+  };
+  const layoutRings = () => {
+    pingData.forEach((p, k) => {
+      aAge[k] = Math.min(p.age / p.life, 1);
+      rings.setMatrixAt(k, m4.compose(p3.set(p.x, p.y, p.z), q4, s3.set(1.7, 1, 1.7)));
+    });
+    ringGeo.attributes.aAge.needsUpdate = true;
+    rings.instanceMatrix.needsUpdate = true;
+  };
+  // pre-age a set of pings so the first frame already shows activity
+  pingData.forEach((p, k) => { spawn(k); p.age = rnd() * p.life; });
+  layoutRings();
+
+  // HTML hub labels + tooltip
+  const layer = document.createElement('div'); layer.className = 'fx-labels';
+  const fmt = new Intl.NumberFormat('en-US');
+  let hover = -1, sel = -1;
+  const btns = city.hubs.map((h, i) => {
+    const b = document.createElement('button'); b.type = 'button'; b.className = 'hub';
+    const nm = document.createElement('span'); nm.textContent = h.name;
+    const sm = document.createElement('small'); sm.textContent = `${fmt.format(h.orders)}/h`;
+    b.append(nm, sm);
+    b.setAttribute('aria-label', `${h.name} hub: ${h.orders} orders per hour, ${h.couriers} couriers, ${h.eta} minute median delivery`);
+    const en = () => { hover = i; showTip(); }, lv = () => { hover = -1; showTip(); }, ck = () => { sel = sel === i ? -1 : i; showTip(); };
+    b.addEventListener('pointerenter', e => { if (e.pointerType === 'mouse') en(); });
+    b.addEventListener('pointerleave', e => { if (e.pointerType === 'mouse') lv(); });
+    b.addEventListener('focus', en); b.addEventListener('blur', lv); b.addEventListener('click', ck);
+    layer.appendChild(b);
+    return b;
+  });
+  const tip = document.createElement('div'); tip.className = 'tip'; tip.setAttribute('role', 'status'); tip.setAttribute('aria-live', 'polite');
+  layer.appendChild(tip);
+  container.appendChild(layer);
+
+  const showTip = () => {
+    const k = hover >= 0 ? hover : sel;
+    btns.forEach((b, i) => b.classList.toggle('on', i === k));
+    city.hubs.forEach((_, i) => hubMesh.setColorAt(i, i === k ? hubHi : hubBase)); hubMesh.instanceColor.needsUpdate = true;
+    if (k < 0) { tip.classList.remove('show'); invalidate(); return; }
+    const h = city.hubs[k];
+    tip.replaceChildren();
+    const st = document.createElement('strong'); st.textContent = `${h.name} hub`;
+    const g = document.createElement('div'); g.className = 'g';
+    [['Orders per hour', fmt.format(h.orders)], ['Couriers online', fmt.format(h.couriers)], ['Median delivery', `${h.eta} min`], ['Share of city volume', `${Math.round(h.orders / totalOrders * 100)}%`]]
+      .forEach(([a, b]) => { const s1 = document.createElement('span'); s1.textContent = a; const s2 = document.createElement('b'); s2.textContent = b; g.append(s1, s2); });
+    tip.append(st, g);
+    tip.classList.add('show');
+    invalidate();
+  };
+
+  let W = 1, H = 1;
+  const v = new THREE.Vector3();
+  const place = () => {
+    map.updateMatrixWorld();
+    city.hubs.forEach((h, i) => {
+      v.copy(hubPos[i]).setY(hubH[i] + 0.05).applyMatrix4(map.matrixWorld).project(camera);
+      const x = (v.x * 0.5 + 0.5) * W, y = (-v.y * 0.5 + 0.5) * H;
+      const b = btns[i], bw = b._w || (b._w = b.offsetWidth);
+      b._x = Math.min(Math.max(6, x - bw / 2), W - bw - 6); b._y = y - 34;
+    });
+    // simple collision pass: nudge a label up while it overlaps one placed before it
+    const order = btns.map((b, i) => i).sort((a, b) => btns[b]._y - btns[a]._y);
+    const placed = [];
+    for (const i of order) {
+      const b = btns[i], bh = 26;
+      for (let guard = 0; guard < 6; guard++) {
+        const hit = placed.find(o => b._x < o._x + o._w + 4 && b._x + b._w + 4 > o._x && b._y < o._y + bh && b._y + bh > o._y);
+        if (!hit) break;
+        b._y = hit._y - bh - 3;
+      }
+      placed.push(b);
+      b.style.transform = `translate(${b._x.toFixed(1)}px, ${b._y.toFixed(1)}px)`;
+    }
+    const k = hover >= 0 ? hover : sel;
+    if (k >= 0) {
+      const b = btns[k], tw = tip.offsetWidth, th = tip.offsetHeight;
+      let tx = Math.min(Math.max(8, b._x + b._w / 2 - tw / 2), W - tw - 8), ty = b._y - th - 8;
+      if (ty < 8) ty = b._y + 34;
+      tip.style.transform = `translate(${tx.toFixed(1)}px, ${ty.toFixed(1)}px)`;
+    }
+  };
+
+  // Camera
+  let t = 0, px = 0, py = 0, sx = 0, sy = 0, dist = 20, offX = 0;
+  const look = new THREE.Vector3();
+  const placeCamera = () => {
+    const az = 0.25 + Math.sin(t * 0.1) * 0.12 + sx * 0.12, el = 0.82 + sy * 0.06;
+    camera.position.set(look.x + Math.sin(az) * Math.cos(el) * dist, Math.sin(el) * dist, look.z + Math.cos(az) * Math.cos(el) * dist);
+    camera.lookAt(look);
+  };
+  const render = () => { placeCamera(); renderer.render(scene, camera); place(); };
+  let running = false;
+  function invalidate() { if (!running) render(); }
+
+  const resize = () => {
+    W = Math.max(1, container.clientWidth); H = Math.max(1, container.clientHeight);
+    renderer.setSize(W, H, false);
+    camera.aspect = W / H;
+    const wide = W > 900;
+    const span = R * HEX * SQ3 * 1.02;
+    const vf = THREE.MathUtils.degToRad(camera.fov / 2), hf = Math.atan(Math.tan(vf) * camera.aspect);
+    dist = wide ? span / Math.tan(Math.min(vf * 1.15, hf * 0.62)) : span / Math.tan(Math.min(vf * 1.1, hf * 0.98));
+    // on wide screens, push the city to the right of the copy card
+    if (wide) camera.setViewOffset(W, H, -W * 0.2, -H * 0.02, W, H); else camera.clearViewOffset();
+    camera.updateProjectionMatrix();
+    btns.forEach(b => { b._w = 0; });
+    render();
+  };
+  const ro = new ResizeObserver(resize);
+  ro.observe(container);
+
+  const onMove = e => {
+    const r = container.getBoundingClientRect();
+    px = THREE.MathUtils.clamp(((e.clientX - r.left) / r.width) * 2 - 1, -1, 1);
+    py = THREE.MathUtils.clamp(((e.clientY - r.top) / r.height) * 2 - 1, -1, 1);
+  };
+  window.addEventListener('pointermove', onMove, { passive: true });
+
+  // Loop
+  let last = performance.now(), visible = true, count = counter ? parseInt(counter.textContent.replace(/\D/g, ''), 10) || 0 : 0;
+  const frame = now => {
+    const dt = Math.min((now - last) / 1000, 0.1); last = now;
+    t += dt * speed;
+    let arrived = 0;
+    pingData.forEach((p, k) => { p.age += dt * speed; if (p.age > p.life) { spawn(k); arrived++; } });
+    if (arrived && counter) { count += arrived; counter.textContent = fmt.format(count); }
+    layoutRings();
+    sx += (px - sx) * Math.min(1, dt * 1.5); sy += (py - sy) * Math.min(1, dt * 1.5);
+    render();
+  };
+  const updateLoop = () => {
+    const run = visible && !document.hidden && !reduceMotion;
+    if (run) last = performance.now();
+    running = run;
+    renderer.setAnimationLoop(run ? frame : null);
+  };
+  const io = new IntersectionObserver(([entry]) => { visible = entry.isIntersecting; updateLoop(); });
+  io.observe(container);
+  document.addEventListener('visibilitychange', updateLoop);
+
+  resize();
+  updateLoop();
+
+  return {
+    destroy() {
+      renderer.setAnimationLoop(null);
+      io.disconnect(); ro.disconnect();
+      document.removeEventListener('visibilitychange', updateLoop);
+      window.removeEventListener('pointermove', onMove);
+      [tileGeo, ringGeo].forEach(g => g.dispose());
+      [tileMat, hubMat, ringMat].forEach(m => m.dispose());
+      [tileMesh, hubMesh, rings].forEach(x => x.dispose());
+      renderer.dispose();
+      renderer.domElement.remove();
+      layer.remove();
+    }
+  };
+}
+
+mount(document.querySelector('[data-fx]'));
+</script>
+</body>
+</html>

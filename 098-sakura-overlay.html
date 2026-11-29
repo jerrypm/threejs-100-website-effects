@@ -1,0 +1,354 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>098 · Sakura Petals</title>
+<!--
+@title Sakura Petals
+@category Ambient & Brand
+@use Japanese restaurant spring promotion, cherry blossom petals drifting over the whole page with an on/off switch
+@prompt Add falling cherry blossom petals over the whole page of a Japanese restaurant's spring menu with Three.js. Use a fixed, full-viewport canvas with pointer-events: none so the page scrolls and every link and form works. Build one notched sakura petal from a THREE.Shape, cup it, and draw up to 420 (scaled to viewport area) with one InstancedBufferGeometry whose vertex shader gives each petal its own fall speed, sway and 3D tumble around a random axis, shaded white at the base to pink at the tip with a glint as it turns. An OrthographicCamera in CSS pixels spreads them over any screen. Sideways pointer movement stirs a breeze that carries the petals. A visible Petals switch in the header turns the overlay off. Make it website-ready: mount it into a container element with a ResizeObserver, cap the pixel ratio, pause rendering when it is off-screen or the tab is hidden, show a still frame for prefers-reduced-motion, and return a destroy() function that cleans everything up. One HTML file, Three.js from a CDN import map, no external assets.
+@tech InstancedBufferGeometry from a THREE.Shape petal, vertex-shader tumble (axis-angle rotation), OrthographicCamera in CSS pixels, pointer breeze, fixed pointer-events-none overlay
+@stat up to 420 petals (density scaled to the viewport), 1 draw call
+@controls Petals on/off switch in the header · Move the pointer sideways to stir a breeze · Petals fall on their own
+-->
+<style>
+  :root { --bg: #15141c; --panel: #1e1c27; --ink: #f6efe8; --muted: #b9afb2; --pink: #f4a6bd; --gold: #d9b26f; --line: rgba(246,239,232,.12); }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; background: var(--bg); color: var(--ink); font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+  a { color: inherit; text-decoration: none; }
+  button, input, select { font: inherit; color: inherit; }
+
+  .petals { position: fixed; inset: 0; z-index: 50; pointer-events: none; transition: opacity .5s; }
+  .petals canvas { display: block; width: 100%; height: 100%; pointer-events: none; }
+  .petals.off { opacity: 0; }
+
+  header { position: sticky; top: 0; z-index: 10; background: rgba(21,20,28,.86); backdrop-filter: blur(10px); border-bottom: 1px solid var(--line); }
+  .bar { max-width: 1180px; margin: 0 auto; display: flex; align-items: center; gap: 20px; padding: 14px clamp(16px, 4vw, 40px); }
+  .logo { display: flex; align-items: baseline; gap: 10px; margin-right: auto; }
+  .logo b { font-family: ui-serif, Georgia, serif; font-size: 22px; font-weight: 600; letter-spacing: .04em; }
+  .logo small { color: var(--muted); font-size: 12px; letter-spacing: .14em; text-transform: uppercase; }
+  .nav { display: flex; gap: 24px; font-size: 14px; color: var(--muted); }
+  .nav a:hover { color: var(--ink); }
+  .toggle { display: inline-flex; align-items: center; gap: 10px; background: rgba(255,255,255,.04); border: 1px solid var(--line); border-radius: 999px; padding: 6px 8px 6px 12px; font-size: 13px; font-weight: 600; cursor: pointer; white-space: nowrap; }
+  .toggle .sw { width: 34px; height: 20px; border-radius: 999px; background: #4a4655; position: relative; transition: background .2s; }
+  .toggle .sw::after { content: ""; position: absolute; top: 2px; left: 2px; width: 16px; height: 16px; border-radius: 50%; background: #fff; transition: transform .2s; }
+  .toggle[aria-pressed="true"] .sw { background: #d9668a; }
+  .toggle[aria-pressed="true"] .sw::after { transform: translateX(14px); }
+  .reserve { background: var(--pink); color: #2a1520; font-weight: 700; font-size: 14px; padding: 10px 16px; border-radius: 999px; white-space: nowrap; }
+  .toggle:focus-visible, .reserve:focus-visible, .btn:focus-visible, .form button:focus-visible { outline: 2px solid var(--pink); outline-offset: 3px; }
+
+  .hero { max-width: 1180px; margin: 0 auto; padding: 72px clamp(16px, 4vw, 40px) 56px; display: grid; grid-template-columns: 1.1fr .9fr; gap: 48px; align-items: center; }
+  .eyebrow { margin: 0 0 18px; font-size: 12px; letter-spacing: .22em; text-transform: uppercase; color: var(--pink); font-weight: 700; }
+  h1 { font-family: ui-serif, Georgia, serif; font-weight: 500; font-size: clamp(2.5rem, 5.8vw, 4.6rem); line-height: 1.02; letter-spacing: -0.015em; margin: 0 0 20px; text-wrap: balance; }
+  .sub { color: var(--muted); font-size: clamp(1rem, 1.4vw, 1.14rem); line-height: 1.65; max-width: 48ch; margin: 0 0 30px; }
+  .cta { display: flex; flex-wrap: wrap; gap: 12px; }
+  .btn { display: inline-flex; padding: 14px 22px; border-radius: 999px; font-weight: 650; font-size: 15px; }
+  .btn.primary { background: var(--ink); color: var(--bg); }
+  .btn.ghost { border: 1px solid var(--line); }
+  .moon { aspect-ratio: 1; border-radius: 28px; background: radial-gradient(circle at 62% 34%, #f7e9d4 0 12%, rgba(247,233,212,.25) 13%, rgba(247,233,212,0) 30%), linear-gradient(180deg, #2a2440 0%, #1a1726 100%); position: relative; overflow: hidden; border: 1px solid var(--line); }
+  .moon svg { position: absolute; inset: 0; width: 100%; height: 100%; }
+  .moon .tag { position: absolute; left: 18px; bottom: 18px; background: rgba(21,20,28,.75); border: 1px solid var(--line); padding: 10px 14px; border-radius: 14px; font-size: 13px; line-height: 1.4; backdrop-filter: blur(6px); }
+  .moon .tag b { display: block; font-size: 15px; }
+
+  .menu { max-width: 1180px; margin: 0 auto; padding: 24px clamp(16px, 4vw, 40px) 40px; display: grid; grid-template-columns: .8fr 1.2fr; gap: 48px; }
+  .menu h2, .book h2 { font-family: ui-serif, Georgia, serif; font-weight: 500; font-size: clamp(1.6rem, 3vw, 2.3rem); margin: 0 0 12px; }
+  .menu p { color: var(--muted); line-height: 1.6; margin: 0; }
+  .courses { list-style: none; margin: 0; padding: 0; border-top: 1px solid var(--line); }
+  .courses li { display: grid; grid-template-columns: 44px 1fr auto; gap: 14px; padding: 18px 0; border-bottom: 1px solid var(--line); align-items: baseline; }
+  .courses .n { font-family: ui-serif, Georgia, serif; color: var(--gold); font-size: 15px; }
+  .courses b { display: block; font-weight: 600; margin-bottom: 3px; }
+  .courses span { color: var(--muted); font-size: 14px; }
+  .courses em { font-style: normal; color: var(--pink); font-size: 13px; white-space: nowrap; }
+
+  .book { max-width: 1180px; margin: 0 auto 80px; padding: 0 clamp(16px, 4vw, 40px); }
+  .book .card { background: var(--panel); border: 1px solid var(--line); border-radius: 22px; padding: clamp(20px, 4vw, 36px); display: grid; grid-template-columns: 1fr 1.4fr; gap: 28px; align-items: center; }
+  .book p { color: var(--muted); margin: 0; line-height: 1.6; }
+  .form { display: grid; grid-template-columns: repeat(3, 1fr) auto; gap: 10px; }
+  .form label { display: grid; gap: 6px; font-size: 12px; color: var(--muted); letter-spacing: .06em; text-transform: uppercase; }
+  .form input, .form select { background: var(--bg); border: 1px solid var(--line); border-radius: 10px; padding: 12px; font-size: 14px; min-width: 0; color-scheme: dark; }
+  .form button { align-self: end; background: var(--pink); color: #2a1520; border: 0; border-radius: 10px; padding: 13px 18px; font-weight: 700; cursor: pointer; }
+  footer { border-top: 1px solid var(--line); padding: 24px clamp(16px, 4vw, 40px); text-align: center; color: var(--muted); font-size: 13px; }
+
+  @media (max-width: 900px) {
+    .nav { display: none; }
+    .hero, .menu, .book .card { grid-template-columns: 1fr; }
+    .hero { padding-top: 44px; }
+    .moon { aspect-ratio: 16 / 10; }
+    .form { grid-template-columns: 1fr 1fr; }
+    .form button { grid-column: 1 / -1; }
+  }
+  @media (max-width: 480px) {
+    .bar { gap: 10px; }
+    .toggle .lbl { display: none; }
+    .logo small { display: none; }
+  }
+</style>
+</head>
+<body>
+<div class="petals" data-fx aria-hidden="true"></div>
+
+<header>
+  <div class="bar">
+    <a class="logo" href="#"><b>Hanaori</b><small>Kappo · Kyoto style</small></a>
+    <nav class="nav" aria-label="Main"><a href="#menu">Spring menu</a><a href="#">Omakase</a><a href="#">Sake list</a><a href="#">Private room</a></nav>
+    <button class="toggle" type="button" id="petalToggle" aria-pressed="true"><span class="lbl">Petals</span><span class="sw" aria-hidden="true"></span><span style="position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0)">Toggle falling petals</span></button>
+    <a class="reserve" href="#book">Reserve</a>
+  </div>
+</header>
+
+<main>
+  <section class="hero">
+    <div>
+      <p class="eyebrow">Yozakura · March 20 to April 12</p>
+      <h1>Dinner under the night blossoms.</h1>
+      <p class="sub">For three weeks only, our counter becomes a hanami garden. Eight courses built around the first spring catch, sakura-cured sea bream and bamboo shoots from Otokuni, paired with cold junmai.</p>
+      <div class="cta">
+        <a class="btn primary" href="#book">Book the counter</a>
+        <a class="btn ghost" href="#menu">See the eight courses</a>
+      </div>
+    </div>
+    <div class="moon" role="img" aria-label="Illustration of a cherry branch in front of the moon">
+      <svg viewBox="0 0 400 400" aria-hidden="true">
+        <path d="M-10 300 C 80 270 140 220 210 200 S 330 150 420 90" stroke="#3a2a2e" stroke-width="9" fill="none" stroke-linecap="round"/>
+        <path d="M150 232 C 170 200 175 180 170 150" stroke="#3a2a2e" stroke-width="5" fill="none" stroke-linecap="round"/>
+        <path d="M280 165 C 300 190 320 200 350 205" stroke="#3a2a2e" stroke-width="5" fill="none" stroke-linecap="round"/>
+        <g fill="#f4b8c9"><circle cx="170" cy="148" r="11"/><circle cx="186" cy="160" r="9"/><circle cx="208" cy="198" r="12"/><circle cx="226" cy="186" r="9"/><circle cx="350" cy="204" r="11"/><circle cx="330" cy="196" r="8"/><circle cx="268" cy="168" r="10"/><circle cx="120" cy="250" r="9"/><circle cx="398" cy="96" r="12"/><circle cx="60" cy="282" r="10"/></g>
+        <g fill="#fbe3ea"><circle cx="167" cy="145" r="4"/><circle cx="206" cy="195" r="4"/><circle cx="348" cy="201" r="4"/><circle cx="266" cy="165" r="3.5"/></g>
+      </svg>
+      <div class="tag"><b>8 courses · ¥18,500</b>Counter seats, 6pm and 8:30pm</div>
+    </div>
+  </section>
+
+  <section class="menu" id="menu">
+    <div>
+      <h2>The spring course</h2>
+      <p>Chef Ren Akashi changes two dishes each week as the market turns. Vegetarian and shellfish-free versions on request when you book.</p>
+    </div>
+    <ol class="courses">
+      <li><span class="n">一</span><div><b>Sakura tofu</b><span>Salted blossom, yuba, dashi jelly</span></div><em>sake pairing</em></li>
+      <li><span class="n">二</span><div><b>Sea bream, cured in leaves</b><span>Cherry leaf, white soy, new ginger</span></div><em>junmai ginjo</em></li>
+      <li><span class="n">三</span><div><b>Charcoal bamboo shoot</b><span>Kinome butter, wakame salt</span></div><em>kimoto</em></li>
+      <li><span class="n">四</span><div><b>Firefly squid rice</b><span>Clay pot, mitsuba, pickled plum</span></div><em>nigori</em></li>
+    </ol>
+  </section>
+
+  <section class="book" id="book">
+    <div class="card">
+      <div><h2>Reserve a seat</h2><p>Twelve counter seats a night. We confirm by email within the hour.</p></div>
+      <form class="form" onsubmit="event.preventDefault(); this.querySelector('button').textContent = 'Request sent';">
+        <label>Date<input type="date" value="2026-03-27"></label>
+        <label>Time<select><option>6:00 pm</option><option>8:30 pm</option></select></label>
+        <label>Guests<select><option>2</option><option>3</option><option>4</option><option>1</option></select></label>
+        <button type="submit">Check seats</button>
+      </form>
+    </div>
+  </section>
+</main>
+<footer>Hanaori · 4-12 Sanjo-dori, Kyoto (fictional) · Closed Tuesdays</footer>
+
+<script type="importmap">
+{
+  "imports": {
+    "three": "https://cdn.jsdelivr.net/npm/three@0.186.1/build/three.module.js",
+    "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.186.1/examples/jsm/"
+  }
+}
+</script>
+
+<script type="module">
+import * as THREE from 'three';
+
+/**
+ * Full-page falling sakura petals (fixed overlay, never blocks clicks).
+ * Usage: const fx = mount(element, { count, colors, toggle }); later fx.destroy();
+ */
+function mount(container, { count = 420, colors = ['#fff4f6', '#f49ab4'], toggle = null, storageKey = 'sakura-enabled' } = {}) {
+  const reduceMotion = matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+  const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
+  renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+  renderer.setClearColor(0x000000, 0);
+  container.appendChild(renderer.domElement);
+
+  const scene = new THREE.Scene();
+  const camera = new THREE.OrthographicCamera(0, 1, 1, 0, -500, 500);
+
+  // ---- One sakura petal: rounded, with the notch at the tip ----
+  const shape = new THREE.Shape();
+  shape.moveTo(0, -0.5);
+  shape.bezierCurveTo(0.34, -0.36, 0.44, 0.12, 0.3, 0.42);
+  shape.quadraticCurveTo(0.2, 0.52, 0.1, 0.5);
+  shape.lineTo(0, 0.38);                       // notch
+  shape.lineTo(-0.1, 0.5);
+  shape.quadraticCurveTo(-0.2, 0.52, -0.3, 0.42);
+  shape.bezierCurveTo(-0.44, 0.12, -0.34, -0.36, 0, -0.5);
+  const petalGeo = new THREE.ShapeGeometry(shape, 10);
+  const pp = petalGeo.attributes.position;
+  for (let i = 0; i < pp.count; i++) {         // cup it: curl the sides and the tip
+    const x = pp.getX(i), y = pp.getY(i);
+    pp.setZ(i, x * x * 0.9 + (y + 0.5) * (y + 0.5) * 0.12);
+  }
+  petalGeo.computeVertexNormals();
+
+  const geo = new THREE.InstancedBufferGeometry();
+  geo.index = petalGeo.index;
+  geo.setAttribute('position', petalGeo.attributes.position);
+  geo.setAttribute('normal', petalGeo.attributes.normal);
+  const aStart = new Float32Array(count * 3), aAxis = new Float32Array(count * 4);
+  for (let i = 0; i < count; i++) {
+    const depth = Math.pow(Math.random(), 1.6);                       // more small, distant petals
+    aStart.set([Math.random(), Math.random(), depth], i * 3);
+    const v = new THREE.Vector3(Math.random() - 0.5, Math.random() - 0.5, Math.random() - 0.5).normalize();
+    aAxis.set([v.x, v.y, v.z, Math.random() * 1000], i * 4);
+  }
+  geo.setAttribute('aStart', new THREE.InstancedBufferAttribute(aStart, 3));
+  geo.setAttribute('aAxis', new THREE.InstancedBufferAttribute(aAxis, 4));
+  geo.instanceCount = count;
+
+  const uniforms = {
+    uTime: { value: 30 },
+    uSize: { value: new THREE.Vector2(1, 1) },
+    uWind: { value: 0 },                          // integrated breeze offset in px
+    uPtr: { value: new THREE.Vector3(-9999, -9999, 0) },
+    uBase: { value: new THREE.Color(colors[0]) },
+    uTip: { value: new THREE.Color(colors[1]) }
+  };
+  const material = new THREE.ShaderMaterial({
+    uniforms, side: THREE.DoubleSide, transparent: true, depthWrite: false,
+    vertexShader: /* glsl */`
+      attribute vec3 aStart; attribute vec4 aAxis;
+      uniform float uTime, uWind; uniform vec2 uSize; uniform vec3 uPtr;
+      varying float vTip, vLight, vAlpha;
+      vec3 rot(vec3 v, vec3 k, float a) { float c = cos(a), s = sin(a); return v * c + cross(k, v) * s + k * dot(k, v) * (1.0 - c); }
+      void main() {
+        float z = aStart.z, seed = aAxis.w;
+        float size = mix(9.0, 25.0, z) * (0.8 + 0.4 * fract(seed * 1.37));
+        float fall = mix(26.0, 70.0, z) * (0.8 + 0.4 * fract(seed * 2.11));
+        float H = uSize.y + 80.0, W = uSize.x + 120.0;
+        float t = uTime;
+        float y = mod(aStart.y * H + t * fall, H) - 40.0;                      // px from top
+        float sway = sin(t * (0.5 + fract(seed) * 0.5) + seed) * mix(14.0, 46.0, z);
+        float x = mod(aStart.x * W + sway + t * 18.0 * mix(0.6, 1.2, z) + uWind * mix(0.4, 1.0, z), W) - 60.0;
+        // nearby petals part around the pointer
+        vec2 p = vec2(x, y), dp = p - uPtr.xy;
+        float d = length(dp);
+        p += dp / max(d, 1.0) * uPtr.z * 60.0 * exp(-d * d / 12000.0);
+        // tumble: spin around a random axis, flutter faster when falling fast
+        float ang = t * (0.8 + fract(seed * 3.1) * 1.6) + seed;
+        vec3 k = normalize(aAxis.xyz);
+        vec3 pos = rot(position, k, ang);
+        vec3 nrm = rot(normal, k, ang);
+        pos = rot(pos, vec3(0.0, 0.0, 1.0), sin(t * 0.7 + seed) * 0.6);
+        nrm = rot(nrm, vec3(0.0, 0.0, 1.0), sin(t * 0.7 + seed) * 0.6);
+        vec3 world = vec3(p.x, uSize.y - p.y, z * 100.0) + pos * size;
+        gl_Position = projectionMatrix * vec4(world, 1.0);
+        vTip = position.y + 0.5;
+        vLight = abs(dot(normalize(nrm), normalize(vec3(-0.3, 0.6, 0.75))));
+        vAlpha = mix(0.7, 0.9, z);
+      }`,
+    fragmentShader: /* glsl */`
+      uniform vec3 uBase, uTip;
+      varying float vTip, vLight, vAlpha;
+      void main() {
+        vec3 col = mix(uBase, uTip, smoothstep(0.1, 1.0, vTip));
+        col *= 0.55 + 0.55 * vLight;
+        col += vec3(1.0, 0.9, 0.95) * pow(vLight, 14.0) * 0.25;            // glint as it turns
+        gl_FragColor = vec4(col, vAlpha);
+        #include <colorspace_fragment>
+      }`
+  });
+  const petals = new THREE.Mesh(geo, material);
+  petals.frustumCulled = false;
+  scene.add(petals);
+
+  // ---- Breeze from pointer movement (listeners on window; the canvas ignores events) ----
+  const ptrTarget = new THREE.Vector3(-9999, -9999, 0);
+  let lastX = null, windVel = 0;
+  const onMove = e => {
+    const r = container.getBoundingClientRect();
+    ptrTarget.set(e.clientX - r.left, e.clientY - r.top, 1);
+    if (lastX !== null) windVel = THREE.MathUtils.clamp(windVel + (e.clientX - lastX) * 1.6, -900, 900);
+    lastX = e.clientX;
+  };
+  const onLeave = () => { ptrTarget.z = 0; lastX = null; };
+  window.addEventListener('pointermove', onMove, { passive: true });
+  document.documentElement.addEventListener('pointerleave', onLeave);
+
+  const render = () => renderer.render(scene, camera);
+
+  const resize = () => {
+    const w = Math.max(1, container.clientWidth), h = Math.max(1, container.clientHeight);
+    renderer.setSize(w, h, false);
+    camera.right = w; camera.top = h;
+    camera.updateProjectionMatrix();
+    uniforms.uSize.value.set(w, h);
+    geo.instanceCount = Math.min(count, Math.round(w * h / 3400));   // same density on every screen size
+    if (enabled) render();
+  };
+  const ro = new ResizeObserver(resize);
+  ro.observe(container);
+
+  let last = performance.now(), visible = true;
+  const frame = now => {
+    const dt = Math.min((now - last) / 1000, 0.1); last = now;
+    uniforms.uTime.value += dt;
+    uniforms.uWind.value += windVel * dt;
+    windVel *= Math.pow(0.25, dt);
+    const p = uniforms.uPtr.value;
+    if (p.x < -9000) p.copy(ptrTarget);
+    p.x += (ptrTarget.x - p.x) * Math.min(1, dt * 5);
+    p.y += (ptrTarget.y - p.y) * Math.min(1, dt * 5);
+    p.z += (ptrTarget.z - p.z) * Math.min(1, dt * 3);
+    render();
+  };
+
+  // ---- On/off switch ----
+  let enabled = true;
+  try { enabled = localStorage.getItem(storageKey) !== 'off'; } catch (e) { /* storage blocked */ }
+  const updateLoop = () => {
+    const run = enabled && visible && !document.hidden && !reduceMotion;
+    if (run) last = performance.now();
+    renderer.setAnimationLoop(run ? frame : null);
+  };
+  const setEnabled = on => {
+    enabled = on;
+    container.classList.toggle('off', !on);
+    toggle?.setAttribute('aria-pressed', String(on));
+    try { localStorage.setItem(storageKey, on ? 'on' : 'off'); } catch (e) { /* storage blocked */ }
+    if (on) render(); else renderer.clear();
+    updateLoop();
+  };
+  const onToggle = () => setEnabled(!enabled);
+  toggle?.addEventListener('click', onToggle);
+
+  const io = new IntersectionObserver(([entry]) => { visible = entry.isIntersecting; updateLoop(); });
+  io.observe(container);
+  document.addEventListener('visibilitychange', updateLoop);
+
+  resize();
+  setEnabled(enabled);
+
+  return {
+    setEnabled,
+    destroy() {
+      renderer.setAnimationLoop(null);
+      io.disconnect();
+      ro.disconnect();
+      document.removeEventListener('visibilitychange', updateLoop);
+      window.removeEventListener('pointermove', onMove);
+      document.documentElement.removeEventListener('pointerleave', onLeave);
+      toggle?.removeEventListener('click', onToggle);
+      petalGeo.dispose(); geo.dispose();
+      material.dispose();
+      renderer.dispose();
+      renderer.domElement.remove();
+    }
+  };
+}
+
+mount(document.querySelector('[data-fx]'), { toggle: document.getElementById('petalToggle') });
+</script>
+</body>
+</html>

@@ -1,0 +1,409 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>100 · Zen Sand</title>
+<!--
+@title Zen Sand
+@category Ambient & Brand
+@use Wellness spa landing page, a raked sand garden beside the booking copy
+@prompt Create a wellness spa hero in Three.js with a zen sand garden the visitor can rake. Displace a subdivided PlaneGeometry in the vertex shader with a height field: raked lines, rings around three LatheGeometry stones with contact shadows, and a rake layer in a float render target. Dragging paints five-tine grooves into that target with a ping-pong ShaderMaterial pass along the stroke, and the grooves relax over a minute. Shade the sand with normals from height derivatives, a warm low sun with a slow drift, fine grain and edges that fade into the page. Headline and booking buttons stay real HTML on a light background. Make it website-ready: mount it into a container element with a ResizeObserver, cap the pixel ratio, pause rendering when it is off-screen or the tab is hidden, show a still frame for prefers-reduced-motion, and return a destroy() function that cleans everything up. One HTML file, Three.js from a CDN import map, no external assets.
+@tech Height-field vertex displacement, ping-pong WebGLRenderTarget rake layer, LatheGeometry stones, normals from height derivatives, Raycaster on the sand plane
+@stat 1 sand plane (65k vertices) + 3 stones, 512² rake buffer, 6 draw calls
+@controls Drag across the sand to rake new grooves · Grooves slowly settle back · Light drifts on its own when idle
+-->
+<style>
+  :root { --bg: #efe9df; --ink: #2a2620; --muted: #6f675b; --sage: #6f7d63; --clay: #a8724a; --line: rgba(42,38,32,.14); }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; background: var(--bg); color: var(--ink); font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+  a { color: inherit; text-decoration: none; }
+
+  .hero { position: relative; min-height: 100vh; min-height: 100svh; display: grid; grid-template-columns: minmax(0, 0.9fr) minmax(0, 1.1fr); grid-template-rows: auto 1fr; overflow: hidden; }
+  .nav { grid-column: 1 / -1; display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 22px clamp(16px, 5vw, 64px); position: relative; z-index: 2; }
+  .logo { font-family: ui-serif, Georgia, serif; font-size: 22px; letter-spacing: .06em; }
+  .logo small { font-family: system-ui, sans-serif; font-size: 11px; letter-spacing: .2em; text-transform: uppercase; color: var(--muted); margin-left: 8px; }
+  .links { display: flex; gap: 26px; font-size: 14px; color: var(--muted); }
+  .links a:hover { color: var(--ink); }
+
+  .copy { align-self: center; padding: 16px clamp(16px, 5vw, 64px) 56px; position: relative; z-index: 2; }
+  .eyebrow { margin: 0 0 18px; font-size: 12px; letter-spacing: .22em; text-transform: uppercase; color: var(--sage); font-weight: 700; }
+  h1 { font-family: ui-serif, Georgia, serif; font-weight: 400; font-size: clamp(2.4rem, 5vw, 4.2rem); line-height: 1.05; letter-spacing: -0.015em; margin: 0 0 20px; text-wrap: balance; }
+  .sub { color: var(--muted); font-size: clamp(1rem, 1.4vw, 1.12rem); line-height: 1.7; max-width: 44ch; margin: 0 0 30px; }
+  .cta { display: flex; flex-wrap: wrap; gap: 12px; }
+  .btn { display: inline-flex; padding: 14px 22px; border-radius: 999px; font-size: 15px; font-weight: 600; }
+  .btn.primary { background: var(--ink); color: #f5f0e6; }
+  .btn.ghost { border: 1px solid var(--line); background: rgba(255,255,255,.35); }
+  .btn:focus-visible { outline: 2px solid var(--clay); outline-offset: 3px; }
+  .rituals { margin-top: 38px; display: grid; grid-template-columns: repeat(3, auto); justify-content: start; gap: 8px 28px; font-size: 13px; color: var(--muted); }
+  .rituals b { display: block; color: var(--ink); font-weight: 600; font-size: 14px; }
+
+  .garden { position: relative; min-height: 380px; }
+  .fx { position: absolute; inset: 0; -webkit-mask-image: linear-gradient(90deg, transparent 0, #000 18%), linear-gradient(180deg, transparent 0, #000 22%); -webkit-mask-composite: source-in; mask-image: linear-gradient(90deg, transparent 0, #000 18%), linear-gradient(180deg, transparent 0, #000 22%); mask-composite: intersect; }
+  .fx canvas { display: block; width: 100%; height: 100%; touch-action: none; cursor: crosshair; }
+  .hint { position: absolute; right: clamp(16px, 4vw, 40px); bottom: 26px; font-size: 12.5px; color: var(--muted); background: rgba(239,233,223,.8); border: 1px solid var(--line); border-radius: 999px; padding: 7px 13px; pointer-events: none; }
+
+  @media (max-width: 900px) {
+    .hero { grid-template-columns: 1fr; grid-template-rows: auto auto 1fr; }
+    .garden { grid-row: 2; min-height: 0; height: 46svh; }
+    .fx { -webkit-mask-image: linear-gradient(180deg, transparent 0, #000 22%, #000 82%, transparent 100%); mask-image: linear-gradient(180deg, transparent 0, #000 22%, #000 82%, transparent 100%); }
+    .copy { grid-row: 3; padding-top: 24px; padding-bottom: 40px; }
+    .links { display: none; }
+    .hint { bottom: 12px; }
+  }
+  @media (max-width: 480px) { .rituals { grid-template-columns: 1fr 1fr; } }
+</style>
+</head>
+<body>
+<section class="hero">
+  <nav class="nav" aria-label="Main">
+    <a class="logo" href="#">Kaname<small>Bath house</small></a>
+    <div class="links"><a href="#">Rituals</a><a href="#">Baths</a><a href="#">Memberships</a><a href="#">Visit</a></div>
+    <a class="btn ghost" href="#" style="padding:10px 16px;font-size:14px">Gift a visit</a>
+  </nav>
+
+  <div class="copy">
+    <p class="eyebrow">Hot spring rituals · Open daily 9am to 10pm</p>
+    <h1>Slow down until you hear the water.</h1>
+    <p class="sub">Three mineral baths, a cedar sauna and a quiet garden, with no phones past the front door. Stay for an hour or for the whole afternoon.</p>
+    <div class="cta">
+      <a class="btn primary" href="#">Book a bath · from $48</a>
+      <a class="btn ghost" href="#">Explore rituals</a>
+    </div>
+    <div class="rituals">
+      <div><b>90 min</b>Bath circuit</div>
+      <div><b>38–42 °C</b>Spring water</div>
+      <div><b>12 guests</b>At a time</div>
+    </div>
+  </div>
+
+  <div class="garden">
+    <div class="fx" data-fx aria-hidden="true"></div>
+    <span class="hint">Drag to rake the sand</span>
+  </div>
+</section>
+
+<script type="importmap">
+{
+  "imports": {
+    "three": "https://cdn.jsdelivr.net/npm/three@0.186.1/build/three.module.js",
+    "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.186.1/examples/jsm/"
+  }
+}
+</script>
+
+<script type="module">
+import * as THREE from 'three';
+
+/**
+ * Raked zen sand garden; pointer drags rake new grooves.
+ * Usage: const fx = mount(element, { sand, stone, relaxSeconds }); later fx.destroy();
+ */
+function mount(container, { sand = '#e9dcc4', shadow = '#9b8b74', stone = '#5f5a55', relaxSeconds = 60 } = {}) {
+  const reduceMotion = matchMedia('(prefers-reduced-motion: reduce)').matches;
+  const SIZE = 10, RT = 512;                      // sand plane is SIZE x SIZE world units
+
+  const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
+  renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+  renderer.setClearColor(0x000000, 0);
+  container.appendChild(renderer.domElement);
+
+  const scene = new THREE.Scene();
+  const camera = new THREE.PerspectiveCamera(34, 1, 0.1, 60);
+
+  // ---- Rake layer: ping-pong render targets (R = groove height, G = strength) ----
+  const rtOpts = { type: THREE.HalfFloatType, minFilter: THREE.LinearFilter, magFilter: THREE.LinearFilter, depthBuffer: false };
+  let rtA = new THREE.WebGLRenderTarget(RT, RT, rtOpts), rtB = new THREE.WebGLRenderTarget(RT, RT, rtOpts);
+  const quadCam = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
+  const quadGeo = new THREE.PlaneGeometry(2, 2);
+  const rakeUniforms = {
+    uPrev: { value: null },
+    uA: { value: new THREE.Vector2() }, uB: { value: new THREE.Vector2() },   // stroke segment in uv
+    uActive: { value: 0 },
+    uRelax: { value: 0 },
+    uWidth: { value: 0.07 }
+  };
+  const rakeMat = new THREE.ShaderMaterial({
+    uniforms: rakeUniforms,
+    vertexShader: `varying vec2 vUv; void main() { vUv = uv; gl_Position = vec4(position.xy, 0.0, 1.0); }`,
+    fragmentShader: /* glsl */`
+      uniform sampler2D uPrev; uniform vec2 uA, uB; uniform float uActive, uRelax, uWidth;
+      varying vec2 vUv;
+      void main() {
+        vec4 prev = texture2D(uPrev, vUv);
+        vec2 g = prev.rg * (1.0 - uRelax);
+        if (uActive > 0.5) {
+          vec2 ab = uB - uA;
+          float L = max(length(ab), 1e-5);
+          vec2 dir = ab / L;
+          vec2 nrm = vec2(-dir.y, dir.x);
+          vec2 ap = vUv - uA;
+          float along = clamp(dot(ap, dir), 0.0, L);
+          vec2 off = vUv - (uA + dir * along);
+          float across = dot(off, nrm);
+          float mask = smoothstep(uWidth, uWidth * 0.75, length(off));    // round caps at the stroke ends
+          // five tines: a cosine profile across the stroke
+          float tines = cos(across / uWidth * 3.14159 * 4.5);
+          g.r = mix(g.r, tines, mask);
+          g.g = max(g.g, mask);
+        }
+        gl_FragColor = vec4(g, 0.0, 1.0);
+      }`
+  });
+  const rakeQuad = new THREE.Mesh(quadGeo, rakeMat);
+  const rakeScene = new THREE.Scene();
+  rakeScene.add(rakeQuad);
+  const clearRT = rt => { renderer.setRenderTarget(rt); renderer.setClearColor(0x000000, 0); renderer.clear(); };
+  clearRT(rtA); clearRT(rtB);
+  renderer.setRenderTarget(null);
+  const rakePass = () => {
+    rakeUniforms.uPrev.value = rtA.texture;
+    renderer.setRenderTarget(rtB);
+    renderer.render(rakeScene, quadCam);
+    renderer.setRenderTarget(null);
+    [rtA, rtB] = [rtB, rtA];
+    sandUniforms.uRake.value = rtA.texture;
+  };
+
+  // ---- Stones ----
+  const stones = [
+    { x: 1.1, z: -0.6, r: 0.62, h: 0.42 },
+    { x: -1.5, z: 0.9, r: 0.38, h: 0.3 },
+    { x: 2.6, z: 1.7, r: 0.26, h: 0.2 }
+  ];
+  const pts = [];
+  for (let i = 0; i <= 16; i++) {
+    const a = (i / 16) * Math.PI / 2;
+    pts.push(new THREE.Vector2(Math.cos(a) * 1.0 * (0.92 + 0.08 * Math.cos(a * 2)), Math.sin(a) * 1.0 - 0.18));
+  }
+  pts.push(new THREE.Vector2(0, 0.82));
+  const stoneGeo = new THREE.LatheGeometry(pts, 40);
+  const stoneMat = new THREE.MeshStandardMaterial({ color: stone, roughness: 0.75, metalness: 0 });
+  const stoneMeshes = stones.map((s, i) => {
+    const m = new THREE.Mesh(stoneGeo, stoneMat);
+    m.position.set(s.x, 0, s.z);
+    m.scale.set(s.r * 1.15, s.h, s.r);
+    m.rotation.y = i * 1.3;
+    scene.add(m);
+    return m;
+  });
+
+  // ---- Sand plane ----
+  const sandGeo = new THREE.PlaneGeometry(SIZE, SIZE, 255, 255);
+  sandGeo.rotateX(-Math.PI / 2);
+  const sandUniforms = {
+    uRake: { value: rtA.texture },
+    uSize: { value: SIZE },
+    uTime: { value: 0 },
+    uStones: { value: stones.map(s => new THREE.Vector3(s.x, s.z, s.r)) },
+    uSand: { value: new THREE.Color(sand) },
+    uShadow: { value: new THREE.Color(shadow) },
+    uSun: { value: new THREE.Vector3(-0.6, 0.42, -0.35).normalize() }
+  };
+  const HEIGHT = /* glsl */`
+    uniform sampler2D uRake;
+    uniform float uSize, uTime;
+    uniform vec3 uStones[3];
+    // base garden pattern: straight rake lines bent into rings around the stones
+    float baseHeight(vec2 p) {
+      float best = 1e5; float ringPhase = 0.0;
+      float rings = 0.0, ringMask = 0.0;
+      for (int i = 0; i < 3; i++) {
+        vec3 s = uStones[i];
+        float d = length(p - s.xy) - s.z * 1.05;
+        float extent = 0.55 + s.z * 1.4;
+        float m = smoothstep(extent, extent - 0.25, d);
+        if (m > ringMask) { ringMask = m; rings = cos(max(d, 0.0) * 6.2831 / 0.16); }
+      }
+      float lines = cos(p.y * 6.2831 / 0.16 + sin(p.x * 0.35) * 0.6);
+      return mix(lines, rings, ringMask);
+    }
+    float stoneSink(vec2 p) {
+      float k = 0.0;
+      for (int i = 0; i < 3; i++) { vec3 s = uStones[i]; k = max(k, smoothstep(s.z * 1.25, s.z * 0.9, length(p - s.xy))); }
+      return k;
+    }
+    float heightAt(vec2 p) {
+      vec2 uv = p / uSize + 0.5;
+      vec2 rk = texture2D(uRake, uv).rg;
+      float h = mix(baseHeight(p), rk.r, clamp(rk.g, 0.0, 1.0));
+      h *= 1.0 - stoneSink(p);                                  // smooth sand right next to stones
+      return h * 0.022;
+    }`;
+  const sandMat = new THREE.ShaderMaterial({
+    uniforms: sandUniforms,
+    vertexShader: /* glsl */`
+      ${HEIGHT}
+      varying vec2 vP; varying float vH;
+      void main() {
+        vec3 pos = position;
+        float h = heightAt(pos.xz);
+        pos.y += h;
+        vP = pos.xz; vH = h;
+        gl_Position = projectionMatrix * modelViewMatrix * vec4(pos, 1.0);
+      }`,
+    fragmentShader: /* glsl */`
+      ${HEIGHT}
+      uniform vec3 uSand, uShadow, uSun;
+      varying vec2 vP; varying float vH;
+      float hash(vec2 p) { return fract(sin(dot(p, vec2(41.3, 289.1))) * 43758.5453); }
+      void main() {
+        float e = 0.012;
+        float hx = heightAt(vP + vec2(e, 0.0)) - heightAt(vP - vec2(e, 0.0));
+        float hz = heightAt(vP + vec2(0.0, e)) - heightAt(vP - vec2(0.0, e));
+        vec3 n = normalize(vec3(-hx / (2.0 * e), 1.0, -hz / (2.0 * e)));
+        vec3 sun = normalize(uSun + vec3(sin(uTime * 0.05) * 0.15, 0.0, cos(uTime * 0.04) * 0.1));
+        float diff = clamp(dot(n, sun), 0.0, 1.0);
+        float shade = smoothstep(0.0, 0.75, diff);
+        vec3 col = mix(uShadow, uSand, 0.35 + 0.65 * shade);
+        col += vec3(1.0, 0.92, 0.8) * pow(diff, 12.0) * 0.08;        // crest glint
+        // contact shadows of the stones, cast away from the sun
+        for (int i = 0; i < 3; i++) {
+          vec3 s = uStones[i];
+          vec2 off = -normalize(sun.xz) * s.z * 0.55;
+          float d = length((vP - s.xy - off) * vec2(1.0, 1.25)) / (s.z * 1.35);
+          col *= 1.0 - 0.32 * smoothstep(1.0, 0.35, d);
+          col *= 1.0 - 0.25 * smoothstep(s.z * 1.25, s.z * 0.95, length(vP - s.xy));
+        }
+        // grain
+        float g = hash(floor(vP * 260.0));
+        col += (g - 0.5) * 0.045;
+        // fade the far edges into the page background
+        float edge = smoothstep(4.9, 3.4, abs(vP.x)) * smoothstep(4.9, 3.0, abs(vP.y));
+        gl_FragColor = vec4(col, edge);
+        #include <colorspace_fragment>
+      }`,
+    transparent: true
+  });
+  const sandMesh = new THREE.Mesh(sandGeo, sandMat);
+  scene.add(sandMesh);
+
+  const hemi = new THREE.HemisphereLight(0xfff2de, 0x8a7a64, 1.4);
+  const sunLight = new THREE.DirectionalLight(0xffe6c4, 2.2);
+  sunLight.position.copy(sandUniforms.uSun.value).multiplyScalar(10);
+  scene.add(hemi, sunLight);
+
+  const render = () => renderer.render(scene, camera);
+
+  // ---- Raking with the pointer ----
+  const raycaster = new THREE.Raycaster();
+  const ndc = new THREE.Vector2();
+  const plane = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0);
+  const hit = new THREE.Vector3();
+  let raking = false, lastUv = null, pending = null;
+  const toUv = e => {
+    const r = renderer.domElement.getBoundingClientRect();
+    ndc.set(((e.clientX - r.left) / r.width) * 2 - 1, -((e.clientY - r.top) / r.height) * 2 + 1);
+    raycaster.setFromCamera(ndc, camera);
+    if (!raycaster.ray.intersectPlane(plane, hit)) return null;
+    return new THREE.Vector2(hit.x / SIZE + 0.5, hit.z / SIZE + 0.5);
+  };
+  const stroke = uv => {
+    if (!uv) return;
+    if (lastUv && lastUv.distanceTo(uv) > 0.004) {
+      pending = pending || [];
+      pending.push([lastUv.clone(), uv.clone()]);
+      lastUv = uv;
+      if (reduceMotion) flush(0);
+    } else if (!lastUv) lastUv = uv;
+  };
+  const flush = relax => {
+    rakeUniforms.uRelax.value = relax;
+    if (pending && pending.length) {
+      for (const [a, b] of pending) {
+        rakeUniforms.uA.value.copy(a); rakeUniforms.uB.value.copy(b); rakeUniforms.uActive.value = 1;
+        rakePass();
+        rakeUniforms.uRelax.value = 0;
+      }
+      pending = null;
+    } else if (relax > 0) {
+      rakeUniforms.uActive.value = 0;
+      rakePass();
+    }
+    rakeUniforms.uActive.value = 0;
+    if (reduceMotion) render();
+  };
+  const onDown = e => { raking = true; lastUv = null; renderer.domElement.setPointerCapture?.(e.pointerId); stroke(toUv(e)); };
+  const onMove = e => { if (raking) stroke(toUv(e)); };
+  const onUp = () => { raking = false; lastUv = null; };
+  renderer.domElement.addEventListener('pointerdown', onDown);
+  renderer.domElement.addEventListener('pointermove', onMove);
+  window.addEventListener('pointerup', onUp);
+  window.addEventListener('pointercancel', onUp);
+
+  // a pre-raked curve so the first frame already shows a fresh stroke
+  const seedStroke = () => {
+    let prev = null;
+    for (let i = 0; i <= 40; i++) {
+      const t = i / 40;
+      const x = -3.2 + t * 4.2, z = 2.3 - Math.sin(t * Math.PI) * 0.9 + t * 0.4;
+      const uv = new THREE.Vector2(x / SIZE + 0.5, z / SIZE + 0.5);
+      if (prev) { pending = pending || []; pending.push([prev, uv]); }
+      prev = uv;
+    }
+    flush(0);
+  };
+  seedStroke();
+
+  // ---- Layout and loop ----
+  const resize = () => {
+    const w = Math.max(1, container.clientWidth), h = Math.max(1, container.clientHeight);
+    renderer.setSize(w, h, false);
+    camera.aspect = w / h;
+    const far = camera.aspect < 1 ? 9.5 / Math.max(camera.aspect, 0.6) : 8.6;
+    camera.position.set(0.4, far * 0.56, far * 0.78);
+    camera.lookAt(0.3, 0, 0.3);
+    camera.updateProjectionMatrix();
+    render();
+  };
+  const ro = new ResizeObserver(resize);
+  ro.observe(container);
+
+  let last = performance.now(), visible = true, relaxAcc = 0;
+  const frame = now => {
+    const dt = Math.min((now - last) / 1000, 0.1); last = now;
+    sandUniforms.uTime.value += dt;
+    // relax the rake layer a little at ~4 Hz (cheap) so grooves settle over relaxSeconds
+    relaxAcc += dt;
+    if (relaxAcc > 0.25 || pending) {
+      flush(relaxAcc > 0.25 ? 1 - Math.pow(0.02, relaxAcc / relaxSeconds) : 0);
+      if (relaxAcc > 0.25) relaxAcc = 0;
+    }
+    render();
+  };
+  const updateLoop = () => {
+    const run = visible && !document.hidden && !reduceMotion;
+    if (run) last = performance.now();
+    renderer.setAnimationLoop(run ? frame : null);
+  };
+  const io = new IntersectionObserver(([entry]) => { visible = entry.isIntersecting; updateLoop(); });
+  io.observe(container);
+  document.addEventListener('visibilitychange', updateLoop);
+
+  resize();
+  updateLoop();
+
+  return {
+    destroy() {
+      renderer.setAnimationLoop(null);
+      io.disconnect();
+      ro.disconnect();
+      document.removeEventListener('visibilitychange', updateLoop);
+      renderer.domElement.removeEventListener('pointerdown', onDown);
+      renderer.domElement.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onUp);
+      rtA.dispose(); rtB.dispose();
+      quadGeo.dispose(); rakeMat.dispose();
+      sandGeo.dispose(); sandMat.dispose();
+      stoneGeo.dispose(); stoneMat.dispose();
+      renderer.dispose();
+      renderer.domElement.remove();
+    }
+  };
+}
+
+mount(document.querySelector('[data-fx]'));
+</script>
+</body>
+</html>

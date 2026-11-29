@@ -1,0 +1,470 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>061 · Wave Cards</title>
+<!--
+@title Wave Cards
+@category Cards & Galleries
+@use Blog or portfolio index, a grid of article cards whose cover images ripple on hover
+@prompt Build a blog index card grid where each card's cover image is a Three.js plane kept pixel-aligned with its HTML thumbnail: one transparent canvas in a sticky viewport layer, a PerspectiveCamera where one unit equals one CSS pixel, and getBoundingClientRect read every frame. A ShaderMaterial cover-fits a CanvasTexture, rounds the corners and, on hover, focus or tap, sends a circular wave through the 32x32 vertices with a slight RGB split; cards also ripple once when they scroll into view. Paint the covers on 2D canvases as stand-ins for the site's real images and keep them as the no-WebGL fallback; titles, excerpts and filter chips stay real HTML. Make it website-ready: mount it into a container element with a ResizeObserver, cap the pixel ratio, pause rendering when it is off-screen or the tab is hidden, show a still frame for prefers-reduced-motion, and return a destroy() function that cleans everything up. One HTML file, Three.js from a CDN import map, no external assets.
+@tech ShaderMaterial vertex waves, DOM-synced planes via getBoundingClientRect, cover-fit CanvasTexture, SDF rounded corners, RGB split
+@stat 6 planes x 1,089 vertices, 6 draw calls, 1 canvas
+@controls Hover, focus or tap a card to ripple its cover · Filter chips re-flow the grid and the planes follow
+-->
+<style>
+  :root { --bg: #f4efe6; --paper: #fbf8f2; --ink: #1e1a15; --muted: #6b6257; --accent: #c4542b; --line: rgba(30,26,21,.12); }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; background: var(--bg); color: var(--ink); font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+  a { color: inherit; text-decoration: none; }
+  button { font: inherit; color: inherit; }
+
+  .nav { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 22px clamp(16px, 5vw, 64px); max-width: 1280px; margin: 0 auto; }
+  .logo { font-family: ui-serif, Georgia, serif; font-weight: 700; font-size: 22px; letter-spacing: -0.01em; display: flex; align-items: center; gap: 10px; }
+  .logo i { width: 12px; height: 12px; border-radius: 50%; background: var(--accent); display: block; box-shadow: 14px 0 0 -2px var(--ink); margin-right: 14px; }
+  .links { display: flex; gap: 26px; font-size: 14px; color: var(--muted); }
+  .links a:hover { color: var(--ink); }
+  .btn { display: inline-flex; align-items: center; gap: 8px; padding: 11px 18px; border-radius: 999px; font-weight: 600; font-size: 14px; border: 1px solid var(--ink); background: var(--ink); color: var(--paper); cursor: pointer; }
+  .btn.ghost { background: transparent; color: var(--ink); border-color: var(--line); }
+  .btn:focus-visible, .chip:focus-visible, .card a:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+
+  .journal { position: relative; max-width: 1280px; margin: 0 auto; padding: 28px clamp(16px, 5vw, 64px) 80px; }
+  .head { display: grid; grid-template-columns: 1.2fr 1fr; gap: 24px 48px; align-items: end; margin-bottom: 34px; }
+  .eyebrow { font-size: 13px; font-weight: 600; letter-spacing: .14em; text-transform: uppercase; color: var(--accent); margin: 0 0 14px; }
+  h1 { font-family: ui-serif, Georgia, serif; font-size: clamp(2.3rem, 5.2vw, 4.1rem); line-height: 1.02; letter-spacing: -0.025em; margin: 0; font-weight: 600; text-wrap: balance; }
+  .sub { font-size: 1.05rem; line-height: 1.6; color: var(--muted); margin: 0; max-width: 46ch; }
+  .chips { display: flex; flex-wrap: wrap; gap: 8px; margin: 0 0 28px; }
+  .chip { border: 1px solid var(--line); background: var(--paper); padding: 8px 14px; border-radius: 999px; font-size: 14px; cursor: pointer; }
+  .chip[aria-pressed="true"] { background: var(--ink); color: var(--paper); border-color: var(--ink); }
+
+  .grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 34px 28px; }
+  .card { position: relative; transition: transform .35s cubic-bezier(.2,.7,.2,1); }
+  .card:hover, .card:focus-within { transform: translateY(-4px); }
+  .card a { display: block; border-radius: 18px; }
+  .thumb { position: relative; aspect-ratio: 16 / 10; border-radius: 16px; overflow: hidden; background: #e6dccb; margin-bottom: 16px; }
+  .thumb canvas { display: block; width: 100%; height: 100%; transition: opacity .2s; }
+  .webgl-on .thumb canvas { opacity: 0; }
+  .meta { display: flex; gap: 10px; align-items: center; font-size: 13px; color: var(--muted); margin-bottom: 8px; }
+  .meta b { color: var(--accent); font-weight: 600; }
+  .card h2 { font-family: ui-serif, Georgia, serif; font-size: 1.42rem; line-height: 1.18; letter-spacing: -0.01em; margin: 0 0 8px; font-weight: 600; text-wrap: balance; }
+  .card p { margin: 0 0 14px; color: var(--muted); line-height: 1.55; font-size: .97rem; }
+  .author { display: flex; align-items: center; gap: 10px; font-size: 13px; color: var(--muted); }
+  .author span:first-child { width: 28px; height: 28px; border-radius: 50%; display: grid; place-items: center; font-size: 11px; font-weight: 700; color: var(--paper); background: var(--ink); }
+  .more { display: flex; justify-content: center; margin-top: 48px; }
+
+  @media (max-width: 980px) { .grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } .head { grid-template-columns: 1fr; } }
+  @media (max-width: 640px) { .links { display: none; } .grid { grid-template-columns: 1fr; gap: 30px; } .nav .btn { padding: 9px 14px; } }
+</style>
+</head>
+<body>
+<nav class="nav" aria-label="Main">
+  <a class="logo" href="#"><i></i>Fieldnote</a>
+  <div class="links"><a href="#">Work</a><a href="#">Services</a><a href="#" aria-current="page">Journal</a><a href="#">Studio</a></div>
+  <a class="btn" href="#">Subscribe</a>
+</nav>
+
+<section class="journal" data-fx aria-labelledby="journal-title">
+  <div class="head">
+    <div>
+      <p class="eyebrow">The Fieldnote Journal</p>
+      <h1 id="journal-title">Notes from the studio floor</h1>
+    </div>
+    <p class="sub">Essays on product design, design systems and the slow craft of shipping calm software. New posts every other Thursday.</p>
+  </div>
+
+  <div class="chips" role="group" aria-label="Filter articles">
+    <button class="chip" aria-pressed="true" data-filter="all">All posts</button>
+    <button class="chip" aria-pressed="false" data-filter="design">Product design</button>
+    <button class="chip" aria-pressed="false" data-filter="systems">Systems</button>
+    <button class="chip" aria-pressed="false" data-filter="engineering">Engineering</button>
+    <button class="chip" aria-pressed="false" data-filter="research">Research</button>
+  </div>
+
+  <div class="grid">
+    <article class="card" data-topic="design">
+      <a href="#">
+        <div class="thumb" role="img" aria-label="Abstract cover: teal light spheres over a dot grid"></div>
+        <div class="meta"><b>Product design</b> · 7 min read</div>
+        <h2>Designing dashboards people actually open</h2>
+        <p>Most dashboards die in a bookmark folder. Here is the three-question test we now run before drawing a single chart.</p>
+        <div class="author"><span>ML</span><span>Mara Lindqvist · Oct 30</span></div>
+      </a>
+    </article>
+    <article class="card" data-topic="systems">
+      <a href="#">
+        <div class="thumb" role="img" aria-label="Abstract cover: terracotta and olive quarter-circle mosaic"></div>
+        <div class="meta"><b>Systems</b> · 11 min read</div>
+        <h2>Shipping one design system to fourteen teams</h2>
+        <p>What broke, what stuck, and why our token names now read like plain English instead of a paint catalogue.</p>
+        <div class="author"><span>TR</span><span>Tomás Reyes · Oct 16</span></div>
+      </a>
+    </article>
+    <article class="card" data-topic="design">
+      <a href="#">
+        <div class="thumb" role="img" aria-label="Abstract cover: coral and plum waves rolling across the frame"></div>
+        <div class="meta"><b>Motion</b> · 5 min read</div>
+        <h2>Motion that explains instead of decorates</h2>
+        <p>A field guide to easing, timing and the one animation every onboarding flow should have but rarely does.</p>
+        <div class="author"><span>IO</span><span>Ines Okafor · Oct 2</span></div>
+      </a>
+    </article>
+    <article class="card" data-topic="research">
+      <a href="#">
+        <div class="thumb" role="img" aria-label="Abstract cover: soft sky-blue pills floating in light"></div>
+        <div class="meta"><b>UX writing</b> · 4 min read</div>
+        <h2>The quiet power of a good empty state</h2>
+        <p>The screen nobody designs is the first one every new customer sees. Six patterns that turn nothing into a next step.</p>
+        <div class="author"><span>JB</span><span>Jun Baek · Sep 18</span></div>
+      </a>
+    </article>
+    <article class="card" data-topic="engineering">
+      <a href="#">
+        <div class="thumb" role="img" aria-label="Abstract cover: striped mustard sun over a dark horizon"></div>
+        <div class="meta"><b>Engineering</b> · 9 min read</div>
+        <h2>Color tokens that survive dark mode</h2>
+        <p>We rebuilt our palette around contrast pairs instead of hex values. The migration took a day; the arguments took a month.</p>
+        <div class="author"><span>AS</span><span>Aditi Sen · Sep 4</span></div>
+      </a>
+    </article>
+    <article class="card" data-topic="research">
+      <a href="#">
+        <div class="thumb" role="img" aria-label="Abstract cover: cream contour arcs over deep forest green"></div>
+        <div class="meta"><b>Research</b> · 6 min read</div>
+        <h2>A week on the support desk changed our roadmap</h2>
+        <p>Every designer at Fieldnote answers tickets for five days a year. This spring it reshuffled our entire quarter.</p>
+        <div class="author"><span>ML</span><span>Mara Lindqvist · Aug 21</span></div>
+      </a>
+    </article>
+  </div>
+
+  <div class="more"><a class="btn ghost" href="#">Browse all 86 articles</a></div>
+</section>
+
+<script type="importmap">
+{
+  "imports": {
+    "three": "https://cdn.jsdelivr.net/npm/three@0.186.1/build/three.module.js",
+    "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.186.1/examples/jsm/"
+  }
+}
+</script>
+
+<script type="module">
+import * as THREE from 'three';
+
+/* ---------- Artwork generator: abstract editorial covers (stand-ins for real article images) ---------- */
+function rng(seed) {
+  let a = seed >>> 0;
+  return () => { a = (a + 0x6D2B79F5) | 0; let t = Math.imul(a ^ (a >>> 15), 1 | a); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; };
+}
+const COVERS = [
+  { kind: 'orbs',   pal: ['#0d1b2e', '#123b4a', '#2fd3c0', '#8ef0e0', '#f4efe6'] },
+  { kind: 'mosaic', pal: ['#efe4d2', '#c4542b', '#6e7a3a', '#1e1a15', '#e2a64b'] },
+  { kind: 'waves',  pal: ['#2b1430', '#5a2350', '#e0566b', '#ff9a7a', '#ffd7b8'] },
+  { kind: 'pills',  pal: ['#dfeaf3', '#b9d3ea', '#6f9fd1', '#2f5f9a', '#ffffff'] },
+  { kind: 'sun',    pal: ['#161616', '#2a2622', '#e7b23a', '#d9603a', '#f4efe6'] },
+  { kind: 'arcs',   pal: ['#163024', '#1f4a36', '#efe3c8', '#9cc58a', '#d9a441'] }
+];
+function paintCover(i, w = 800, h = 500) {
+  const { kind, pal } = COVERS[i % COVERS.length];
+  const r = rng(1013 + i * 77);
+  const c = document.createElement('canvas'); c.width = w; c.height = h;
+  const g = c.getContext('2d');
+  const lin = g.createLinearGradient(0, 0, w, h); lin.addColorStop(0, pal[0]); lin.addColorStop(1, pal[1]);
+  g.fillStyle = lin; g.fillRect(0, 0, w, h);
+  const glow = (x, y, rad, col, a = 1) => { const rg = g.createRadialGradient(x, y, 0, x, y, rad); rg.addColorStop(0, col); rg.addColorStop(1, col + '00'); g.globalAlpha = a; g.fillStyle = rg; g.fillRect(0, 0, w, h); g.globalAlpha = 1; };
+
+  if (kind === 'orbs') {
+    g.fillStyle = 'rgba(255,255,255,.16)';
+    for (let y = 20; y < h; y += 26) for (let x = 20; x < w; x += 26) { g.beginPath(); g.arc(x, y, 1.6, 0, 7); g.fill(); }
+    glow(w * .72, h * .3, 340, pal[2], .55);
+    const orb = (x, y, rad, col) => { const rg = g.createRadialGradient(x - rad * .35, y - rad * .4, rad * .05, x, y, rad); rg.addColorStop(0, '#ffffff'); rg.addColorStop(.25, col); rg.addColorStop(1, pal[0]); g.fillStyle = rg; g.beginPath(); g.arc(x, y, rad, 0, 7); g.fill(); };
+    orb(w * .64, h * .56, 150, pal[2]); orb(w * .3, h * .35, 70, pal[3]); orb(w * .86, h * .2, 38, pal[3]);
+    g.strokeStyle = 'rgba(255,255,255,.35)'; g.lineWidth = 2;
+    g.beginPath(); g.ellipse(w * .64, h * .56, 240, 60, -0.25, 0, 7); g.stroke();
+  } else if (kind === 'mosaic') {
+    const s = 100;
+    for (let y = 0; y < h; y += s) for (let x = 0; x < w; x += s) {
+      g.fillStyle = pal[Math.floor(r() * 5)]; g.fillRect(x, y, s, s);
+      const col = pal[Math.floor(r() * 5)]; g.fillStyle = col;
+      const q = Math.floor(r() * 5), cx = x + (q & 1) * s, cy = y + (q >> 1 & 1) * s;
+      g.beginPath();
+      if (q === 4) g.arc(x + s / 2, y + s / 2, s * .32, 0, 7);
+      else { g.moveTo(cx, cy); g.arc(cx, cy, s, 0, 7); }
+      g.save(); g.beginPath(); g.rect(x, y, s, s); g.clip();
+      g.beginPath(); if (q === 4) g.arc(x + s / 2, y + s / 2, s * .32, 0, 7); else { g.moveTo(cx, cy); g.arc(cx, cy, s, 0, 7); } g.fill(); g.restore();
+    }
+  } else if (kind === 'waves') {
+    glow(w * .2, h * .1, 420, pal[3], .5);
+    for (let k = 0; k < 7; k++) {
+      const y0 = h * (.28 + k * .11), amp = 26 + k * 5, f = .006 + r() * .004, ph = r() * 6;
+      const grad = g.createLinearGradient(0, y0 - amp, 0, h); grad.addColorStop(0, [pal[4], pal[3], pal[2], pal[1]][k % 4]); grad.addColorStop(1, pal[0]);
+      g.fillStyle = grad; g.beginPath(); g.moveTo(0, h);
+      for (let x = 0; x <= w; x += 8) g.lineTo(x, y0 + Math.sin(x * f + ph) * amp + Math.sin(x * f * 2.3 + ph) * amp * .3);
+      g.lineTo(w, h); g.closePath(); g.fill();
+    }
+  } else if (kind === 'pills') {
+    glow(w * .5, h * .45, 420, '#ffffff', .8);
+    const pill = (x, y, len, th, ang, col) => {
+      g.save(); g.translate(x, y); g.rotate(ang);
+      g.fillStyle = 'rgba(47,95,154,.12)'; g.beginPath(); g.roundRect(-len / 2 + 10, -th / 2 + 18, len, th, th / 2); g.fill();
+      const lg = g.createLinearGradient(0, -th / 2, 0, th / 2); lg.addColorStop(0, '#ffffff'); lg.addColorStop(.45, col); lg.addColorStop(1, pal[3]);
+      g.fillStyle = lg; g.beginPath(); g.roundRect(-len / 2, -th / 2, len, th, th / 2); g.fill(); g.restore();
+    };
+    pill(w * .3, h * .38, 260, 74, -0.5, pal[2]); pill(w * .66, h * .62, 320, 90, 0.35, pal[1]); pill(w * .78, h * .24, 150, 44, -0.2, pal[2]); pill(w * .2, h * .78, 120, 40, 0.6, pal[1]);
+  } else if (kind === 'sun') {
+    glow(w * .5, h * .62, 380, pal[3], .45);
+    const cx = w * .5, cy = h * .66, rad = 190;
+    const sg = g.createLinearGradient(0, cy - rad, 0, cy + rad); sg.addColorStop(0, pal[2]); sg.addColorStop(1, pal[3]);
+    g.save(); g.beginPath(); g.arc(cx, cy, rad, 0, 7); g.clip();
+    g.fillStyle = sg; g.fillRect(cx - rad, cy - rad, rad * 2, rad * 2);
+    g.fillStyle = pal[1]; for (let k = 0; k < 8; k++) { const y = cy - 10 + k * 22, th = 3 + k * 2.2; g.fillRect(cx - rad, y, rad * 2, th); }
+    g.restore();
+    g.fillStyle = pal[0]; g.fillRect(0, h * .8, w, h * .2);
+    g.strokeStyle = 'rgba(244,239,230,.25)'; g.lineWidth = 1.5;
+    for (let k = -10; k <= 10; k++) { g.beginPath(); g.moveTo(w / 2 + k * 18, h * .8); g.lineTo(w / 2 + k * 90, h); g.stroke(); }
+    for (let k = 0; k < 4; k++) { const y = h * .8 + Math.pow(k / 4, 1.6) * h * .2 + 6; g.beginPath(); g.moveTo(0, y); g.lineTo(w, y); g.stroke(); }
+  } else if (kind === 'arcs') {
+    glow(w * .25, h * .8, 380, pal[3], .35);
+    g.lineWidth = 2;
+    for (let k = 0; k < 26; k++) {
+      g.strokeStyle = k % 5 === 0 ? pal[4] : 'rgba(239,227,200,.55)';
+      g.beginPath(); g.ellipse(w * .7, h * .62, 30 + k * 22, 20 + k * 15, -0.2 + Math.sin(k * .5) * .05, 0, 7); g.stroke();
+    }
+    g.fillStyle = pal[2]; g.beginPath(); g.arc(w * .7, h * .62, 18, 0, 7); g.fill();
+  }
+  // fine grain so the covers feel like printed images
+  const img = g.getImageData(0, 0, w, h), d = img.data;
+  for (let p = 0; p < d.length; p += 4) { const n = (r() - .5) * 18; d[p] += n; d[p + 1] += n; d[p + 2] += n; }
+  g.putImageData(img, 0, 0);
+  return c;
+}
+
+/**
+ * DOM-synced wave planes.
+ * Usage: const fx = mount(sectionEl, { cards: '.card', amplitude, radius }); later fx.destroy();
+ */
+function mount(container, { cards = '.card', thumb = '.thumb', amplitude = 1, radius = 16, speed = 1 } = {}) {
+  const reduceMotion = matchMedia('(prefers-reduced-motion: reduce)').matches;
+  const cardEls = [...container.querySelectorAll(cards)];
+  const thumbs = cardEls.map(c => c.querySelector(thumb));
+
+  // HTML artwork first: it is the graceful fallback if WebGL is missing
+  const arts = thumbs.map((t, i) => { const c = paintCover(i); t.appendChild(c); return c; });
+
+  let renderer;
+  try { renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true }); }
+  catch (e) { return { destroy() { arts.forEach(a => a.remove()); } }; }
+
+  // sticky full-viewport layer inside the section: clipped to the section, no scroll offset maths
+  const layer = document.createElement('div');
+  layer.setAttribute('aria-hidden', 'true');
+  layer.style.cssText = 'position:absolute;inset:0;pointer-events:none;z-index:2;';
+  const stick = document.createElement('div');
+  stick.style.cssText = 'position:sticky;top:0;width:100%;height:min(100vh,100%);overflow:hidden;';
+  layer.appendChild(stick);
+  container.appendChild(layer);
+  renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+  renderer.domElement.style.cssText = 'display:block;width:100%;height:100%;';
+  stick.appendChild(renderer.domElement);
+  container.classList.add('webgl-on');
+
+  const scene = new THREE.Scene();
+  const camera = new THREE.PerspectiveCamera(30, 1, 1, 10000);
+  const geometry = new THREE.PlaneGeometry(1, 1, 32, 32);
+
+  const vertexShader = /* glsl */`
+    uniform float uTime, uHover, uImpulse, uAmp;
+    uniform vec2 uMouse, uSize;
+    varying vec2 vUv; varying float vWave;
+    void main() {
+      vUv = uv;
+      vec3 p = position;
+      vec2 d2 = (uv - uMouse) * uSize / max(uSize.x, uSize.y);
+      float d = length(d2);
+      float w = sin(d * 24.0 - uTime * 7.0) * exp(-d * 3.2);
+      float amt = (uHover * 0.65 + uImpulse) * uAmp;
+      p.z += w * amt * uSize.y * 0.09;
+      vWave = w * amt;
+      gl_Position = projectionMatrix * modelViewMatrix * vec4(p, 1.0);
+    }`;
+  const fragmentShader = /* glsl */`
+    uniform sampler2D uTex;
+    uniform vec2 uSize, uMouse;
+    uniform float uTexAspect, uHover, uRadius, uDrift;
+    varying vec2 vUv; varying float vWave;
+    void main() {
+      vec2 uv = vUv;
+      vec2 dir = normalize(vUv - uMouse + 1e-4);
+      uv += dir * vWave * 0.018;
+      float zoom = 1.0 - 0.07 * uHover - 0.02 * uDrift;
+      uv = (uv - 0.5) * zoom + 0.5;
+      // cover-fit the texture into the plane's current aspect
+      float pa = uSize.x / uSize.y;
+      vec2 s = pa > uTexAspect ? vec2(1.0, uTexAspect / pa) : vec2(pa / uTexAspect, 1.0);
+      vec2 cuv = (uv - 0.5) * s + 0.5;
+      float sh = vWave * 0.008;
+      vec3 col = vec3(texture2D(uTex, cuv + vec2(sh, 0.0)).r, texture2D(uTex, cuv).g, texture2D(uTex, cuv - vec2(sh, 0.0)).b);
+      col *= 1.0 + vWave * 0.12;
+      // rounded rectangle mask in CSS pixels
+      vec2 px = vUv * uSize;
+      vec2 q = abs(px - uSize * 0.5) - (uSize * 0.5 - uRadius);
+      float sd = length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - uRadius;
+      gl_FragColor = vec4(col, clamp(0.5 - sd, 0.0, 1.0));
+      #include <colorspace_fragment>
+    }`;
+
+  const items = thumbs.map((el, i) => {
+    const tex = new THREE.CanvasTexture(arts[i]);
+    tex.colorSpace = THREE.SRGBColorSpace;
+    tex.anisotropy = 4;
+    const uniforms = {
+      uTex: { value: tex }, uTexAspect: { value: arts[i].width / arts[i].height },
+      uSize: { value: new THREE.Vector2(1, 1) }, uMouse: { value: new THREE.Vector2(0.5, 0.5) },
+      uTime: { value: i * 1.7 }, uHover: { value: 0 }, uImpulse: { value: 0 }, uAmp: { value: amplitude },
+      uRadius: { value: radius }, uDrift: { value: 0 }
+    };
+    const material = new THREE.ShaderMaterial({ uniforms, vertexShader, fragmentShader, transparent: true });
+    const mesh = new THREE.Mesh(geometry, material);
+    scene.add(mesh);
+    return { el, card: cardEls[i], tex, material, mesh, uniforms, hover: 0, mouse: new THREE.Vector2(0.5, 0.5), seen: false };
+  });
+
+  // ----- sizing & sync -----
+  let vw = 1, vh = 1;
+  const resize = () => {
+    vw = Math.max(1, stick.clientWidth); vh = Math.max(1, stick.clientHeight);
+    renderer.setSize(vw, vh, false);
+    camera.aspect = vw / vh;
+    camera.position.z = (vh / 2) / Math.tan(THREE.MathUtils.degToRad(camera.fov / 2));  // 1 unit == 1 CSS px at z=0
+    camera.near = camera.position.z * 0.2; camera.far = camera.position.z * 3;
+    camera.updateProjectionMatrix();
+    requestRender();
+  };
+  const sync = () => {
+    const base = stick.getBoundingClientRect();
+    for (const it of items) {
+      const r = it.el.getBoundingClientRect();
+      const off = r.width < 2 || r.bottom < base.top - 40 || r.top > base.bottom + 40 || r.right < base.left || r.left > base.right;
+      it.mesh.visible = !off;
+      if (off) continue;
+      it.mesh.position.set(r.left - base.left + r.width / 2 - vw / 2, -(r.top - base.top + r.height / 2 - vh / 2), 0);
+      it.mesh.scale.set(r.width, r.height, 1);
+      it.uniforms.uSize.value.set(r.width, r.height);
+    }
+  };
+  const render = () => { sync(); renderer.render(scene, camera); };
+
+  // reduced motion / idle: render on demand
+  let pending = 0;
+  function requestRender() { if (!pending) pending = requestAnimationFrame(() => { pending = 0; render(); }); }
+
+  const ro = new ResizeObserver(resize);
+  ro.observe(stick);
+  cardEls.forEach(c => ro.observe(c));      // filtering / reflow changes card sizes
+  const onScroll = () => { if (!running) requestRender(); };
+  window.addEventListener('scroll', onScroll, { passive: true });
+
+  // ----- interaction (pointer + keyboard focus + tap) -----
+  const local = (it, e) => { const r = it.el.getBoundingClientRect(); it.mouse.set((e.clientX - r.left) / r.width, 1 - (e.clientY - r.top) / r.height); };
+  const handlers = items.map(it => {
+    const h = {
+      enter: e => { it.hover = 1; local(it, e); it.uniforms.uMouse.value.copy(it.mouse); kick(); },
+      move: e => { local(it, e); kick(); },
+      leave: () => { it.hover = 0; kick(); },
+      down: e => { local(it, e); it.uniforms.uMouse.value.copy(it.mouse); it.uniforms.uImpulse.value = reduceMotion ? 0 : 1; kick(); },
+      focusin: () => { it.hover = 1; it.mouse.set(0.5, 0.5); kick(); },
+      focusout: () => { it.hover = 0; kick(); }
+    };
+    it.card.addEventListener('pointerenter', h.enter);
+    it.card.addEventListener('pointermove', h.move);
+    it.card.addEventListener('pointerleave', h.leave);
+    it.card.addEventListener('pointerdown', h.down);
+    it.card.addEventListener('focusin', h.focusin);
+    it.card.addEventListener('focusout', h.focusout);
+    return h;
+  });
+  function kick() {
+    if (reduceMotion) { for (const it of items) { it.uniforms.uHover.value = it.hover * 0.5; it.uniforms.uMouse.value.copy(it.mouse); } }
+    if (!running) requestRender();
+  }
+
+  // ripple once when a card scrolls into view
+  const cardIO = new IntersectionObserver(entries => {
+    for (const en of entries) {
+      const it = items.find(x => x.card === en.target);
+      if (it && en.isIntersecting && !it.seen) { it.seen = true; if (!reduceMotion) { it.uniforms.uMouse.value.set(0.5, 0.35); it.uniforms.uImpulse.value = 0.75; } }
+    }
+  }, { threshold: 0.35 });
+  cardEls.forEach(c => cardIO.observe(c));
+
+  // ----- loop -----
+  let last = performance.now(), visible = true, running = false, t = 0;
+  const frame = now => {
+    const dt = Math.min((now - last) / 1000, 0.1); last = now; t += dt;
+    for (const it of items) {
+      const u = it.uniforms;
+      u.uTime.value += dt * speed;
+      u.uHover.value += (it.hover - u.uHover.value) * Math.min(1, dt * 5);
+      u.uImpulse.value *= Math.exp(-dt * 1.6);
+      u.uMouse.value.lerp(it.mouse, Math.min(1, dt * 8));
+      u.uDrift.value = 0.5 + 0.5 * Math.sin(t * 0.25 + it.uniforms.uTexAspect.value + items.indexOf(it));
+    }
+    render();
+  };
+  const updateLoop = () => {
+    const run = visible && !document.hidden && !reduceMotion;
+    if (run && !running) last = performance.now();
+    running = run;
+    renderer.setAnimationLoop(run ? frame : null);
+    if (!run) requestRender();
+  };
+  const io = new IntersectionObserver(([entry]) => { visible = entry.isIntersecting; updateLoop(); });
+  io.observe(container);
+  document.addEventListener('visibilitychange', updateLoop);
+
+  resize();
+  updateLoop();
+
+  return {
+    refresh: requestRender,
+    destroy() {
+      renderer.setAnimationLoop(null);
+      cancelAnimationFrame(pending);
+      io.disconnect(); cardIO.disconnect(); ro.disconnect();
+      document.removeEventListener('visibilitychange', updateLoop);
+      window.removeEventListener('scroll', onScroll);
+      items.forEach((it, i) => {
+        const h = handlers[i];
+        it.card.removeEventListener('pointerenter', h.enter);
+        it.card.removeEventListener('pointermove', h.move);
+        it.card.removeEventListener('pointerleave', h.leave);
+        it.card.removeEventListener('pointerdown', h.down);
+        it.card.removeEventListener('focusin', h.focusin);
+        it.card.removeEventListener('focusout', h.focusout);
+        it.material.dispose(); it.tex.dispose();
+      });
+      geometry.dispose();
+      renderer.dispose();
+      layer.remove();
+      container.classList.remove('webgl-on');
+      arts.forEach(a => a.remove());
+    }
+  };
+}
+
+const section = document.querySelector('[data-fx]');
+const fx = mount(section);
+
+// Filter chips (plain HTML behaviour; the planes follow the re-flowed cards)
+const chips = [...section.querySelectorAll('.chip')];
+chips.forEach(chip => chip.addEventListener('click', () => {
+  const f = chip.dataset.filter;
+  chips.forEach(c => c.setAttribute('aria-pressed', String(c === chip)));
+  section.querySelectorAll('.card').forEach(card => { card.hidden = f !== 'all' && card.dataset.topic !== f; });
+  fx.refresh && fx.refresh();
+}));
+</script>
+</body>
+</html>

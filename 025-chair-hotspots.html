@@ -1,0 +1,450 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>025 · Hotspot Tour</title>
+<!--
+@title Hotspot Tour
+@category Product Showcase
+@use Furniture product page, the main product view with clickable detail hotspots next to price and options
+@prompt Build a furniture product view in Three.js: a warm stone stage with a procedural oak lounge chair beside a product card with price, swatches and add-to-basket. Model the chair from tapered CylinderGeometry legs and RoundedBoxGeometry rails, armrests and bouclé cushions with canvas wood grain and a bouclé bump map, RoomEnvironment lighting and PCF shadows on a ShadowMaterial floor. Four numbered hotspots are HTML buttons placed from projected 3D anchors that dim when facing away; clicking one turns the chair to its best angle and opens a tooltip (a bottom sheet on phones). Dragging turns the chair (touch-action: pan-y). Make it website-ready: mount it into a container element with a ResizeObserver, cap the pixel ratio, pause rendering when it is off-screen or the tab is hidden, show a still frame for prefers-reduced-motion, and return a destroy() function that cleans everything up. One HTML file, Three.js from a CDN import map, no external assets.
+@tech Projected HTML hotspot buttons with facing test, RoundedBoxGeometry, CanvasTexture wood and bouclé bump maps, ShadowMaterial with PCF shadows, RoomEnvironment PMREM
+@stat 19 meshes, about 9k triangles, 4 hotspots, 1 shadow-casting light
+@controls Click or tap a numbered hotspot to open its detail · Drag the chair to turn it · Fabric and wood swatches restyle the chair and update the price
+-->
+<style>
+  :root { --bg: #e9e4dc; --card: #fffdf9; --ink: #2a2622; --muted: #7b7268; --line: rgba(42,38,34,.13); --accent: #c0582f; }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; background: var(--bg); color: var(--ink); font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+  a { color: inherit; text-decoration: none; }
+  button { font: inherit; color: inherit; }
+
+  .nav { position: absolute; z-index: 3; top: 0; left: 0; right: 0; display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 20px clamp(16px, 4vw, 48px); }
+  .logo { font-family: ui-serif, Georgia, serif; font-size: 22px; letter-spacing: -0.01em; }
+  .links { display: flex; gap: 28px; font-size: 14px; color: var(--muted); }
+  .basket { font-size: 14px; display: flex; gap: 8px; align-items: center; }
+  .basket b { background: var(--ink); color: var(--card); font-size: 11px; border-radius: 999px; padding: 2px 7px; }
+
+  .pdp { position: relative; min-height: 100svh; display: grid; grid-template-columns: 1fr min(400px, 36vw); align-items: center; padding: 84px clamp(16px, 4vw, 48px) 36px; gap: 24px; overflow: hidden; }
+  .stage { position: absolute; inset: 0; background: radial-gradient(120% 70% at 35% 30%, #f3efe9 0%, #ebe6de 55%, #dfd8cd 100%); }
+  .fx { position: absolute; inset: 0; right: calc(min(400px, 36vw) + clamp(16px, 4vw, 48px)); }
+  .fx canvas { display: block; width: 100%; height: 100%; touch-action: pan-y; cursor: grab; }
+  .fx canvas:active { cursor: grabbing; }
+
+  .hot { position: absolute; inset: 0; pointer-events: none; }
+  .hs { position: absolute; left: 0; top: 0; width: 32px; height: 32px; margin: -16px 0 0 -16px; border-radius: 50%; border: 0; background: var(--card); color: var(--ink); font-size: 13px; font-weight: 750; cursor: pointer; pointer-events: auto; box-shadow: 0 4px 14px rgba(42,38,34,.25); transition: opacity .25s, background-color .2s, color .2s; will-change: transform; }
+  .hs::before { content: ""; position: absolute; inset: -6px; border-radius: 50%; border: 2px solid rgba(255,253,249,.9); animation: ping 2.4s ease-out infinite; }
+  .hs[aria-expanded="true"] { background: var(--accent); color: #fff; }
+  .hs.away { opacity: .35; }
+  .hs:focus-visible { outline: 2px solid var(--accent); outline-offset: 4px; }
+  @keyframes ping { 0% { transform: scale(.8); opacity: .9; } 80%, 100% { transform: scale(1.6); opacity: 0; } }
+  @media (prefers-reduced-motion: reduce) { .hs::before { animation: none; opacity: .6; } }
+
+  .tip { position: absolute; left: 0; top: 0; width: 250px; background: var(--card); border-radius: 16px; padding: 16px 18px 16px; box-shadow: 0 18px 40px -12px rgba(42,38,34,.35); pointer-events: auto; opacity: 0; transform: translateY(6px); transition: opacity .2s; visibility: hidden; }
+  .tip.open { opacity: 1; visibility: visible; }
+  .tip h3 { margin: 0 0 6px; font-size: 15px; padding-right: 26px; }
+  .tip p { margin: 0; font-size: 13.5px; line-height: 1.55; color: var(--muted); }
+  .tip .meta { margin-top: 10px; font-size: 12px; font-weight: 650; color: var(--accent); }
+  .tip .x { position: absolute; top: 10px; right: 10px; width: 26px; height: 26px; border-radius: 50%; border: 0; background: rgba(42,38,34,.07); cursor: pointer; font-size: 15px; line-height: 1; }
+
+  .card { position: relative; z-index: 2; grid-column: 2; background: var(--card); border-radius: 24px; padding: clamp(22px, 2.4vw, 32px); box-shadow: 0 30px 60px -30px rgba(42,38,34,.35); }
+  .eyebrow { font-size: 12px; letter-spacing: .16em; text-transform: uppercase; color: var(--accent); font-weight: 700; margin: 0 0 10px; }
+  h1 { font-family: ui-serif, Georgia, serif; font-weight: 500; font-size: clamp(2rem, 3vw, 2.6rem); line-height: 1.05; margin: 0 0 10px; letter-spacing: -0.01em; }
+  .desc { color: var(--muted); font-size: 15px; line-height: 1.6; margin: 0 0 18px; }
+  .price { display: flex; align-items: baseline; gap: 10px; margin: 0 0 20px; }
+  .price strong { font-size: 26px; letter-spacing: -0.02em; }
+  .price span { font-size: 13px; color: var(--muted); }
+  .opt { margin: 0 0 16px; }
+  .opt p { font-size: 13px; color: var(--muted); margin: 0 0 9px; }
+  .opt p b { color: var(--ink); font-weight: 600; }
+  .sw { display: flex; gap: 10px; flex-wrap: wrap; }
+  .sw button { width: 36px; height: 36px; border-radius: 50%; border: 0; padding: 0; cursor: pointer; background: var(--c); box-shadow: inset 0 0 0 1px rgba(0,0,0,.12); position: relative; }
+  .sw.wood button { border-radius: 10px; width: 52px; background: linear-gradient(100deg, var(--c), color-mix(in srgb, var(--c) 70%, #000) 60%, var(--c)); }
+  .sw button[aria-pressed="true"]::after { content: ""; position: absolute; inset: -5px; border-radius: inherit; border: 2px solid var(--ink); }
+  .sw button:focus-visible, .add:focus-visible { outline: 2px solid var(--accent); outline-offset: 4px; }
+  .add { width: 100%; border: 0; background: var(--ink); color: var(--card); font-weight: 650; font-size: 15px; padding: 16px; border-radius: 14px; cursor: pointer; margin: 6px 0 12px; }
+  .ship { font-size: 13px; color: var(--muted); margin: 0; display: flex; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+  .hint { position: absolute; z-index: 2; left: clamp(16px, 4vw, 48px); bottom: 28px; font-size: 13px; color: var(--muted); pointer-events: none; }
+
+  @media (max-width: 900px) {
+    .links { display: none; }
+    .nav { position: relative; }
+    .pdp { display: block; padding: 0; min-height: 0; overflow: visible; }
+    .stage { position: relative; height: 60svh; min-height: 400px; }
+    .fx { right: 0; }
+    .card { margin: -24px 12px 24px; }
+    .hint { position: absolute; top: calc(max(60svh, 400px) - 58px); bottom: auto; }
+    .tip { left: 12px !important; right: 12px; top: auto !important; bottom: 36px; width: auto; transform: none !important; }
+  }
+</style>
+</head>
+<body>
+<nav class="nav" aria-label="Main">
+  <a class="logo" href="#">Aldermoor</a>
+  <div class="links"><a href="#">Living</a><a href="#">Dining</a><a href="#">Bedroom</a><a href="#">Showrooms</a></div>
+  <a class="basket" href="#">Basket <b id="count">0</b></a>
+</nav>
+
+<main class="pdp">
+  <div class="stage">
+    <div class="fx" data-fx></div>
+  </div>
+  <p class="hint">Tap the numbers to explore · drag to turn</p>
+
+  <section class="card" aria-labelledby="pname">
+    <p class="eyebrow">Lounge chair</p>
+    <h1 id="pname">Sundby Lounge Chair</h1>
+    <p class="desc">A low, deep seat on a solid oak frame, made to be read in. Each one is joined by hand in our workshop and takes nine days to finish.</p>
+    <p class="price"><strong id="price">£1,190</strong><span>or £99/mo · 0% APR</span></p>
+    <div class="opt">
+      <p>Fabric · <b id="fabricName">Oat bouclé</b></p>
+      <div class="sw" role="group" aria-label="Fabric">
+        <button style="--c:#e4dccd" data-fabric="0" aria-pressed="true" aria-label="Oat bouclé"></button>
+        <button style="--c:#7f8a63" data-fabric="1" aria-pressed="false" aria-label="Moss bouclé"></button>
+        <button style="--c:#b25b3a" data-fabric="2" aria-pressed="false" aria-label="Rust bouclé"></button>
+        <button style="--c:#4b4a4c" data-fabric="3" aria-pressed="false" aria-label="Charcoal bouclé"></button>
+      </div>
+    </div>
+    <div class="opt">
+      <p>Frame · <b id="woodName">Natural oak</b></p>
+      <div class="sw wood" role="group" aria-label="Frame wood">
+        <button style="--c:#d1aa78" data-wood="0" aria-pressed="true" aria-label="Natural oak"></button>
+        <button style="--c:#7a5a3f" data-wood="1" aria-pressed="false" aria-label="Smoked oak"></button>
+        <button style="--c:#5a3a28" data-wood="2" aria-pressed="false" aria-label="Walnut"></button>
+      </div>
+    </div>
+    <button class="add" id="add">Add to basket</button>
+    <p class="ship"><span>Made to order · 5–6 weeks</span><span>Free white-glove delivery</span></p>
+  </section>
+</main>
+
+<script type="importmap">
+{
+  "imports": {
+    "three": "https://cdn.jsdelivr.net/npm/three@0.186.1/build/three.module.js",
+    "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.186.1/examples/jsm/"
+  }
+}
+</script>
+
+<script type="module">
+import * as THREE from 'three';
+import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
+import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
+
+const FABRICS = [['Oat bouclé', '#e4dccd'], ['Moss bouclé', '#7f8a63'], ['Rust bouclé', '#b25b3a'], ['Charcoal bouclé', '#4b4a4c']];
+const WOODS = [['Natural oak', '#d6ae7b', 1190], ['Smoked oak', '#7a5a3f', 1240], ['Walnut', '#5e3d2a', 1390]];
+const HOTSPOTS = [
+  { title: 'Solid oak frame', text: 'Kiln-dried European oak with mortise-and-tenon joints. No screws, no particle board.', meta: '10-year frame guarantee', pos: [0.345, 0.6, 0.33], normal: [0.6, 0.5, 0.6], yaw: -0.7 },
+  { title: 'Removable bouclé covers', text: 'Zip-off covers in a looped wool blend. Dry-clean them, or order a second set in another color.', meta: '62% wool · 38% cotton', pos: [0.0, 0.47, 0.33], normal: [0, 0.6, 1], yaw: -0.25 },
+  { title: '104° reclined back', text: 'Pitched for reading, not perching. The back cushion is filled with feather-wrapped foam that keeps its shape.', meta: 'Seat depth 58 cm', pos: [0.0, 0.92, -0.33], normal: [0, 0.5, 1], yaw: 0.25 },
+  { title: 'Felt-tipped feet', text: 'Each foot has a replaceable wool felt pad, so it slides over oak floors without a mark.', meta: 'Spare pads included', pos: [-0.345, 0.02, 0.33], normal: [-0.6, 0, 0.8], yaw: 0.55 }
+];
+
+/**
+ * Lounge chair with HTML hotspots.
+ * Usage: const fx = mount(el, { hotspots, fabric: 0, wood: 0 }); fx.setFabric(i); fx.setWood(i); fx.destroy();
+ */
+function mount(container, { hotspots = HOTSPOTS, fabric = 0, wood = 0, sway = 1 } = {}) {
+  const reduceMotion = matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+  const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
+  renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+  renderer.toneMapping = THREE.NeutralToneMapping;
+  renderer.shadowMap.enabled = true;
+  renderer.shadowMap.type = THREE.PCFShadowMap;
+  container.appendChild(renderer.domElement);
+  const canvas = renderer.domElement;
+
+  const scene = new THREE.Scene();
+  const pmrem = new THREE.PMREMGenerator(renderer);
+  const room = new RoomEnvironment();
+  const envTex = pmrem.fromScene(room, 0.04).texture;
+  scene.environment = envTex;
+  scene.environmentIntensity = 0.75;
+  room.dispose(); pmrem.dispose();
+
+  const sun = new THREE.DirectionalLight(0xfff1e0, 2.4);
+  sun.position.set(-1.6, 3.2, 1.8);
+  sun.castShadow = true;
+  sun.shadow.mapSize.set(1024, 1024);
+  Object.assign(sun.shadow.camera, { left: -1.2, right: 1.2, top: 1.2, bottom: -1.2, near: 0.5, far: 8 });
+  sun.shadow.radius = 6; sun.shadow.bias = -0.0006; sun.shadow.normalBias = 0.015;
+  scene.add(sun);
+
+  const camera = new THREE.PerspectiveCamera(30, 1, 0.05, 30);
+
+  // ---------- textures ----------
+  const textures = [];
+  const tex = (w, h, draw, srgb = true) => {
+    const c = document.createElement('canvas'); c.width = w; c.height = h;
+    draw(c.getContext('2d'), w, h);
+    const t = new THREE.CanvasTexture(c);
+    if (srgb) t.colorSpace = THREE.SRGBColorSpace;
+    t.wrapS = t.wrapT = THREE.RepeatWrapping; t.anisotropy = 8;
+    textures.push(t);
+    return t;
+  };
+  const woodTex = tex(256, 512, (g, w, h) => {
+    g.fillStyle = '#f2f2f2'; g.fillRect(0, 0, w, h);
+    for (let i = 0; i < 70; i++) {
+      const x0 = Math.random() * w, a = 2 + Math.random() * 6, f = 0.004 + Math.random() * 0.01;
+      g.strokeStyle = `rgba(70,40,20,${0.05 + Math.random() * 0.12})`; g.lineWidth = 0.6 + Math.random() * 2.2;
+      g.beginPath();
+      for (let y = 0; y <= h; y += 8) { const x = x0 + Math.sin(y * f + i) * a; y ? g.lineTo(x, y) : g.moveTo(x, y); }
+      g.stroke();
+    }
+  });
+  // bouclé: dense little loops. One canvas is the color map, a second (grayscale) the bump map
+  const loops = Array.from({ length: 2600 }, () => [Math.random() * 512, Math.random() * 512, 3 + Math.random() * 5, Math.random()]);
+  const drawLoops = (g, w, h, bump) => {
+    g.fillStyle = bump ? '#606060' : '#e8e8e8'; g.fillRect(0, 0, w, h);
+    for (const [x, y, r, k] of loops) {
+      for (const dx of [-w, 0, w]) for (const dy of [-h, 0, h]) {
+        if (x + dx < -10 || x + dx > w + 10 || y + dy < -10 || y + dy > h + 10) continue;
+        g.lineWidth = bump ? 2.6 : 2;
+        g.strokeStyle = bump ? `rgba(255,255,255,${0.5 + k * 0.5})` : `rgba(${k < .5 ? '255,255,255' : '0,0,0'},${0.06 + k * 0.1})`;
+        g.beginPath(); g.arc(x + dx, y + dy, r, k * 6, k * 6 + 5); g.stroke();
+      }
+    }
+  };
+  const fabricTex = tex(512, 512, (g, w, h) => drawLoops(g, w, h, false));
+  const fabricBump = tex(512, 512, (g, w, h) => drawLoops(g, w, h, true), false);
+  fabricTex.repeat.set(2.2, 2.2); fabricBump.repeat.set(2.2, 2.2);
+  const blobTex = tex(256, 256, (g, w, h) => {
+    const grd = g.createRadialGradient(w / 2, h / 2, 0, w / 2, h / 2, w / 2);
+    grd.addColorStop(0, 'rgba(60,45,30,.5)'); grd.addColorStop(.5, 'rgba(60,45,30,.18)'); grd.addColorStop(1, 'rgba(60,45,30,0)');
+    g.fillStyle = grd; g.fillRect(0, 0, w, h);
+  });
+  blobTex.wrapS = blobTex.wrapT = THREE.ClampToEdgeWrapping;
+
+  // ---------- materials ----------
+  const woodMat = new THREE.MeshPhysicalMaterial({ color: WOODS[wood][1], map: woodTex, roughness: 0.48, clearcoat: 0.25, clearcoatRoughness: 0.4 });
+  const fabricMat = new THREE.MeshPhysicalMaterial({ color: FABRICS[fabric][1], map: fabricTex, bumpMap: fabricBump, bumpScale: 2.2, roughness: 0.95, sheen: 0.6, sheenRoughness: 0.8, sheenColor: new THREE.Color(0xffffff) });
+  const feltMat = new THREE.MeshStandardMaterial({ color: '#3a3532', roughness: 1 });
+
+  // ---------- chair ----------
+  const chair = new THREE.Group();
+  scene.add(chair);
+  const geos = [];
+  const M = (geo, mat, x, y, z, rx = 0, ry = 0, rz = 0) => {
+    if (!geos.includes(geo)) geos.push(geo);
+    const m = new THREE.Mesh(geo, mat);
+    m.position.set(x, y, z); m.rotation.set(rx, ry, rz);
+    m.castShadow = true; m.receiveShadow = true;
+    chair.add(m); return m;
+  };
+  const legGeo = new THREE.CylinderGeometry(0.024, 0.017, 0.6, 24); legGeo.translate(0, 0.3, 0);
+  const backLegGeo = new THREE.CylinderGeometry(0.024, 0.017, 0.94, 24); backLegGeo.translate(0, 0.47, 0);
+  const feltGeo = new THREE.CylinderGeometry(0.017, 0.017, 0.012, 20);
+  const armGeo = new RoundedBoxGeometry(0.075, 0.03, 0.76, 3, 0.012);
+  const railGeo = new RoundedBoxGeometry(0.66, 0.05, 0.03, 3, 0.01);
+  const sideRailGeo = new RoundedBoxGeometry(0.03, 0.05, 0.62, 3, 0.01);
+  const topRailGeo = new RoundedBoxGeometry(0.7, 0.05, 0.03, 3, 0.012);
+  const seatGeo = new RoundedBoxGeometry(0.64, 0.14, 0.62, 6, 0.06);
+  const backGeo = new RoundedBoxGeometry(0.62, 0.44, 0.13, 6, 0.06);
+
+  const BX = 0.345, FZ = 0.31, BZ = -0.27;
+  [-1, 1].forEach(s => {
+    M(legGeo, woodMat, s * BX, 0.012, FZ);                         // front legs
+    M(backLegGeo, woodMat, s * BX, 0.012, BZ, -0.2);                 // back legs lean back
+    M(feltGeo, feltMat, s * BX, 0.006, FZ);
+    M(feltGeo, feltMat, s * BX, 0.006, BZ);
+    M(armGeo, woodMat, s * BX, 0.625, 0.0, 0.035);                   // armrests
+    M(sideRailGeo, woodMat, s * BX, 0.27, 0.02);                     // seat side rails
+  });
+  M(railGeo, woodMat, 0, 0.27, FZ);                                  // front seat rail
+  M(railGeo, woodMat, 0, 0.27, BZ - 0.02);                           // back seat rail
+  M(topRailGeo, woodMat, 0, 0.93, BZ - 0.19, -0.2);                  // back top rail
+  M(seatGeo, fabricMat, 0, 0.37, 0.03);
+  M(backGeo, fabricMat, 0, 0.66, BZ - 0.06, -0.24);
+
+  // floor: real shadow + soft contact blob
+  const floorGeo = new THREE.PlaneGeometry(6, 6);
+  const shadowMat = new THREE.ShadowMaterial({ color: 0x3c2d1e, opacity: 0.32 });
+  const floor = new THREE.Mesh(floorGeo, shadowMat);
+  floor.rotation.x = -Math.PI / 2; floor.receiveShadow = true;
+  scene.add(floor);
+  const blobGeo = new THREE.PlaneGeometry(1, 1);
+  const blobMat = new THREE.MeshBasicMaterial({ map: blobTex, transparent: true, depthWrite: false, toneMapped: false });
+  const blob = new THREE.Mesh(blobGeo, blobMat);
+  blob.rotation.x = -Math.PI / 2; blob.position.y = 0.002; blob.scale.set(1.3, 1.25, 1);
+  chair.add(blob);
+
+  // ---------- hotspots (HTML buttons over the canvas) ----------
+  const layer = document.createElement('div'); layer.className = 'hot';
+  container.appendChild(layer);
+  const tip = document.createElement('div'); tip.className = 'tip'; tip.setAttribute('role', 'dialog'); tip.id = 'hs-tip';
+  tip.innerHTML = '<button class="x" aria-label="Close">×</button><h3></h3><p></p><div class="meta"></div>';
+  layer.appendChild(tip);
+  const spots = hotspots.map((h, i) => {
+    const b = document.createElement('button');
+    b.className = 'hs'; b.type = 'button'; b.textContent = i + 1;
+    b.setAttribute('aria-label', `Detail ${i + 1}: ${h.title}`);
+    b.setAttribute('aria-expanded', 'false'); b.setAttribute('aria-controls', 'hs-tip');
+    layer.appendChild(b);
+    return { ...h, el: b, p: new THREE.Vector3(...h.pos), n: new THREE.Vector3(...h.normal).normalize(), sx: 0, sy: 0, facing: true };
+  });
+
+  let active = -1;
+  const open = i => {
+    if (active === i) { close(); return; }
+    active = i;
+    spots.forEach((s, k) => s.el.setAttribute('aria-expanded', String(k === i)));
+    const s = spots[i];
+    tip.querySelector('h3').textContent = s.title;
+    tip.querySelector('p').textContent = s.text;
+    tip.querySelector('.meta').textContent = s.meta;
+    tip.classList.add('open');
+    focusYaw = s.yaw;
+    if (!running) { yawOffset = focusYaw - idleYaw(time); pose(); render(); }
+  };
+  const close = () => {
+    if (active < 0) return;
+    spots[active].el.setAttribute('aria-expanded', 'false');
+    active = -1; focusYaw = null;
+    tip.classList.remove('open');
+  };
+  const onSpot = e => { const i = spots.findIndex(s => s.el === e.currentTarget); open(i); };
+  spots.forEach(s => s.el.addEventListener('click', onSpot));
+  const closeBtn = tip.querySelector('.x');
+  const onClose = () => { const a = active; close(); if (a >= 0) spots[a].el.focus(); };
+  closeBtn.addEventListener('click', onClose);
+  const onKey = e => { if (e.key === 'Escape' && active >= 0) onClose(); };
+  document.addEventListener('keydown', onKey);
+
+  const v = new THREE.Vector3(), nW = new THREE.Vector3(), toCam = new THREE.Vector3();
+  let cw = 1, ch = 1, tipW = 250, tipH = 140;
+  const sheet = matchMedia('(max-width: 900px)');   // matches the CSS breakpoint where the tooltip becomes a bottom sheet
+  const placeSpots = () => {
+    for (const s of spots) {
+      v.copy(s.p).applyMatrix4(chair.matrixWorld);
+      nW.copy(s.n).applyQuaternion(chair.quaternion);
+      toCam.copy(camera.position).sub(v).normalize();
+      const facing = nW.dot(toCam) > 0.05;
+      if (facing !== s.facing) { s.facing = facing; s.el.classList.toggle('away', !facing); }
+      v.project(camera);
+      s.sx = (v.x * 0.5 + 0.5) * cw; s.sy = (-v.y * 0.5 + 0.5) * ch;
+      s.el.style.transform = `translate(${s.sx.toFixed(1)}px, ${s.sy.toFixed(1)}px)`;
+    }
+    if (active >= 0 && !sheet.matches) {
+      const s = spots[active];
+      const right = s.sx < cw * 0.55;
+      const x = THREE.MathUtils.clamp(right ? s.sx + 30 : s.sx - 30 - tipW, 8, cw - tipW - 8);
+      const y = THREE.MathUtils.clamp(s.sy - tipH / 2, 70, ch - tipH - 8);
+      tip.style.transform = `translate(${x.toFixed(1)}px, ${y.toFixed(1)}px)`;
+    }
+  };
+
+  // ---------- pose ----------
+  let time = 0, yawOffset = 0, focusYaw = null, dragging = false;
+  const idleYaw = t => -0.5 + (reduceMotion ? 0 : Math.sin(t * 0.3) * 0.42 * sway);
+  const wrap = a => Math.atan2(Math.sin(a), Math.cos(a));
+  const pose = () => { chair.rotation.y = idleYaw(time) + yawOffset; chair.updateMatrixWorld(); };
+
+  const render = () => { renderer.render(scene, camera); placeSpots(); };
+  let running = false;
+
+  // colors ease toward their targets
+  const fabricGoal = new THREE.Color(FABRICS[fabric][1]), woodGoal = new THREE.Color(WOODS[wood][1]);
+  const setFabric = i => { fabricGoal.set(FABRICS[i][1]); if (!running) { fabricMat.color.copy(fabricGoal); render(); } };
+  const setWood = i => { woodGoal.set(WOODS[i][1]); if (!running) { woodMat.color.copy(woodGoal); render(); } };
+
+  // ---------- drag (canvas only) ----------
+  let lastX = 0;
+  const down = e => { dragging = true; lastX = e.clientX; canvas.setPointerCapture(e.pointerId); };
+  const move = e => {
+    if (!dragging) return;
+    yawOffset += (e.clientX - lastX) * 0.01; lastX = e.clientX;
+    if (focusYaw !== null) focusYaw = wrap(idleYaw(time) + yawOffset);
+    if (!running) { pose(); render(); }
+  };
+  const up = e => { dragging = false; if (canvas.hasPointerCapture(e.pointerId)) canvas.releasePointerCapture(e.pointerId); };
+  canvas.addEventListener('pointerdown', down);
+  canvas.addEventListener('pointermove', move);
+  canvas.addEventListener('pointerup', up);
+  canvas.addEventListener('pointercancel', up);
+
+  // ---------- size / loop ----------
+  const resize = () => {
+    cw = Math.max(1, container.clientWidth); ch = Math.max(1, container.clientHeight);
+    renderer.setSize(cw, ch, false);
+    camera.aspect = cw / ch;
+    const vf = THREE.MathUtils.degToRad(camera.fov), tv = Math.tan(vf / 2);
+    const fitH = 1.75, fitW = 1.75;
+    const dist = Math.max(fitH / 2 / tv, fitW / 2 / (tv * camera.aspect));
+    camera.position.set(0, 0.45 + dist * 0.34, dist);
+    camera.lookAt(0, 0.43, 0);
+    camera.updateProjectionMatrix();
+    tipW = tip.offsetWidth || 250; tipH = tip.offsetHeight || 140;
+    pose(); render();
+  };
+  const ro = new ResizeObserver(resize);
+  ro.observe(container);
+
+  let last = performance.now(), visible = true;
+  const frame = now => {
+    const dt = Math.min((now - last) / 1000, 0.1); last = now;
+    if (focusYaw === null) { if (!dragging) time += dt; }
+    else if (!dragging) {
+      const want = wrap(focusYaw - idleYaw(time)), d = wrap(want - yawOffset);
+      yawOffset += d * Math.min(1, dt * 3.5);
+    }
+    const k = Math.min(1, dt * 5);
+    fabricMat.color.lerp(fabricGoal, k); woodMat.color.lerp(woodGoal, k);
+    if (active >= 0) { tipW = tip.offsetWidth; tipH = tip.offsetHeight; }
+    pose();
+    render();
+  };
+  const updateLoop = () => {
+    running = visible && !document.hidden && !reduceMotion;
+    if (running) last = performance.now();
+    renderer.setAnimationLoop(running ? frame : null);
+  };
+  const io = new IntersectionObserver(([entry]) => { visible = entry.isIntersecting; updateLoop(); });
+  io.observe(container);
+  document.addEventListener('visibilitychange', updateLoop);
+
+  resize();
+  updateLoop();
+
+  return {
+    setFabric, setWood, open, close,
+    destroy() {
+      renderer.setAnimationLoop(null);
+      io.disconnect(); ro.disconnect();
+      document.removeEventListener('visibilitychange', updateLoop);
+      document.removeEventListener('keydown', onKey);
+      canvas.removeEventListener('pointerdown', down);
+      canvas.removeEventListener('pointermove', move);
+      canvas.removeEventListener('pointerup', up);
+      canvas.removeEventListener('pointercancel', up);
+      spots.forEach(s => s.el.removeEventListener('click', onSpot));
+      closeBtn.removeEventListener('click', onClose);
+      geos.forEach(g => g.dispose()); floorGeo.dispose(); blobGeo.dispose();
+      [woodMat, fabricMat, feltMat, shadowMat, blobMat].forEach(m => m.dispose());
+      textures.forEach(t => t.dispose()); envTex.dispose();
+      renderer.dispose();
+      canvas.remove(); layer.remove();
+    }
+  };
+}
+
+const fx = mount(document.querySelector('[data-fx]'));
+const $ = id => document.getElementById(id);
+const press = (sel, btn) => document.querySelectorAll(sel).forEach(b => b.setAttribute('aria-pressed', String(b === btn)));
+document.querySelectorAll('[data-fabric]').forEach(b => b.addEventListener('click', () => {
+  press('[data-fabric]', b); const i = +b.dataset.fabric;
+  $('fabricName').textContent = FABRICS[i][0]; fx.setFabric(i);
+}));
+document.querySelectorAll('[data-wood]').forEach(b => b.addEventListener('click', () => {
+  press('[data-wood]', b); const i = +b.dataset.wood;
+  $('woodName').textContent = WOODS[i][0]; $('price').textContent = '£' + WOODS[i][2].toLocaleString('en-GB');
+  fx.setWood(i);
+}));
+let n = 0;
+$('add').addEventListener('click', () => { $('count').textContent = ++n; $('add').textContent = 'Added to basket ✓'; });
+</script>
+</body>
+</html>

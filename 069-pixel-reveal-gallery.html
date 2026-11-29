@@ -1,0 +1,411 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>069 · Pixel Reveal</title>
+<!--
+@title Pixel Reveal
+@category Cards & Galleries
+@use Design studio "selected projects" page, project images resolve from pixel blocks as they scroll into view
+@prompt Build a "selected projects" grid for a design studio where every project image is a Three.js plane that resolves from pixel blocks as it scrolls into view. Planes in one sticky canvas are placed from each image slot's getBoundingClientRect under a camera where one unit is one CSS pixel. A ShaderMaterial cover-fits a CanvasTexture; when an IntersectionObserver fires, 64-pixel blocks pop in with an accent-blue flash, then halve step by step down to sharp pixels while colour quantisation relaxes. Hover or focus adds a pixel lens. Canvas-painted images stand in for the real case studies and remain the no-WebGL fallback. Make it website-ready: mount it into a container element with a ResizeObserver, cap the pixel ratio, pause rendering when it is off-screen or the tab is hidden, show a still frame for prefers-reduced-motion, and return a destroy() function that cleans everything up. One HTML file, Three.js from a CDN import map, no external assets.
+@tech DOM-synced planes via getBoundingClientRect, stepped pixelation ShaderMaterial, IntersectionObserver-driven reveal, colour quantisation, pointer mosaic lens
+@stat 8 planes x 4 vertices, 8 draw calls, 1 canvas
+@controls Scroll to reveal each project · Hover or focus a project for the pixel lens · Replay button re-runs the reveal
+-->
+<style>
+  :root { --bg: #f7f7f5; --ink: #0c0c0d; --muted: #6a6a70; --accent: #2b3bff; --slot: #e6e6e2; --line: rgba(12,12,13,.12); }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; background: var(--bg); color: var(--ink); font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+  a { color: inherit; text-decoration: none; }
+  button { font: inherit; color: inherit; }
+
+  .nav { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 22px clamp(16px, 4vw, 48px); max-width: 1360px; margin: 0 auto; }
+  .logo { font-weight: 800; font-size: 19px; letter-spacing: -0.03em; display: flex; align-items: center; gap: 8px; }
+  .logo i { display: grid; grid-template-columns: repeat(2, 7px); gap: 2px; }
+  .logo i b { width: 7px; height: 7px; background: var(--ink); display: block; }
+  .logo i b:nth-child(2) { background: var(--accent); }
+  .links { display: flex; gap: 26px; font-size: 14px; color: var(--muted); }
+  .links a:hover, .links a[aria-current] { color: var(--ink); }
+  .talk { font-size: 14px; font-weight: 600; padding: 10px 16px; border-radius: 999px; background: var(--ink); color: var(--bg); }
+
+  .work { position: relative; max-width: 1360px; margin: 0 auto; padding: 24px clamp(16px, 4vw, 48px) 96px; }
+  .intro { display: grid; grid-template-columns: minmax(0, 1.4fr) minmax(0, 1fr); gap: 20px 56px; align-items: end; margin-bottom: 48px; }
+  .eyebrow { font-family: ui-monospace, Menlo, Consolas, monospace; font-size: 13px; color: var(--accent); margin: 0 0 16px; }
+  h1 { font-size: clamp(2.6rem, 6.8vw, 6rem); line-height: .92; letter-spacing: -0.055em; margin: 0; font-weight: 800; }
+  .intro p { margin: 0 0 8px; color: var(--muted); line-height: 1.6; max-width: 42ch; }
+  .meta-row { display: flex; gap: 12px; align-items: center; flex-wrap: wrap; font-size: 14px; }
+  .meta-row button { border: 1px solid var(--line); background: transparent; border-radius: 999px; padding: 8px 14px; cursor: pointer; font-weight: 600; }
+
+  .grid { display: grid; grid-template-columns: repeat(12, minmax(0, 1fr)); gap: 56px 28px; align-items: start; }
+  .p { grid-column: span 6; }
+  .p.w7 { grid-column: span 7; } .p.w5 { grid-column: span 5; } .p.w4 { grid-column: span 4; } .p.w12 { grid-column: span 12; }
+  .p.drop { margin-top: 96px; }
+  .p a { display: block; border-radius: 6px; }
+  .slot { position: relative; border-radius: 4px; overflow: hidden; background: var(--slot); margin-bottom: 14px; }
+  .slot canvas { display: block; width: 100%; height: 100%; }
+  .webgl-on .slot canvas { opacity: 0; }
+  .r43 { aspect-ratio: 4 / 3; } .r45 { aspect-ratio: 4 / 5; } .r11 { aspect-ratio: 1 / 1; } .r219 { aspect-ratio: 21 / 9; }
+  .cap { display: flex; justify-content: space-between; gap: 16px; align-items: baseline; }
+  .cap h2 { margin: 0; font-size: 1.15rem; letter-spacing: -0.02em; font-weight: 700; }
+  .cap span { font-size: 13px; color: var(--muted); white-space: nowrap; }
+  .cap small { font-family: ui-monospace, Menlo, Consolas, monospace; color: var(--accent); margin-right: 10px; font-size: 12px; }
+  .p a:focus-visible, button:focus-visible, .talk:focus-visible { outline: 2px solid var(--accent); outline-offset: 4px; }
+
+  .end { margin-top: 80px; display: flex; justify-content: space-between; align-items: center; gap: 20px; flex-wrap: wrap; border-top: 1px solid var(--line); padding-top: 28px; }
+  .end p { margin: 0; font-size: clamp(1.4rem, 3vw, 2.2rem); letter-spacing: -0.03em; font-weight: 700; max-width: 22ch; }
+  .end a { font-weight: 600; border-bottom: 2px solid var(--accent); padding-bottom: 2px; }
+
+  @media (max-width: 900px) { .intro { grid-template-columns: 1fr; } .p, .p.w7, .p.w5, .p.w4 { grid-column: span 6; } .p.drop { margin-top: 0; } }
+  @media (max-width: 640px) { .links { display: none; } .grid { grid-template-columns: minmax(0, 1fr); gap: 40px; } .p, .p.w7, .p.w5, .p.w4, .p.w12 { grid-column: 1 / -1; } .r219 { aspect-ratio: 4 / 3; } }
+</style>
+</head>
+<body>
+<nav class="nav" aria-label="Main">
+  <a class="logo" href="#"><i aria-hidden="true"><b></b><b></b><b></b><b></b></i>Blockhaus</a>
+  <div class="links"><a href="#" aria-current="page">Work</a><a href="#">Services</a><a href="#">Studio</a><a href="#">Notes</a></div>
+  <a class="talk" href="#">Start a project</a>
+</nav>
+
+<section class="work" data-fx aria-labelledby="work-title">
+  <div class="intro">
+    <div>
+      <p class="eyebrow">[ selected projects 2023–2026 ]</p>
+      <h1 id="work-title">Work that holds up at every size.</h1>
+    </div>
+    <div>
+      <p>Blockhaus is a nine-person design studio in Rotterdam. We build identities, products and spaces for companies that plan to be around for a while.</p>
+      <div class="meta-row"><span>8 of 64 projects</span><button type="button" id="replay">Replay reveal</button></div>
+    </div>
+  </div>
+
+  <div class="grid">
+    <article class="p w7"><a href="#"><div class="slot r43" role="img" aria-label="Northwind Bank identity: white N monogram on a deep blue grid"></div>
+      <div class="cap"><h2><small>01</small>Northwind Bank</h2><span>Identity · 2026</span></div></a></article>
+    <article class="p w5 drop"><a href="#"><div class="slot r45" role="img" aria-label="Fieldcraft Coffee packaging: three coffee bags on mustard"></div>
+      <div class="cap"><h2><small>02</small>Fieldcraft Coffee</h2><span>Packaging · 2025</span></div></a></article>
+    <article class="p w5"><a href="#"><div class="slot r11" role="img" aria-label="Orbit app: phone showing a habit tracker on a pink gradient"></div>
+      <div class="cap"><h2><small>03</small>Orbit</h2><span>Product · iOS · 2025</span></div></a></article>
+    <article class="p w7"><a href="#"><div class="slot r43" role="img" aria-label="Atlas Type Festival poster: huge red letters on black"></div>
+      <div class="cap"><h2><small>04</small>Atlas Type Festival</h2><span>Poster series · 2025</span></div></a></article>
+    <article class="p w4"><a href="#"><div class="slot r45" role="img" aria-label="Lumen identity: pastel isometric cubes"></div>
+      <div class="cap"><h2><small>05</small>Lumen</h2><span>3D identity · 2024</span></div></a></article>
+    <article class="p w4 drop"><a href="#"><div class="slot r45" role="img" aria-label="Soma Clinic wayfinding: white arrows and room numbers on green"></div>
+      <div class="cap"><h2><small>06</small>Soma Clinic</h2><span>Wayfinding · 2024</span></div></a></article>
+    <article class="p w4"><a href="#"><div class="slot r45" role="img" aria-label="Kite Studio motion reel: flowing orange lines on near-black"></div>
+      <div class="cap"><h2><small>07</small>Kite Studio</h2><span>Motion · 2024</span></div></a></article>
+    <article class="p w12"><a href="#"><div class="slot r219" role="img" aria-label="Harbor Museum exhibition: terracotta arches and suns"></div>
+      <div class="cap"><h2><small>08</small>Harbor Museum — “Salt &amp; Iron”</h2><span>Exhibition design · 2023</span></div></a></article>
+  </div>
+
+  <div class="end"><p>Have something that needs to last?</p><a href="#">See all 64 projects →</a></div>
+</section>
+
+<script type="importmap">
+{
+  "imports": {
+    "three": "https://cdn.jsdelivr.net/npm/three@0.186.1/build/three.module.js",
+    "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.186.1/examples/jsm/"
+  }
+}
+</script>
+
+<script type="module">
+import * as THREE from 'three';
+
+/* ---------- Project image generator (stand-ins for the studio's real case-study images) ---------- */
+function rng(seed) { let a = seed >>> 0; return () => { a = (a + 0x6D2B79F5) | 0; let t = Math.imul(a ^ (a >>> 15), 1 | a); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; }; }
+const SANS = 'system-ui, -apple-system, "Segoe UI", Roboto, sans-serif', MONO = 'ui-monospace, Menlo, Consolas, monospace';
+const ARTS = [
+  (g, W, H, r) => { // Northwind Bank
+    const lg = g.createLinearGradient(0, 0, W, H); lg.addColorStop(0, '#0b2a8f'); lg.addColorStop(1, '#0a1240'); g.fillStyle = lg; g.fillRect(0, 0, W, H);
+    g.strokeStyle = 'rgba(255,255,255,.08)'; g.lineWidth = 1; for (let x = 0; x < W; x += 40) { g.beginPath(); g.moveTo(x, 0); g.lineTo(x, H); g.stroke(); } for (let y = 0; y < H; y += 40) { g.beginPath(); g.moveTo(0, y); g.lineTo(W, y); g.stroke(); }
+    const s = H * .5, x0 = W * .5 - s * .45, y0 = H * .25;
+    g.fillStyle = '#ffffff'; g.fillRect(x0, y0, s * .2, s); g.fillRect(x0 + s * .7, y0, s * .2, s);
+    g.beginPath(); g.moveTo(x0, y0); g.lineTo(x0 + s * .2, y0); g.lineTo(x0 + s * .9, y0 + s); g.lineTo(x0 + s * .7, y0 + s); g.fill();
+    g.fillStyle = '#5ee0ff'; g.beginPath(); g.arc(x0 + s * 1.1, y0 + s * .1, s * .07, 0, 7); g.fill();
+    g.fillStyle = 'rgba(255,255,255,.85)'; g.font = `600 ${H * .035}px ${MONO}`; g.fillText('NORTHWIND — BRAND SYSTEM 2.0', W * .05, H * .92);
+  },
+  (g, W, H, r) => { // Fieldcraft coffee bags
+    g.fillStyle = '#e8b631'; g.fillRect(0, 0, W, H);
+    g.fillStyle = 'rgba(0,0,0,.06)'; g.fillRect(0, H * .78, W, H);
+    [['#1f3b2c', .22, .95], ['#f3ead7', .5, 1.08], ['#b84a2a', .78, .95]].forEach(([col, x, sc]) => {
+      const w = W * .27 * sc, h = H * .46 * sc, cx = W * x, by = H * .8;
+      g.fillStyle = 'rgba(0,0,0,.18)'; g.beginPath(); g.ellipse(cx + 8, by + 4, w * .55, h * .04, 0, 0, 7); g.fill();
+      g.fillStyle = col; g.beginPath(); g.moveTo(cx - w / 2, by); g.lineTo(cx - w * .46, by - h); g.lineTo(cx + w * .46, by - h); g.lineTo(cx + w / 2, by); g.fill();
+      g.fillStyle = 'rgba(0,0,0,.15)'; g.fillRect(cx + w * .2, by - h, w * .26, h);
+      g.fillStyle = col === '#f3ead7' ? '#1f3b2c' : '#f3ead7'; g.fillRect(cx - w * .34, by - h * .62, w * .68, h * .3);
+      g.fillStyle = col; g.font = `800 ${w * .12}px ${SANS}`; g.textAlign = 'center'; g.fillText('FIELD', cx, by - h * .47); g.font = `500 ${w * .07}px ${MONO}`; g.fillText('CRAFT · 250g', cx, by - h * .38); g.textAlign = 'left';
+      g.fillStyle = 'rgba(255,255,255,.2)'; g.fillRect(cx - w * .46, by - h, w * .92, h * .05);
+    });
+  },
+  (g, W, H, r) => { // Orbit app
+    const lg = g.createLinearGradient(0, 0, W, H); lg.addColorStop(0, '#ffb3c7'); lg.addColorStop(1, '#ff6a8e'); g.fillStyle = lg; g.fillRect(0, 0, W, H);
+    g.fillStyle = 'rgba(255,255,255,.25)'; g.beginPath(); g.arc(W * .8, H * .2, W * .25, 0, 7); g.fill();
+    const pw = W * .36, ph = pw * 2.05, px = W / 2 - pw / 2, py = H / 2 - ph / 2;
+    g.save(); g.translate(W / 2, H / 2); g.rotate(-.12); g.translate(-W / 2, -H / 2);
+    g.fillStyle = 'rgba(80,0,30,.25)'; g.beginPath(); g.roundRect(px + 18, py + 24, pw, ph, pw * .16); g.fill();
+    g.fillStyle = '#111'; g.beginPath(); g.roundRect(px, py, pw, ph, pw * .16); g.fill();
+    g.fillStyle = '#fbf7f4'; g.beginPath(); g.roundRect(px + pw * .05, py + pw * .05, pw * .9, ph - pw * .1, pw * .12); g.fill();
+    g.fillStyle = '#111'; g.font = `800 ${pw * .1}px ${SANS}`; g.fillText('Today', px + pw * .12, py + pw * .32);
+    const cx = px + pw / 2, cy = py + ph * .36, rr = pw * .26;
+    g.lineWidth = pw * .06; g.strokeStyle = '#f2e3e8'; g.beginPath(); g.arc(cx, cy, rr, 0, 7); g.stroke();
+    g.strokeStyle = '#ff4f7b'; g.lineCap = 'round'; g.beginPath(); g.arc(cx, cy, rr, -Math.PI / 2, Math.PI * 1.1); g.stroke(); g.lineCap = 'butt';
+    g.fillStyle = '#111'; g.font = `800 ${pw * .11}px ${SANS}`; g.textAlign = 'center'; g.fillText('80%', cx, cy + pw * .04); g.textAlign = 'left';
+    ['Read 20 pages', 'Walk 6,000 steps', 'No phone after 10'].forEach((t, k) => { const y = py + ph * (.58 + k * .11); g.fillStyle = '#f2e3e8'; g.beginPath(); g.roundRect(px + pw * .1, y, pw * .8, ph * .08, pw * .04); g.fill(); g.fillStyle = k < 2 ? '#ff4f7b' : '#d9c6cd'; g.beginPath(); g.arc(px + pw * .18, y + ph * .04, pw * .035, 0, 7); g.fill(); g.fillStyle = '#333'; g.font = `500 ${pw * .055}px ${SANS}`; g.fillText(t, px + pw * .26, y + ph * .052); });
+    g.restore();
+  },
+  (g, W, H, r) => { // Atlas type festival
+    g.fillStyle = '#0d0d0d'; g.fillRect(0, 0, W, H);
+    g.fillStyle = '#ff3b2f'; g.font = `900 ${H * .78}px ${SANS}`; g.textBaseline = 'alphabetic'; g.fillText('Aa', -W * .02, H * .82);
+    g.fillStyle = '#f2f2f2'; g.font = `800 ${H * .07}px ${SANS}`; g.fillText('ATLAS', W * .62, H * .16); g.fillText('TYPE', W * .62, H * .24); g.fillText('FEST', W * .62, H * .32);
+    g.font = `500 ${H * .03}px ${MONO}`; g.fillStyle = '#9a9a9a'; ['12–14 JUNE 2025', 'ROTTERDAM', '40 SPEAKERS', '3 STAGES'].forEach((t, k) => g.fillText(t, W * .62, H * (.45 + k * .055)));
+    g.fillStyle = '#ff3b2f'; g.fillRect(W * .62, H * .38, W * .3, H * .012);
+  },
+  (g, W, H, r) => { // Lumen isometric cubes
+    g.fillStyle = '#efe9ff'; g.fillRect(0, 0, W, H);
+    const s = W * .11, cube = (x, y, c1, c2, c3) => {
+      g.fillStyle = c1; g.beginPath(); g.moveTo(x, y); g.lineTo(x + s, y - s * .58); g.lineTo(x + s * 2, y); g.lineTo(x + s, y + s * .58); g.fill();
+      g.fillStyle = c2; g.beginPath(); g.moveTo(x, y); g.lineTo(x + s, y + s * .58); g.lineTo(x + s, y + s * 1.73); g.lineTo(x, y + s * 1.15); g.fill();
+      g.fillStyle = c3; g.beginPath(); g.moveTo(x + s * 2, y); g.lineTo(x + s, y + s * .58); g.lineTo(x + s, y + s * 1.73); g.lineTo(x + s * 2, y + s * 1.15); g.fill(); };
+    const P = [['#ffffff', '#c9b8ff', '#9f88ff'], ['#fff6d6', '#ffd36b', '#f2b33d'], ['#e2fff4', '#8ef0cc', '#4fd1a5'], ['#ffe4ef', '#ff9ec3', '#f2709f']];
+    const layout = [[1, 0, 2], [0, 1, 1], [2, 1, 1], [1, 2, 0], [1, 1, 1], [0, 2, 0], [2, 2, 0], [1, 1, 2]];
+    layout.sort((a, b) => (a[0] + a[1]) - (b[0] + b[1]) || a[2] - b[2]).forEach(([i, j, k], n) => { const x = W * .5 - s + (i - j) * s, y = H * .42 + (i + j) * s * .58 - k * s * 1.15; cube(x, y, ...P[n % 4]); });
+    g.fillStyle = '#3a2d7a'; g.font = `800 ${W * .07}px ${SANS}`; g.fillText('lumen', W * .07, H * .12);
+  },
+  (g, W, H, r) => { // Soma clinic wayfinding
+    g.fillStyle = '#1e6b4f'; g.fillRect(0, 0, W, H);
+    g.fillStyle = 'rgba(255,255,255,.06)'; g.fillRect(0, H * .66, W, H);
+    const sign = (y, num, label, dir) => {
+      g.fillStyle = '#ffffff'; g.font = `800 ${W * .14}px ${SANS}`; g.fillText(num, W * .1, y);
+      g.font = `500 ${W * .05}px ${SANS}`; g.fillText(label, W * .1, y + W * .08);
+      g.lineWidth = W * .025; g.strokeStyle = '#c8f56a'; g.lineCap = 'round'; g.lineJoin = 'round'; g.beginPath();
+      const ax = W * .78, ay = y - W * .05; if (dir > 0) { g.moveTo(ax - W * .1, ay); g.lineTo(ax + W * .06, ay); g.moveTo(ax, ay - W * .06); g.lineTo(ax + W * .06, ay); g.lineTo(ax, ay + W * .06); } else { g.moveTo(ax, ay + W * .08); g.lineTo(ax, ay - W * .08); g.moveTo(ax - W * .06, ay - W * .02); g.lineTo(ax, ay - W * .08); g.lineTo(ax + W * .06, ay - W * .02); } g.stroke(); };
+    sign(H * .24, '2.14', 'Physiotherapy', 1); sign(H * .5, '2.20', 'Imaging', -1); sign(H * .76, '2.31', 'Pharmacy', 1);
+    g.fillStyle = 'rgba(255,255,255,.3)'; g.fillRect(W * .1, H * .345, W * .8, 2); g.fillRect(W * .1, H * .605, W * .8, 2);
+  },
+  (g, W, H, r) => { // Kite studio flow lines
+    g.fillStyle = '#101014'; g.fillRect(0, 0, W, H);
+    for (let k = 0; k < 160; k++) {
+      let x = r() * W, y = r() * H; g.strokeStyle = k % 9 === 0 ? '#ffffff' : `rgba(255,${120 + (r() * 80 | 0)},40,${.35 + r() * .5})`; g.lineWidth = .8 + r() * 1.8; g.beginPath(); g.moveTo(x, y);
+      for (let s = 0; s < 60; s++) { const a = Math.sin(x * .006) * 2 + Math.cos(y * .008) * 1.5; x += Math.cos(a) * 6; y += Math.sin(a) * 6; g.lineTo(x, y); } g.stroke();
+    }
+    g.fillStyle = '#ffffff'; g.font = `700 ${W * .06}px ${SANS}`; g.fillText('KITE / REEL 24', W * .07, H * .93);
+  },
+  (g, W, H, r) => { // Harbor museum
+    g.fillStyle = '#f0e2d0'; g.fillRect(0, 0, W, H);
+    const n = 7;
+    for (let k = 0; k < n; k++) { const aw = W / n * .7, x = W / n * (k + .5), top = H * (.26 + (k % 2) * .06); g.fillStyle = ['#b6532e', '#d27a4b', '#8a3a22', '#e3a372'][k % 4]; g.beginPath(); g.moveTo(x - aw / 2, H); g.lineTo(x - aw / 2, top + aw / 2); g.arc(x, top + aw / 2, aw / 2, Math.PI, 0); g.lineTo(x + aw / 2, H); g.fill(); }
+    g.fillStyle = '#f7d27a'; g.beginPath(); g.arc(W * .5, H * .2, H * .09, 0, 7); g.fill();
+    g.fillStyle = '#2e1a12'; g.font = `800 ${H * .09}px ${SANS}`; g.fillText('SALT & IRON', W * .04, H * .14);
+    g.font = `500 ${H * .04}px ${MONO}`; g.fillText('HARBOR MUSEUM · 2023', W * .04, H * .21);
+  }
+];
+function paintProject(i, ratio) {
+  const W = 1000, H = Math.round(W / ratio);
+  const c = document.createElement('canvas'); c.width = W; c.height = H;
+  const g = c.getContext('2d'), r = rng(600 + i * 37);
+  ARTS[i](g, W, H, r);
+  const img = g.getImageData(0, 0, W, H), d = img.data;
+  for (let p = 0; p < d.length; p += 4) { const n = (r() - .5) * 10; d[p] += n; d[p + 1] += n; d[p + 2] += n; }
+  g.putImageData(img, 0, 0);
+  return c;
+}
+
+/**
+ * Pixel-reveal planes synced to HTML image slots.
+ * Usage: const fx = mount(sectionEl, { slots: '.slot', duration, accent }); fx.replay(); later fx.destroy();
+ */
+function mount(container, { slots = '.slot', duration = 1.7, accent = '#2b3bff', slotColor = '#e6e6e2', lens = 110 } = {}) {
+  const reduceMotion = matchMedia('(prefers-reduced-motion: reduce)').matches;
+  const els = [...container.querySelectorAll(slots)];
+  const hosts = els.map(el => el.closest('article') || el);
+  const arts = els.map((el, i) => { const r = el.getBoundingClientRect(); const c = paintProject(i, r.width / Math.max(1, r.height) || 1.33); el.appendChild(c); return c; });
+
+  let renderer;
+  try { renderer = new THREE.WebGLRenderer({ antialias: false, alpha: true }); }
+  catch (e) { return { replay() {}, destroy() { arts.forEach(a => a.remove()); } }; }
+
+  const layer = document.createElement('div');
+  layer.setAttribute('aria-hidden', 'true');
+  layer.style.cssText = 'position:absolute;inset:0;pointer-events:none;z-index:2;';
+  const stick = document.createElement('div');
+  stick.style.cssText = 'position:sticky;top:0;width:100%;height:min(100vh,100%);overflow:hidden;';
+  layer.appendChild(stick); container.appendChild(layer);
+  renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+  renderer.domElement.style.cssText = 'display:block;width:100%;height:100%;';
+  stick.appendChild(renderer.domElement);
+  container.classList.add('webgl-on');
+
+  const scene = new THREE.Scene();
+  const camera = new THREE.PerspectiveCamera(30, 1, 1, 10000);
+  const geometry = new THREE.PlaneGeometry(1, 1);
+  const vertexShader = `varying vec2 vUv; void main(){ vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }`;
+  const fragmentShader = /* glsl */`
+    uniform sampler2D uTex; uniform vec2 uSize, uMouse; uniform float uTexAspect, uTexW, uP, uHover, uLens, uSeed;
+    uniform vec3 uSlot, uAccent;
+    varying vec2 vUv;
+    float hash(vec2 p) { return fract(sin(dot(p + uSeed, vec2(12.9898, 78.233))) * 43758.5453); }
+    vec2 cover(vec2 uv) { float pa = uSize.x / uSize.y; vec2 s = pa > uTexAspect ? vec2(1.0, uTexAspect / pa) : vec2(pa / uTexAspect, 1.0); return (uv - 0.5) * s + 0.5; }
+    void main() {
+      vec2 px = vUv * uSize;
+      float p = clamp(uP, 0.0, 1.0);
+      // stepped block size: 64 -> 32 -> ... -> 1 css px
+      float lv = floor(smoothstep(0.25, 1.0, p) * 6.0 + 0.0001);
+      float bs = 64.0 / exp2(lv);
+      // pointer lens (also on keyboard focus, centred)
+      float d = length(px - uMouse);
+      float lensAmt = uHover * (1.0 - smoothstep(uLens * 0.45, uLens, d));
+      float lbs = lensAmt > 0.66 ? 16.0 : lensAmt > 0.33 ? 8.0 : lensAmt > 0.05 ? 4.0 : 1.0;
+      bs = max(bs, lbs);
+      vec2 suv = bs > 1.0 ? (floor(px / bs) + 0.5) * bs / uSize : vUv;
+      // explicit LOD: block-constant UVs would make derivative-based mip selection draw seams between blocks
+      vec3 col = bs > 1.0 ? textureLod(uTex, cover(suv), log2(bs * uTexW / uSize.x)).rgb : texture2D(uTex, cover(vUv)).rgb;
+      // colour quantisation relaxes as the image resolves
+      if (p < 0.999) { float q = mix(3.0, 40.0, smoothstep(0.3, 0.95, p)); col = floor(col * q + 0.5) / q; }
+      // coarse blocks pop in at random, flashing the accent colour first
+      float rnd = hash(floor(px / 64.0));
+      float t = p * 2.6 - rnd * 1.0;
+      float shown = step(0.0, t);
+      float flash = shown * (1.0 - smoothstep(0.0, 0.35, t));
+      col = mix(uSlot, col, shown);
+      col = mix(col, uAccent, flash * 0.9);
+      // rounded corners, 4px
+      vec2 q2 = abs(px - uSize * 0.5) - (uSize * 0.5 - 4.0);
+      float sd = length(max(q2, 0.0)) + min(max(q2.x, q2.y), 0.0) - 4.0;
+      gl_FragColor = vec4(col, clamp(0.5 - sd, 0.0, 1.0));
+      #include <colorspace_fragment>
+    }`;
+  const slotC = new THREE.Color(slotColor), accentC = new THREE.Color(accent);
+  const items = els.map((el, i) => {
+    const tex = new THREE.CanvasTexture(arts[i]); tex.colorSpace = THREE.SRGBColorSpace;
+    const uniforms = { uTex: { value: tex }, uTexAspect: { value: arts[i].width / arts[i].height }, uTexW: { value: arts[i].width }, uSize: { value: new THREE.Vector2(1, 1) }, uMouse: { value: new THREE.Vector2(-999, -999) },
+      uP: { value: reduceMotion ? 1 : 0 }, uHover: { value: 0 }, uLens: { value: lens }, uSeed: { value: i * 17.31 }, uSlot: { value: slotC }, uAccent: { value: accentC } };
+    const material = new THREE.ShaderMaterial({ uniforms, vertexShader, fragmentShader, transparent: true });
+    const mesh = new THREE.Mesh(geometry, material); scene.add(mesh);
+    return { el, host: hosts[i], tex, material, mesh, uniforms, start: -1, hover: 0, mouse: new THREE.Vector2(-999, -999) };
+  });
+
+  // ----- sizing & DOM sync -----
+  let vw = 1, vh = 1;
+  const resize = () => {
+    vw = Math.max(1, stick.clientWidth); vh = Math.max(1, stick.clientHeight);
+    renderer.setSize(vw, vh, false);
+    camera.aspect = vw / vh;
+    camera.position.z = (vh / 2) / Math.tan(THREE.MathUtils.degToRad(camera.fov / 2));
+    camera.near = camera.position.z * 0.2; camera.far = camera.position.z * 3;
+    camera.updateProjectionMatrix();
+    requestRender();
+  };
+  const sync = () => {
+    const base = stick.getBoundingClientRect();
+    for (const it of items) {
+      const r = it.el.getBoundingClientRect();
+      const off = r.width < 2 || r.bottom < base.top - 20 || r.top > base.bottom + 20;
+      it.mesh.visible = !off;
+      if (off) continue;
+      it.mesh.position.set(r.left - base.left + r.width / 2 - vw / 2, -(r.top - base.top + r.height / 2 - vh / 2), 0);
+      it.mesh.scale.set(r.width, r.height, 1);
+      it.uniforms.uSize.value.set(r.width, r.height);
+    }
+  };
+  const render = () => { sync(); renderer.render(scene, camera); };
+  let pending = 0;
+  function requestRender() { if (!pending) pending = requestAnimationFrame(() => { pending = 0; render(); }); }
+  const ro = new ResizeObserver(resize);
+  ro.observe(stick); els.forEach(el => ro.observe(el));
+  const onScroll = () => { if (!running) requestRender(); };
+  window.addEventListener('scroll', onScroll, { passive: true });
+
+  // ----- reveal when a slot enters the viewport (wall-clock timed, so it finishes on time even at low fps) -----
+  const nowS = () => performance.now() / 1000;
+  const revealIO = new IntersectionObserver(entries => {
+    for (const en of entries) {
+      const it = items.find(x => x.el === en.target);
+      if (it && en.isIntersecting && it.start < 0) it.start = -2;
+    }
+    // stagger the ones that entered together
+    const t0 = nowS(); let k = 0; for (const it of items) if (it.start === -2) it.start = t0 + (k++) * 0.18;
+  }, { threshold: 0.2 });
+  els.forEach(el => revealIO.observe(el));
+
+  // ----- hover / focus lens -----
+  const handlers = items.map(it => {
+    const local = e => { const r = it.el.getBoundingClientRect(); it.mouse.set(e.clientX - r.left, r.bottom - e.clientY); };
+    const h = {
+      enter: e => { local(e); it.uniforms.uMouse.value.copy(it.mouse); it.hover = 1; kick(); },
+      move: e => { local(e); kick(); },
+      leave: () => { it.hover = 0; kick(); },
+      focusin: () => { const r = it.el.getBoundingClientRect(); it.mouse.set(r.width / 2, r.height / 2); it.uniforms.uMouse.value.copy(it.mouse); it.hover = 1; kick(); },
+      focusout: () => { it.hover = 0; kick(); }
+    };
+    it.host.addEventListener('pointerenter', h.enter); it.host.addEventListener('pointermove', h.move); it.host.addEventListener('pointerleave', h.leave);
+    it.host.addEventListener('focusin', h.focusin); it.host.addEventListener('focusout', h.focusout);
+    return h;
+  });
+  function kick() {
+    if (reduceMotion) for (const it of items) { it.uniforms.uHover.value = it.hover; it.uniforms.uMouse.value.copy(it.mouse); }
+    if (!running) requestRender();
+  }
+
+  // ----- loop -----
+  let last = performance.now(), visible = true, running = false;
+  const ease = x => 1 - Math.pow(1 - x, 2);
+  const frame = now => {
+    const dt = Math.min((now - last) / 1000, 0.1); last = now; const clock = now / 1000;
+    for (const it of items) {
+      const u = it.uniforms;
+      if (it.start >= 0) u.uP.value = ease(THREE.MathUtils.clamp((clock - it.start) / duration, 0, 1));
+      u.uHover.value += (it.hover - u.uHover.value) * Math.min(1, dt * 8);
+      u.uMouse.value.lerp(it.mouse, Math.min(1, dt * 14));
+    }
+    render();
+  };
+  const updateLoop = () => {
+    const run = visible && !document.hidden && !reduceMotion;
+    if (run && !running) last = performance.now();
+    running = run;
+    renderer.setAnimationLoop(run ? frame : null);
+    if (!run) requestRender();
+  };
+  const io = new IntersectionObserver(([entry]) => { visible = entry.isIntersecting; updateLoop(); });
+  io.observe(container);
+  document.addEventListener('visibilitychange', updateLoop);
+
+  resize();
+  updateLoop();
+
+  return {
+    replay() {
+      if (reduceMotion) return;
+      const base = stick.getBoundingClientRect(); let k = 0;
+      for (const it of items) { const r = it.el.getBoundingClientRect(); const inView = r.bottom > base.top && r.top < base.bottom; it.start = inView ? nowS() + (k++) * 0.18 : -1; it.uniforms.uP.value = 0; }
+    },
+    destroy() {
+      renderer.setAnimationLoop(null);
+      cancelAnimationFrame(pending);
+      io.disconnect(); revealIO.disconnect(); ro.disconnect();
+      document.removeEventListener('visibilitychange', updateLoop);
+      window.removeEventListener('scroll', onScroll);
+      items.forEach((it, i) => {
+        const h = handlers[i];
+        it.host.removeEventListener('pointerenter', h.enter); it.host.removeEventListener('pointermove', h.move); it.host.removeEventListener('pointerleave', h.leave);
+        it.host.removeEventListener('focusin', h.focusin); it.host.removeEventListener('focusout', h.focusout);
+        it.material.dispose(); it.tex.dispose();
+      });
+      geometry.dispose();
+      renderer.dispose();
+      layer.remove();
+      container.classList.remove('webgl-on');
+      arts.forEach(a => a.remove());
+    }
+  };
+}
+
+const fx = mount(document.querySelector('[data-fx]'));
+const replay = document.getElementById('replay');
+if (matchMedia('(prefers-reduced-motion: reduce)').matches) replay.hidden = true;
+replay.addEventListener('click', () => fx.replay());
+</script>
+</body>
+</html>

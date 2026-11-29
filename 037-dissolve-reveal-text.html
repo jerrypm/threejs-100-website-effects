@@ -1,0 +1,342 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>037 · Burn Reveal</title>
+<!--
+@title Burn Reveal
+@category Text Effects
+@use Film premiere teaser page, the title burning into view through a noise dissolve with glowing embers at the edge
+@prompt Create a film premiere teaser where the title burns into view in Three.js. Draw the title in a wide-tracked system serif on a canvas sized to the container times the pixel ratio (more lines on narrow screens) and show it on a full-screen quad with a ShaderMaterial. A reveal uniform sweeps a threshold through layered value noise: revealed pixels show the title, a thin band at the threshold glows white-hot to deep red, and soot darkens the letters just ahead. A THREE.Points system adds rising, flickering additive embers. It plays on load, a Replay button burns it away and back, and the pointer heats the edge. A hidden h1, copy and buttons stay HTML. Make it website-ready: mount it into a container element with a ResizeObserver, cap the pixel ratio, pause rendering when it is off-screen or the tab is hidden, show a still frame for prefers-reduced-motion, and return a destroy() function that cleans everything up. One HTML file, Three.js from a CDN import map, no external assets.
+@tech Noise threshold dissolve, emissive burn-edge colour ramp, canvas title texture, additive ember Points, replayable reveal timeline
+@stat 1 quad + 600 ember particles, 2 draw calls
+@controls Click "Replay" to burn the title again · Move the cursor to heat the edge · Embers drift on their own
+-->
+<style>
+  :root { --bg: #0a0706; --ink: #f4e9dc; --muted: #a8968a; --ember: #ff7a2f; --line: rgba(244,233,220,.14); }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; background: var(--bg); color: var(--ink); font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+  a, button { color: inherit; text-decoration: none; font: inherit; }
+  .sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0 0 0 0); clip-path: inset(50%); white-space: nowrap; border: 0; }
+
+  .teaser { position: relative; min-height: 100vh; min-height: 100svh; display: grid; grid-template-rows: auto 1fr auto; overflow: hidden; isolation: isolate; }
+  .fx { position: absolute; inset: 0; z-index: -1; pointer-events: none; }
+  .fx canvas { display: block; width: 100%; height: 100%; }
+
+  .nav { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 22px clamp(16px, 5vw, 64px); font-size: 12px; letter-spacing: .24em; text-transform: uppercase; color: var(--muted); }
+  .studio { color: var(--ink); font-weight: 600; }
+  .rating { border: 1px solid var(--line); padding: 5px 9px; border-radius: 4px; letter-spacing: .14em; }
+
+  .center { align-self: center; justify-self: center; width: 100%; max-width: 1100px; text-align: center; padding: 0 clamp(16px, 5vw, 64px); }
+  .kicker { font-family: ui-serif, Georgia, serif; font-style: italic; font-size: clamp(1rem, 1.6vw, 1.25rem); color: var(--muted); margin: 0; }
+  .slot { height: clamp(170px, 23vw, 270px); margin: 12px auto 14px; }
+  .date { font-size: 13px; font-weight: 600; letter-spacing: .32em; text-transform: uppercase; color: var(--ember); margin: 0 0 18px; }
+  .sub { font-size: clamp(1rem, 1.35vw, 1.1rem); line-height: 1.65; color: var(--muted); max-width: 50ch; margin: 0 auto 28px; }
+  .cta { display: flex; flex-wrap: wrap; gap: 12px; justify-content: center; }
+  .btn { display: inline-flex; align-items: center; gap: 10px; padding: 14px 24px; border-radius: 4px; font-weight: 600; font-size: 13px; letter-spacing: .16em; text-transform: uppercase; cursor: pointer; }
+  .btn.primary { background: var(--ink); color: var(--bg); border: 0; }
+  .btn.ghost { border: 1px solid var(--line); background: rgba(10,7,6,.5); }
+  .btn svg { width: 14px; height: 14px; }
+  .btn:focus-visible { outline: 2px solid var(--ember); outline-offset: 3px; }
+
+  .credits { display: flex; flex-wrap: wrap; justify-content: center; gap: 6px 28px; padding: 24px clamp(16px, 5vw, 64px) 30px; font-size: 11px; letter-spacing: .22em; text-transform: uppercase; color: rgba(168,150,138,.75); }
+  .credits b { color: var(--muted); font-weight: 600; }
+
+  @media (max-width: 640px) { .nav .hide-sm { display: none; } .slot { height: 210px; } }
+</style>
+</head>
+<body>
+<section class="teaser">
+  <div class="fx" data-fx aria-hidden="true"></div>
+
+  <nav class="nav" aria-label="Main">
+    <span class="studio">Low Tide Pictures</span>
+    <span class="hide-sm">Official teaser</span>
+    <span class="rating">Rated 15</span>
+  </nav>
+
+  <div class="center">
+    <p class="kicker">Some fires never go out.</p>
+    <h1 class="sr-only">The Ember Season</h1>
+    <div class="slot" data-slot aria-hidden="true"></div>
+    <p class="date">Only in cinemas · October 9</p>
+    <p class="sub">A small coastal town. One dry summer. A volunteer firefighter who knows exactly who started the blaze, and why she can never say it.</p>
+    <div class="cta">
+      <a class="btn primary" href="#">Watch the teaser</a>
+      <button class="btn ghost" type="button" data-replay><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" aria-hidden="true"><path d="M3 12a9 9 0 1 0 3-6.7"/><path d="M3 4v5h5"/></svg>Replay</button>
+    </div>
+  </div>
+
+  <div class="credits"><span>Directed by <b>Mara Vossberg</b></span><span>Starring <b>Elin Achterberg</b></span><span>Music by <b>Teo Hallam</b></span></div>
+</section>
+
+<script type="importmap">
+{
+  "imports": {
+    "three": "https://cdn.jsdelivr.net/npm/three@0.186.1/build/three.module.js",
+    "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.186.1/examples/jsm/"
+  }
+}
+</script>
+
+<script type="module">
+import * as THREE from 'three';
+
+/**
+ * Noise burn reveal for a title + rising embers.
+ * Usage: const fx = mount(element, { slot, lines, narrowLines, duration }); fx.replay(); later fx.destroy();
+ */
+function mount(container, {
+  slot = container, lines = ['THE EMBER SEASON'], narrowLines = ['THE', 'EMBER', 'SEASON'], mediumLines = ['THE EMBER', 'SEASON'],
+  ink = '#f4e9dc', embers = 600, duration = 8
+} = {}) {
+  const reduceMotion = matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+  const renderer = new THREE.WebGLRenderer({ antialias: false, alpha: false, powerPreference: 'high-performance' });
+  const pr = Math.min(devicePixelRatio, 2);
+  renderer.setPixelRatio(pr);
+  container.appendChild(renderer.domElement);
+
+  const scene = new THREE.Scene();
+  const camera = new THREE.OrthographicCamera(0, 1, 1, 0, -1, 1);   // world units = CSS pixels, origin bottom-left
+
+  const canvas = document.createElement('canvas');
+  const ctx = canvas.getContext('2d');
+  const texture = new THREE.CanvasTexture(canvas);
+  texture.minFilter = THREE.LinearFilter;
+  texture.generateMipmaps = false;
+  texture.colorSpace = THREE.NoColorSpace;
+
+  const uniforms = {
+    uMap: { value: texture },
+    uTime: { value: 0 },
+    uReveal: { value: reduceMotion ? 1.2 : -0.15 },
+    uRes: { value: new THREE.Vector2(1, 1) },
+    uPointer: { value: new THREE.Vector2(-1, -1) },
+    uInk: { value: new THREE.Color(ink) }
+  };
+
+  const material = new THREE.ShaderMaterial({
+    uniforms, depthTest: false,
+    vertexShader: `varying vec2 vUv; void main() { vUv = uv; gl_Position = vec4(uv * 2.0 - 1.0, 0.0, 1.0); }`,
+    fragmentShader: /* glsl */`
+      uniform sampler2D uMap;
+      uniform float uTime, uReveal;
+      uniform vec2 uRes, uPointer;
+      uniform vec3 uInk;
+      varying vec2 vUv;
+      float hash(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
+      float vnoise(vec2 p) {
+        vec2 i = floor(p), f = fract(p);
+        vec2 u = f * f * (3.0 - 2.0 * f);
+        return mix(mix(hash(i), hash(i + vec2(1, 0)), u.x), mix(hash(i + vec2(0, 1)), hash(i + vec2(1, 1)), u.x), u.y);
+      }
+      float fbm(vec2 p) { float v = 0.0, a = 0.5; for (int i = 0; i < 5; i++) { v += a * vnoise(p); p = p * 2.03 + 17.0; a *= 0.5; } return v; }
+      vec3 burnRamp(float x) {                       // 0 = deep red, 1 = white hot
+        vec3 c = mix(vec3(0.35, 0.02, 0.0), vec3(1.0, 0.32, 0.04), smoothstep(0.0, 0.45, x));
+        c = mix(c, vec3(1.0, 0.78, 0.35), smoothstep(0.45, 0.8, x));
+        return mix(c, vec3(1.0, 0.97, 0.9), smoothstep(0.8, 1.0, x));
+      }
+      void main() {
+        vec2 px = vUv * uRes;
+        float aspect = uRes.x / uRes.y;
+        vec2 p = vec2(vUv.x * aspect, vUv.y);
+        float n = fbm(p * 5.0 + vec2(0.0, uTime * 0.05)) * 0.75 + fbm(p * 22.0) * 0.25;
+        vec2 c = (vUv - vec2(0.5, 0.56)) * vec2(min(aspect, 1.6), 1.0);
+        float field = n * 0.55 + length(c) * 0.75;                            // burns outward from the centre
+        float heat = smoothstep(220.0, 0.0, distance(px, uPointer)) * 0.06;
+        float edge = uReveal + heat - field;                                  // > 0 = revealed
+
+        vec3 bg = vec3(0.0032, 0.0022, 0.0019);                              // linear #0a0706
+        bg += vec3(0.022, 0.006, 0.0015) * smoothstep(1.0, 0.0, distance(vUv, vec2(0.5, 0.55)) * 1.6);
+        float a = texture2D(uMap, vUv).a;
+
+        float shown = smoothstep(0.0, 0.012, edge);
+        vec3 col = mix(bg, uInk, a * shown);
+        // charred smoke just ahead of the edge (only where the title is)
+        float soot = smoothstep(-0.12, 0.0, edge) * (1.0 - shown);
+        col = mix(col, vec3(0.02, 0.012, 0.01), soot * 0.6 * a);
+        // glowing burn band
+        float band = smoothstep(0.065, 0.0, abs(edge - 0.02));
+        float flick = 0.85 + 0.15 * sin(uTime * 23.0 + n * 40.0);
+        float fadeOut = uReveal < 1.15 ? 1.0 : smoothstep(1.4, 1.15, uReveal);
+        col += burnRamp(band) * band * a * flick * fadeOut * 1.25;           // white-hot edge on the letters
+        float halo = smoothstep(0.022, 0.0, abs(edge - 0.01));                 // thin dull-red line across the dark page
+        col += vec3(0.07, 0.012, 0.0) * halo * halo * (1.0 - a) * flick * fadeOut;
+        gl_FragColor = vec4(col, 1.0);
+        #include <colorspace_fragment>
+        gl_FragColor.rgb += (hash(px + fract(uTime) * 91.0) - 0.5) * 0.025;   // grain, in display space
+      }
+    `
+  });
+  const quad = new THREE.Mesh(new THREE.PlaneGeometry(1, 1), material);
+  quad.frustumCulled = false;
+  scene.add(quad);
+
+  // Embers
+  const N = embers;
+  const eGeo = new THREE.BufferGeometry();
+  const ePos = new Float32Array(N * 3), eSeed = new Float32Array(N);
+  for (let i = 0; i < N; i++) eSeed[i] = Math.random();
+  eGeo.setAttribute('position', new THREE.BufferAttribute(ePos, 3));
+  eGeo.setAttribute('aSeed', new THREE.BufferAttribute(eSeed, 1));
+  const eUniforms = { uTime: { value: 0 }, uPR: { value: pr }, uBox: { value: new THREE.Vector4(0, 0, 1, 1) }, uRise: { value: 300 }, uBoost: { value: 0 } };
+  const eMat = new THREE.ShaderMaterial({
+    uniforms: eUniforms, transparent: true, depthWrite: false, depthTest: false, blending: THREE.AdditiveBlending,
+    vertexShader: /* glsl */`
+      uniform float uTime, uPR, uRise, uBoost;
+      uniform vec4 uBox;                    // x, y, w, h of the title area in px (origin bottom-left)
+      attribute float aSeed;
+      varying float vLife, vSeed;
+      void main() {
+        float life = fract(uTime * (0.09 + aSeed * 0.08) + aSeed * 13.7);
+        float x = uBox.x + fract(aSeed * 91.17) * uBox.z;
+        float y = uBox.y + fract(aSeed * 37.31) * uBox.w * 0.8;
+        x += sin(life * 6.0 + aSeed * 40.0) * 26.0 + life * 30.0 * (fract(aSeed * 7.0) - 0.3);
+        y += life * uRise * (0.6 + fract(aSeed * 3.3));
+        vLife = life; vSeed = aSeed;
+        gl_Position = projectionMatrix * modelViewMatrix * vec4(x, y, 0.0, 1.0);
+        gl_PointSize = (1.4 + 2.6 * fract(aSeed * 5.3)) * uPR * (1.0 - life * 0.6) * (1.0 + uBoost);
+      }
+    `,
+    fragmentShader: /* glsl */`
+      uniform float uTime, uBoost;
+      varying float vLife, vSeed;
+      void main() {
+        float d = length(gl_PointCoord - 0.5);
+        float a = smoothstep(0.5, 0.0, d);
+        float fade = smoothstep(0.0, 0.08, vLife) * smoothstep(1.0, 0.45, vLife);
+        float flick = 0.6 + 0.4 * sin(uTime * 17.0 + vSeed * 80.0);
+        vec3 col = mix(vec3(1.0, 0.8, 0.45), vec3(1.0, 0.25, 0.05), vLife);
+        gl_FragColor = vec4(col * a * fade * flick * (0.55 + uBoost), 1.0);
+      }
+    `
+  });
+  const points = new THREE.Points(eGeo, eMat);
+  points.frustumCulled = false;
+  scene.add(points);
+
+  const serif = 'ui-serif, Georgia, "Times New Roman", serif';
+  function paint(W, H) {
+    canvas.width = Math.round(W * pr); canvas.height = Math.round(H * pr);
+    ctx.setTransform(pr, 0, 0, pr, 0, 0);
+    ctx.clearRect(0, 0, W, H);
+    const cr = container.getBoundingClientRect(), sr = slot.getBoundingClientRect();
+    const sx = sr.left - cr.left, sy = sr.top - cr.top, sw = sr.width, sh = sr.height;
+    const ratio = sw / sh;
+    const set = ratio > 4.2 ? lines : ratio > 2.2 ? mediumLines : narrowLines;
+    const track = 0.14;
+    const font = s => `500 ${s}px ${serif}`;
+    ctx.font = font(100);
+    // ink extent of a tracked line at 100px: advances + tracking, plus the last glyph's real right edge
+    const widthOf = l => {
+      const chars = [...l], lastM = ctx.measureText(chars[chars.length - 1]);
+      return chars.slice(0, -1).reduce((acc, ch) => acc + ctx.measureText(ch).width + track * 100, 0) + Math.max(lastM.width, lastM.actualBoundingBoxRight);
+    };
+    const m = ctx.measureText('E');
+    const capH = m.actualBoundingBoxAscent;
+    const lineGap = capH * 0.42;
+    const total = set.length * capH + (set.length - 1) * lineGap;
+    const widths = set.map(widthOf);                                   // measured at 100px
+    const fitW = Math.min(sw, W - 32) * 0.94;                          // never wider than the slot or the container minus gutters
+    const s = Math.min(sh * 0.9 / total, fitW / Math.max(...widths));
+    ctx.font = font(100 * s);
+    ctx.fillStyle = '#fff'; ctx.textBaseline = 'alphabetic';
+    let y = sy + (sh - total * s) / 2 + capH * s;
+    for (const [i, l] of set.entries()) {
+      let x = Math.max(16, sx + (sw - widths[i] * s) / 2);
+      for (const ch of l) { ctx.fillText(ch, x, y); x += ctx.measureText(ch).width + track * 100 * s; }
+      y += (capH + lineGap) * s;
+    }
+    eUniforms.uBox.value.set(sx + sw * 0.05, H - (sy + sh), sw * 0.9, sh);
+    eUniforms.uRise.value = Math.min(H * 0.55, 420);
+    texture.dispose();
+    texture.needsUpdate = true;
+  }
+
+  const render = () => renderer.render(scene, camera);
+
+  const resize = () => {
+    const w = Math.max(1, container.clientWidth), h = Math.max(1, container.clientHeight);
+    renderer.setSize(w, h, false);
+    camera.right = w; camera.top = h; camera.updateProjectionMatrix();
+    quad.scale.set(w, h, 1); quad.position.set(w / 2, h / 2, 0);
+    uniforms.uRes.value.set(w, h);
+    paint(w, h);
+    render();
+  };
+  const ro = new ResizeObserver(resize);
+  ro.observe(container);
+
+  const ptrTarget = new THREE.Vector2(-999, -999);
+  const onMove = e => {
+    const r = container.getBoundingClientRect();
+    ptrTarget.set(e.clientX - r.left, r.bottom - e.clientY);
+  };
+  window.addEventListener('pointermove', onMove, { passive: true });
+
+  // Reveal timeline: phase 'in' (burn in), 'out' (burn away before replaying)
+  let phase = reduceMotion ? 'done' : 'in', time = 2.0, boost = 0;
+  const replay = () => {
+    if (reduceMotion) return;
+    phase = uniforms.uReveal.value > 0.2 ? 'out' : 'in';
+    boost = 1;
+  };
+
+  let last = performance.now(), visible = true;
+  const frame = now => {
+    const dt = Math.min((now - last) / 1000, 0.1); last = now;
+    time += dt;
+    const rate = 1.35 / duration;
+    if (phase === 'in') { uniforms.uReveal.value += dt * rate; if (uniforms.uReveal.value >= 1.4) { uniforms.uReveal.value = 1.4; phase = 'done'; } }
+    else if (phase === 'out') { uniforms.uReveal.value -= dt * rate * 2.2; if (uniforms.uReveal.value <= -0.15) phase = 'in'; }
+    boost *= Math.exp(-dt * 0.8);
+    if (phase !== 'done') boost = Math.max(boost, 0.6);
+    uniforms.uTime.value = time;
+    eUniforms.uTime.value = time;
+    eUniforms.uBoost.value = boost;
+    if (uniforms.uPointer.value.x < -900) uniforms.uPointer.value.copy(ptrTarget);
+    uniforms.uPointer.value.lerp(ptrTarget, 1 - Math.exp(-dt * 6));
+    render();
+  };
+  const updateLoop = () => {
+    const run = visible && !document.hidden && !reduceMotion;
+    if (run) last = performance.now();
+    renderer.setAnimationLoop(run ? frame : null);
+  };
+  const io = new IntersectionObserver(([entry]) => { visible = entry.isIntersecting; updateLoop(); });
+  io.observe(container);
+  document.addEventListener('visibilitychange', updateLoop);
+
+  if (reduceMotion) { uniforms.uTime.value = eUniforms.uTime.value = 4.2; eUniforms.uBoost.value = 0.25; }
+  else uniforms.uReveal.value = 0.5;       // the first frame already shows the title burning outward from the centre
+  resize();
+  updateLoop();
+
+  return {
+    replay,
+    destroy() {
+      renderer.setAnimationLoop(null);
+      io.disconnect();
+      ro.disconnect();
+      document.removeEventListener('visibilitychange', updateLoop);
+      window.removeEventListener('pointermove', onMove);
+      quad.geometry.dispose();
+      material.dispose();
+      texture.dispose();
+      eGeo.dispose();
+      eMat.dispose();
+      renderer.dispose();
+      renderer.domElement.remove();
+    }
+  };
+}
+
+const fx = mount(document.querySelector('[data-fx]'), { slot: document.querySelector('[data-slot]') });
+const replayBtn = document.querySelector('[data-replay]');
+if (matchMedia('(prefers-reduced-motion: reduce)').matches) replayBtn.hidden = true;
+replayBtn.addEventListener('click', () => fx.replay());
+</script>
+</body>
+</html>

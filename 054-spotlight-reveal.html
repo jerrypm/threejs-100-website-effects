@@ -1,0 +1,510 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>054 · Spotlight Reveal</title>
+<!--
+@title Spotlight Reveal
+@category Cursor Interactions
+@use Teaser page for an escape room or mystery launch, a pitch-dark scene that the visitor searches with a flashlight
+@prompt Build an escape-room teaser hero where the visitor searches a pitch-dark 1920s archive with a flashlight, in Three.js. Model the room from primitives with CanvasTexture wallpaper, a painting, a clock with a swinging pendulum and an InstancedMesh bookshelf, plus a painted wall clue. Light it almost only with a SpotLight near the camera using a canvas cookie map and PCF shadows, aimed where the pointer ray meets the room. Dust motes in a Points shader glow only inside the cone. Click or tap switches spot and flood, and a ghost searcher visits the clues when idle. Make it website-ready: mount it into a container element with a ResizeObserver, cap the pixel ratio, pause rendering when it is off-screen or the tab is hidden, show a still frame for prefers-reduced-motion, and return a destroy() function that cleans everything up. One HTML file, Three.js from a CDN import map, no external assets.
+@tech SpotLight with canvas cookie map and PCF shadows, ray-plane pointer targeting, CanvasTexture set dressing, cone-lit dust Points shader
+@stat 1 shadowed SpotLight, 1,400 dust particles, 64 instanced books, about 55 draw calls plus a shadow pass
+@controls Move the pointer to aim the flashlight · Click or tap to switch spot / flood beam · Searches on its own when idle
+-->
+<style>
+  :root { --bg: #050504; --ink: #f1ebdf; --muted: #a39a8a; --line: rgba(241,235,223,.16); --amber: #ffc477; }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; background: var(--bg); color: var(--ink); font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+  a { color: inherit; text-decoration: none; }
+
+  .hero { position: relative; min-height: 100vh; min-height: 100svh; display: grid; grid-template-rows: auto 1fr; overflow: hidden; isolation: isolate; }
+  .fx { position: absolute; inset: 0; z-index: -2; pointer-events: none; }
+  .fx canvas { display: block; width: 100%; height: 100%; }
+  .shade { position: absolute; inset: 0; z-index: -1; pointer-events: none;
+    background: linear-gradient(90deg, rgba(5,5,4,.92) 0%, rgba(5,5,4,.7) 32%, rgba(5,5,4,0) 58%), linear-gradient(0deg, rgba(5,5,4,.85) 0%, rgba(5,5,4,0) 40%), linear-gradient(180deg, rgba(5,5,4,.7) 0%, rgba(5,5,4,0) 18%); }
+
+  .nav { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 22px clamp(16px, 5vw, 64px); }
+  .logo { font-family: ui-serif, Georgia, serif; font-size: 20px; letter-spacing: .02em; display: flex; align-items: center; gap: 10px; }
+  .links { display: flex; gap: 28px; font-size: 14px; color: var(--muted); }
+  .links a:hover { color: var(--ink); }
+  .book { font-size: 14px; font-weight: 600; padding: 10px 18px; border: 1px solid var(--line); border-radius: 999px; background: rgba(5,5,4,.5); }
+
+  .content { align-self: end; padding: 24px clamp(16px, 5vw, 64px) clamp(40px, 8vh, 80px); max-width: 680px; }
+  .eyebrow { display: inline-flex; gap: 10px; align-items: center; font: 12px ui-monospace, Menlo, Consolas, monospace; letter-spacing: .14em; text-transform: uppercase; color: var(--amber); margin: 0 0 20px; }
+  .eyebrow i { width: 8px; height: 8px; border-radius: 50%; background: var(--amber); box-shadow: 0 0 12px var(--amber); animation: blink 2.4s infinite; }
+  @keyframes blink { 50% { opacity: .25; } }
+  @media (prefers-reduced-motion: reduce) { .eyebrow i { animation: none; } }
+  h1 { font-family: ui-serif, Georgia, "Times New Roman", serif; font-weight: 400; font-size: clamp(2.4rem, 5.4vw, 4.4rem); line-height: 1.02; letter-spacing: -0.02em; margin: 0 0 20px; text-wrap: balance; }
+  .sub { font-size: clamp(1rem, 1.4vw, 1.12rem); line-height: 1.65; color: var(--muted); max-width: 50ch; margin: 0 0 28px; }
+  .cta { display: flex; flex-wrap: wrap; gap: 12px; }
+  .btn { display: inline-flex; align-items: center; gap: 10px; padding: 14px 22px; border-radius: 6px; font-weight: 600; font-size: 15px; }
+  .btn.primary { background: var(--amber); color: #1c1306; }
+  .btn.ghost { border: 1px solid var(--line); background: rgba(5,5,4,.55); }
+  .btn:focus-visible, .book:focus-visible { outline: 2px solid var(--amber); outline-offset: 3px; }
+  .meta { display: flex; flex-wrap: wrap; gap: 8px 22px; margin: 28px 0 0; padding: 0; list-style: none; font: 12px ui-monospace, Menlo, Consolas, monospace; color: var(--muted); letter-spacing: .06em; }
+  .meta li + li::before { content: "/"; margin-right: 22px; color: rgba(241,235,223,.25); }
+  .hint { position: absolute; right: clamp(16px, 5vw, 64px); bottom: 28px; font: 12px ui-monospace, Menlo, Consolas, monospace; color: var(--muted); letter-spacing: .06em; pointer-events: none; }
+
+  @media (max-width: 820px) {
+    .links { display: none; }
+    .shade { background: linear-gradient(0deg, rgba(5,5,4,.95) 0%, rgba(5,5,4,.8) 42%, rgba(5,5,4,0) 66%), linear-gradient(180deg, rgba(5,5,4,.7) 0%, rgba(5,5,4,0) 16%); }
+    .hint { display: none; }
+    .meta li + li::before { margin-right: 14px; }
+    .meta { gap: 8px 14px; }
+  }
+</style>
+</head>
+<body>
+<section class="hero">
+  <div class="fx" data-fx aria-hidden="true"></div>
+  <div class="shade" aria-hidden="true"></div>
+
+  <nav class="nav" aria-label="Main">
+    <a class="logo" href="#"><svg width="20" height="26" viewBox="0 0 20 26" aria-hidden="true"><path d="M6 3h8M7 3v3h6V3M4 8h12l-1 12H5z" fill="none" stroke="#ffc477" stroke-width="1.6" stroke-linejoin="round"/><circle cx="10" cy="14" r="2.6" fill="#ffc477"/><path d="M5 23h10" stroke="#ffc477" stroke-width="1.6"/></svg>Lanternhouse</a>
+    <div class="links"><a href="#">Rooms</a><a href="#">Gift cards</a><a href="#">Private events</a><a href="#">FAQ</a></div>
+    <a class="book" href="#">Book a room</a>
+  </nav>
+
+  <div class="content">
+    <p class="eyebrow"><i></i>Room 09 · Opens 14 March 2027</p>
+    <h1>Some rooms have to be searched in the dark.</h1>
+    <p class="sub">Our ninth escape room is a 1920s archive with the power cut. Bring two to six people, one flashlight and seventy minutes. Everything you need is already written on the walls.</p>
+    <div class="cta">
+      <a class="btn primary" href="#">Join the waitlist</a>
+      <a class="btn ghost" href="#">How it works</a>
+    </div>
+    <ul class="meta"><li>2–6 players</li><li>70 minutes</li><li>Ages 14+</li></ul>
+  </div>
+  <p class="hint">Move to search · click to switch beam</p>
+</section>
+
+<script type="importmap">
+{
+  "imports": {
+    "three": "https://cdn.jsdelivr.net/npm/three@0.186.1/build/three.module.js",
+    "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.186.1/examples/jsm/"
+  }
+}
+</script>
+
+<script type="module">
+import * as THREE from 'three';
+
+/**
+ * Flashlight search through a dark room.
+ * Usage: const fx = mount(element, { beamColor, intensity, dust }); later fx.destroy();
+ */
+function mount(container, { beamColor = '#ffe2b8', intensity = 1, dust = 1400 } = {}) {
+  const reduceMotion = matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+  const renderer = new THREE.WebGLRenderer({ antialias: true });
+  renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+  renderer.shadowMap.enabled = true;
+  renderer.shadowMap.type = THREE.PCFShadowMap;
+  renderer.toneMapping = THREE.ACESFilmicToneMapping;
+  renderer.toneMappingExposure = 1.1;
+  renderer.setClearColor(0x050504, 1);
+  container.appendChild(renderer.domElement);
+
+  const scene = new THREE.Scene();
+  const camera = new THREE.PerspectiveCamera(50, 1, 0.1, 40);
+  const lookAt = new THREE.Vector3(0.6, 1.55, -3);
+
+  const disposables = [];
+  const keep = o => (disposables.push(o), o);
+  const canvasTex = (w, h, draw, repeat) => {
+    const c = document.createElement('canvas'); c.width = w; c.height = h;
+    draw(c.getContext('2d'), w, h);
+    const t = keep(new THREE.CanvasTexture(c));
+    t.colorSpace = THREE.SRGBColorSpace;
+    t.anisotropy = 4;
+    if (repeat) { t.wrapS = t.wrapT = THREE.RepeatWrapping; t.repeat.set(repeat[0], repeat[1]); }
+    return t;
+  };
+  let seed = 7;
+  const rnd = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
+
+  // ---------- textures ----------
+  const wallpaper = canvasTex(256, 256, (g, w, h) => {
+    g.fillStyle = '#6a5a47'; g.fillRect(0, 0, w, h);
+    for (let x = 0; x < w; x += 64) { g.fillStyle = 'rgba(40,30,20,.22)'; g.fillRect(x, 0, 22, h); g.fillStyle = 'rgba(255,240,210,.05)'; g.fillRect(x + 30, 0, 4, h); }
+    g.strokeStyle = 'rgba(230,205,160,.22)'; g.lineWidth = 2;
+    for (let y = 0; y < h; y += 64) for (let x = 0; x < w; x += 64) {
+      const cx = x + 43, cy = y + (x % 128 ? 32 : 0);
+      g.beginPath(); g.moveTo(cx, cy - 13); g.lineTo(cx + 8, cy); g.lineTo(cx, cy + 13); g.lineTo(cx - 8, cy); g.closePath(); g.stroke();
+      g.beginPath(); g.arc(cx, cy, 2.5, 0, Math.PI * 2); g.fillStyle = 'rgba(230,205,160,.3)'; g.fill();
+    }
+  }, [5, 2.2]);
+  const stains = canvasTex(512, 256, (g, w, h) => {
+    g.clearRect(0, 0, w, h);
+    for (let i = 0; i < 14; i++) {
+      const x = rnd() * w, y = rnd() * h, r = 20 + rnd() * 90;
+      const gr = g.createRadialGradient(x, y, 0, x, y, r);
+      gr.addColorStop(0, 'rgba(25,18,10,.45)'); gr.addColorStop(1, 'rgba(25,18,10,0)');
+      g.fillStyle = gr; g.fillRect(0, 0, w, h);
+    }
+    const gr = g.createLinearGradient(0, h, 0, h * 0.7); gr.addColorStop(0, 'rgba(20,14,8,.6)'); gr.addColorStop(1, 'rgba(20,14,8,0)');
+    g.fillStyle = gr; g.fillRect(0, 0, w, h);
+  });
+  const floorTex = canvasTex(512, 512, (g, w, h) => {
+    const rows = 8;
+    for (let r = 0; r < rows; r++) {
+      let x = -rnd() * 200;
+      while (x < w) {
+        const len = 140 + rnd() * 220, l = 22 + rnd() * 10;
+        g.fillStyle = `hsl(${24 + rnd() * 8}, ${38 + rnd() * 12}%, ${l}%)`;
+        g.fillRect(x, r * h / rows, len, h / rows);
+        for (let k = 0; k < 6; k++) { g.fillStyle = `rgba(0,0,0,${0.05 + rnd() * 0.08})`; g.fillRect(x, r * h / rows + rnd() * h / rows, len, 1); }
+        g.fillStyle = 'rgba(0,0,0,.6)'; g.fillRect(x, r * h / rows, 2, h / rows);
+        x += len;
+      }
+      g.fillStyle = 'rgba(0,0,0,.65)'; g.fillRect(0, r * h / rows, w, 2);
+    }
+  }, [3, 3]);
+  const rugTex = canvasTex(512, 320, (g, w, h) => {
+    g.fillStyle = '#5a1d1a'; g.fillRect(0, 0, w, h);
+    g.strokeStyle = '#c99a4a'; g.lineWidth = 6; g.strokeRect(18, 18, w - 36, h - 36);
+    g.strokeStyle = '#2b2f4a'; g.lineWidth = 14; g.strokeRect(40, 40, w - 80, h - 80);
+    g.fillStyle = '#c99a4a';
+    for (let i = 0; i < 9; i++) for (let j = 0; j < 5; j++) {
+      const x = 90 + i * 42, y = 85 + j * 38;
+      g.beginPath(); g.moveTo(x, y - 12); g.lineTo(x + 10, y); g.lineTo(x, y + 12); g.lineTo(x - 10, y); g.fill();
+    }
+  });
+  const clueTex = canvasTex(1024, 512, (g, w, h) => {
+    g.clearRect(0, 0, w, h);
+    g.save(); g.translate(w / 2, h / 2); g.rotate(-0.05);
+    g.fillStyle = 'rgba(214,64,40,.95)';
+    g.font = 'italic 700 104px ui-serif, Georgia, serif'; g.textAlign = 'center'; g.textBaseline = 'middle';
+    g.fillText('THE CLOCK', 0, -78);
+    g.fillText('IS LYING', 20, 46);
+    for (let i = 0; i < 26; i++) {                         // paint drips
+      const x = -330 + rnd() * 680, y = -40 + (rnd() > 0.5 ? 84 : -40) + rnd() * 20, len = 20 + rnd() * 90;
+      g.fillRect(x, y, 3 + rnd() * 3, len);
+      g.beginPath(); g.arc(x + 2.5, y + len, 4, 0, Math.PI * 2); g.fill();
+    }
+    g.lineWidth = 12; g.strokeStyle = 'rgba(214,64,40,.95)'; g.lineCap = 'round';
+    g.beginPath(); g.moveTo(-370, 150); g.quadraticCurveTo(-440, 200, -480, 130); g.stroke();
+    g.beginPath(); g.moveTo(-500, 165); g.lineTo(-482, 124); g.lineTo(-450, 150); g.stroke();
+    g.font = '700 54px ui-monospace, Menlo, monospace'; g.fillText('9 · 3 · 1 · 4', 180, 170);
+    g.restore();
+  });
+  const paintingTex = canvasTex(400, 300, (g, w, h) => {
+    const sky = g.createLinearGradient(0, 0, 0, h * 0.62); sky.addColorStop(0, '#0d1838'); sky.addColorStop(1, '#2c4777');
+    g.fillStyle = sky; g.fillRect(0, 0, w, h);
+    g.fillStyle = 'rgba(255,250,220,.8)'; for (let i = 0; i < 40; i++) g.fillRect(rnd() * w, rnd() * h * 0.5, 1.5, 1.5);
+    g.fillStyle = 'rgba(255,230,150,.22)'; g.beginPath(); g.moveTo(255, 98); g.lineTo(0, 40); g.lineTo(0, 130); g.closePath(); g.fill();
+    const sea = g.createLinearGradient(0, h * 0.62, 0, h); sea.addColorStop(0, '#1b2c4c'); sea.addColorStop(1, '#070d1c');
+    g.fillStyle = sea; g.fillRect(0, h * 0.62, w, h);
+    g.strokeStyle = 'rgba(160,190,230,.35)'; g.lineWidth = 2;
+    for (let i = 0; i < 18; i++) { const y = h * 0.66 + rnd() * h * 0.3, x = rnd() * w; g.beginPath(); g.moveTo(x, y); g.quadraticCurveTo(x + 15, y - 4, x + 30, y); g.stroke(); }
+    g.fillStyle = '#141414'; g.beginPath(); g.moveTo(200, h * 0.64); g.quadraticCurveTo(270, h * 0.52, 340, h * 0.64); g.fill();
+    g.fillStyle = '#e9e1cf'; g.beginPath(); g.moveTo(244, 196); g.lineTo(266, 196); g.lineTo(262, 104); g.lineTo(248, 104); g.fill();
+    g.fillStyle = '#b8352a'; g.fillRect(245, 135, 20, 12); g.fillRect(245, 165, 21, 12);
+    g.fillStyle = '#ffe39a'; g.fillRect(247, 92, 16, 12);
+    g.fillStyle = '#222'; g.fillRect(244, 86, 22, 6);
+    const v = g.createRadialGradient(w / 2, h / 2, h * 0.2, w / 2, h / 2, w * 0.7); v.addColorStop(0, 'rgba(0,0,0,0)'); v.addColorStop(1, 'rgba(0,0,0,.55)');
+    g.fillStyle = v; g.fillRect(0, 0, w, h);
+  });
+  const clockTex = canvasTex(256, 256, (g, w, h) => {
+    g.fillStyle = '#e8dcc0'; g.beginPath(); g.arc(128, 128, 124, 0, Math.PI * 2); g.fill();
+    g.strokeStyle = '#3a2a1a'; g.lineWidth = 3; g.beginPath(); g.arc(128, 128, 112, 0, Math.PI * 2); g.stroke();
+    g.fillStyle = '#2a1d12'; g.font = '600 22px ui-serif, Georgia, serif'; g.textAlign = 'center'; g.textBaseline = 'middle';
+    const nums = ['XII', 'I', 'II', 'III', 'IV', 'V', 'VI', 'VII', 'VIII', 'IX', 'X', 'XI'];
+    nums.forEach((n, i) => { const a = i / 12 * Math.PI * 2 - Math.PI / 2; g.fillText(n, 128 + Math.cos(a) * 92, 128 + Math.sin(a) * 92); });
+    g.lineCap = 'round'; g.strokeStyle = '#1a120a';
+    g.lineWidth = 6; g.beginPath(); g.moveTo(128, 128); g.lineTo(128 - 52, 128); g.stroke();      // hour hand on IX
+    g.lineWidth = 4; g.beginPath(); g.moveTo(128, 128); g.lineTo(128, 128 + 78); g.stroke();      // minute hand on VI
+    g.fillStyle = '#1a120a'; g.beginPath(); g.arc(128, 128, 7, 0, Math.PI * 2); g.fill();
+  });
+  const cookie = canvasTex(256, 256, (g, w, h) => {
+    const gr = g.createRadialGradient(128, 128, 0, 128, 128, 128);
+    gr.addColorStop(0, '#fff6e6'); gr.addColorStop(0.32, '#ffe9c8'); gr.addColorStop(0.5, '#c9a578');
+    gr.addColorStop(0.6, '#e8c9a0'); gr.addColorStop(0.72, '#5a4630'); gr.addColorStop(0.9, '#120d08'); gr.addColorStop(1, '#000');
+    g.fillStyle = gr; g.fillRect(0, 0, w, h);
+    for (let i = 0; i < 5; i++) { g.strokeStyle = `rgba(0,0,0,${0.03 + rnd() * 0.05})`; g.lineWidth = 2 + rnd() * 4; g.beginPath(); g.arc(128, 128, 20 + i * 18 + rnd() * 8, 0, Math.PI * 2); g.stroke(); }
+  });
+
+  // ---------- materials & helpers ----------
+  const std = (o) => keep(new THREE.MeshStandardMaterial(Object.assign({ roughness: 0.85, metalness: 0 }, o)));
+  const box = keep(new THREE.BoxGeometry(1, 1, 1));
+  const plane = keep(new THREE.PlaneGeometry(1, 1));
+  const add = (geo, mat, [x, y, z], [sx, sy, sz] = [1, 1, 1], { cast = true, receive = true, ry = 0, rx = 0, parent = scene } = {}) => {
+    const m = new THREE.Mesh(geo, mat);
+    m.position.set(x, y, z); m.scale.set(sx, sy, sz); m.rotation.set(rx, ry, 0);
+    m.castShadow = cast; m.receiveShadow = receive;
+    parent.add(m); return m;
+  };
+  const wallMat = std({ map: wallpaper });
+  const wood = std({ color: '#4a2e1c', roughness: 0.6 });
+  const darkWood = std({ color: '#2b1a10', roughness: 0.55 });
+  const brass = std({ color: '#b98d48', roughness: 0.35, metalness: 0.9 });
+
+  // room shell
+  add(plane, std({ map: floorTex, roughness: 0.7 }), [0, 0, 1], [11, 9, 1], { rx: -Math.PI / 2, cast: false });
+  add(plane, wallMat, [0, 2.2, -3], [11, 4.4, 1], { cast: false });
+  add(plane, std({ map: stains, transparent: true, depthWrite: false }), [0, 2.2, -2.99], [11, 4.4, 1], { cast: false });
+  const sideMat = std({ map: wallpaper.clone() }); keep(sideMat.map); sideMat.map.repeat.set(4, 2.2);
+  add(plane, sideMat, [-5.5, 2.2, 1], [9, 4.4, 1], { ry: Math.PI / 2, cast: false });
+  add(plane, sideMat, [5.5, 2.2, 1], [9, 4.4, 1], { ry: -Math.PI / 2, cast: false });
+  add(plane, std({ color: '#1b1612' }), [0, 4.4, 1], [11, 9, 1], { rx: Math.PI / 2, cast: false });
+  add(box, darkWood, [0, 0.09, -2.97], [11, 0.18, 0.06], { cast: false });            // skirting
+  add(box, darkWood, [0, 3.2, -2.98], [11, 0.06, 0.04], { cast: false });             // picture rail
+  add(plane, std({ map: rugTex, roughness: 0.95 }), [1.7, 0.005, -0.7], [3.6, 2.25, 1], { rx: -Math.PI / 2, cast: false });
+  add(plane, std({ map: clueTex, transparent: true, alphaTest: 0.05, roughness: 0.5 }), [1.6, 2.15, -2.985], [3.2, 1.6, 1], { cast: false });
+
+  // grandfather clock with swinging pendulum
+  const CX = -0.3;
+  add(box, darkWood, [CX, 1.25, -2.65], [0.8, 2.5, 0.5]);
+  add(box, darkWood, [CX, 2.85, -2.65], [0.95, 0.75, 0.56]);
+  add(box, darkWood, [CX, 3.32, -2.65], [1.05, 0.12, 0.62]);
+  add(keep(new THREE.CircleGeometry(0.3, 40)), std({ map: clockTex, roughness: 0.4 }), [CX, 2.85, -2.365], [1, 1, 1], { cast: false });
+  add(keep(new THREE.TorusGeometry(0.31, 0.025, 8, 40)), brass, [CX, 2.85, -2.36]);
+  add(box, std({ color: '#0e0a07' }), [CX, 1.45, -2.395], [0.5, 1.5, 0.02], { cast: false });
+  const pendulum = new THREE.Group(); pendulum.position.set(CX, 2.15, -2.38); scene.add(pendulum);
+  add(box, brass, [0, -0.45, 0], [0.025, 0.9, 0.015], { parent: pendulum });
+  add(keep(new THREE.CylinderGeometry(0.11, 0.11, 0.03, 28)), brass, [0, -0.95, 0], [1, 1, 1], { rx: Math.PI / 2, parent: pendulum });
+
+  // painting
+  add(box, std({ color: '#6b4b22', roughness: 0.4, metalness: 0.6 }), [3.3, 2.45, -2.95], [1.62, 1.24, 0.06]);
+  add(plane, std({ map: paintingTex, roughness: 0.55 }), [3.3, 2.45, -2.915], [1.4, 1.02, 1], { cast: false });
+
+  // desk + items
+  add(box, wood, [3.3, 0.92, -2.35], [2.0, 0.08, 0.9]);
+  for (const [x, z] of [[2.4, -2.72], [4.2, -2.72], [2.4, -1.98], [4.2, -1.98]]) add(box, darkWood, [x, 0.45, z], [0.08, 0.9, 0.08]);
+  add(box, darkWood, [3.3, 0.78, -2.35], [1.85, 0.2, 0.8]);
+  const bookCols = ['#6e1f1f', '#1f3a5a', '#2e4a2a', '#5a4220', '#3b2440'];
+  let by = 0.96;
+  for (let i = 0; i < 4; i++) { const t = 0.06 + rnd() * 0.04; add(box, std({ color: bookCols[i % 5], roughness: 0.7 }), [2.75, by + t / 2, -2.3], [0.5 - i * 0.04, t, 0.36], { ry: (rnd() - 0.5) * 0.4 }); by += t; }
+  add(box, std({ color: '#3a2412', roughness: 0.5 }), [3.75, 1.08, -2.4], [0.5, 0.24, 0.32]);                // locked chest
+  add(box, brass, [3.75, 1.08, -2.235], [0.08, 0.1, 0.02]);
+  add(keep(new THREE.CylinderGeometry(0.035, 0.05, 0.36, 12)), brass, [4.05, 1.14, -2.55]);                      // candlestick
+  add(keep(new THREE.CylinderGeometry(0.03, 0.03, 0.16, 10)), std({ color: '#e8dfcc', roughness: 0.6 }), [4.05, 1.4, -2.55]);
+  // chair
+  add(box, wood, [2.75, 0.5, -1.45], [0.55, 0.06, 0.55], { ry: 0.3 });
+  add(box, wood, [2.83, 0.95, -1.7], [0.55, 0.85, 0.06], { ry: 0.3 });
+  for (const [x, z] of [[2.55, -1.3], [3.0, -1.45], [2.48, -1.68], [2.95, -1.82]]) add(box, darkWood, [x, 0.24, z], [0.05, 0.48, 0.05]);
+
+  // bookshelf with instanced books
+  add(box, darkWood, [4.75, 1.6, -2.75], [1.4, 3.2, 0.04]);
+  add(box, darkWood, [4.07, 1.6, -2.6], [0.06, 3.2, 0.36]);
+  add(box, darkWood, [5.43, 1.6, -2.6], [0.06, 3.2, 0.36]);
+  const shelves = [0.08, 0.85, 1.62, 2.39, 3.16];
+  shelves.forEach(y => add(box, darkWood, [4.75, y, -2.6], [1.4, 0.05, 0.36]));
+  const books = new THREE.InstancedMesh(box, std({ roughness: 0.7 }), 64);
+  books.castShadow = books.receiveShadow = true;
+  const dummy = new THREE.Object3D(), col = new THREE.Color();
+  let bi = 0;
+  for (let s = 0; s < 4 && bi < 64; s++) {
+    let x = 4.14;
+    while (x < 5.32 && bi < 64) {
+      const w = 0.05 + rnd() * 0.05, hgt = 0.5 + rnd() * 0.22;
+      if (x + w > 5.38) break;
+      dummy.position.set(x + w / 2, shelves[s] + 0.025 + hgt / 2, -2.6 + (rnd() - 0.5) * 0.04);
+      dummy.rotation.set(0, 0, rnd() < 0.08 ? 0.18 : 0); dummy.scale.set(w, hgt, 0.28); dummy.updateMatrix();
+      books.setMatrixAt(bi, dummy.matrix);
+      books.setColorAt(bi, col.set(bookCols[Math.floor(rnd() * 5)]).multiplyScalar(0.7 + rnd() * 0.6));
+      x += w + 0.004; bi++;
+    }
+  }
+  books.count = bi;
+  scene.add(books);
+
+  // crates
+  const crateMat = std({ color: '#5c4128', roughness: 0.9 });
+  add(box, crateMat, [-1.5, 0.4, -1.8], [0.8, 0.8, 0.8], { ry: 0.25 });
+  add(box, crateMat, [-0.75, 0.3, -2.1], [0.6, 0.6, 0.6], { ry: -0.3 });
+  add(box, crateMat, [-1.4, 1.1, -1.85], [0.6, 0.6, 0.6], { ry: 0.6 });
+
+  // ---------- lights ----------
+  scene.add(new THREE.AmbientLight(0x6a7aa0, 0.12));
+  const moon = new THREE.DirectionalLight(0x7f9cff, 0.22);       // faint moonlight so silhouettes read
+  moon.position.set(-4, 5, 3);
+  scene.add(moon);
+  const spot = new THREE.SpotLight(beamColor, 420 * intensity, 0, 0.3, 0.55, 2);
+  spot.map = cookie;
+  spot.castShadow = true;
+  spot.shadow.mapSize.set(1024, 1024);
+  spot.shadow.bias = -0.0004;
+  spot.shadow.camera.near = 0.3; spot.shadow.camera.far = 20;
+  scene.add(spot, spot.target);
+
+  // ---------- dust motes lit only inside the cone ----------
+  const dustGeo = keep(new THREE.BufferGeometry());
+  const dp = new Float32Array(dust * 3), ds = new Float32Array(dust * 3);
+  for (let i = 0; i < dust; i++) {
+    dp[i * 3] = -5 + rnd() * 10; dp[i * 3 + 1] = 0.1 + rnd() * 4.1; dp[i * 3 + 2] = -2.9 + rnd() * 6.0;
+    ds[i * 3] = rnd(); ds[i * 3 + 1] = rnd(); ds[i * 3 + 2] = rnd();
+  }
+  dustGeo.setAttribute('position', new THREE.BufferAttribute(dp, 3));
+  dustGeo.setAttribute('aSeed', new THREE.BufferAttribute(ds, 3));
+  const dustMat = keep(new THREE.ShaderMaterial({
+    uniforms: { uTime: { value: 0 }, uPx: { value: 1 }, uLightPos: { value: new THREE.Vector3() }, uLightDir: { value: new THREE.Vector3(0, 0, -1) }, uCos: { value: new THREE.Vector2(0.95, 0.99) }, uColor: { value: new THREE.Color(beamColor) } },
+    vertexShader: /* glsl */`
+      attribute vec3 aSeed;
+      uniform float uTime, uPx;
+      uniform vec3 uLightPos, uLightDir;
+      uniform vec2 uCos;
+      varying float vB;
+      void main() {
+        vec3 p = position;
+        p.x += sin(uTime * (0.08 + aSeed.x * 0.1) + aSeed.y * 6.28) * 0.25;
+        p.z += cos(uTime * (0.07 + aSeed.z * 0.1) + aSeed.x * 6.28) * 0.25;
+        p.y = 0.1 + mod(p.y - uTime * (0.015 + aSeed.z * 0.03), 4.1);
+        vec3 d = p - uLightPos;
+        float dist = length(d);
+        float c = dot(d / dist, uLightDir);
+        vB = smoothstep(uCos.x, uCos.y, c) * clamp(14.0 / (dist * dist), 0.0, 1.2) * smoothstep(1.5, 3.5, dist) * (0.4 + aSeed.y * 0.6);
+        vec4 mv = modelViewMatrix * vec4(p, 1.0);
+        gl_PointSize = uPx * (0.6 + aSeed.z * 1.4) * 12.0 / -mv.z;
+        gl_Position = projectionMatrix * mv;
+      }`,
+    fragmentShader: /* glsl */`
+      uniform vec3 uColor;
+      varying float vB;
+      void main() {
+        float r = length(gl_PointCoord - 0.5);
+        float a = smoothstep(0.5, 0.0, r);
+        gl_FragColor = vec4(uColor * a * vB, 1.0);
+        #include <colorspace_fragment>
+      }`,
+    transparent: true, depthWrite: false, blending: THREE.AdditiveBlending
+  }));
+  const dustPts = new THREE.Points(dustGeo, dustMat);
+  dustPts.frustumCulled = false;
+  scene.add(dustPts);
+
+  // ---------- aiming ----------
+  const ray = new THREE.Raycaster(), ndc = new THREE.Vector2();
+  const userTarget = new THREE.Vector3(1.6, 2.2, -3), aim = new THREE.Vector3().copy(userTarget);
+  const room = { x0: -5.5, x1: 5.5, y0: 0, y1: 4.4, z0: -3 };
+  const hitRoom = (o, d, out) => {          // nearest wall / floor / ceiling hit
+    let t = Infinity;
+    if (d.z < 0) t = Math.min(t, (room.z0 - o.z) / d.z);
+    if (d.x < 0) t = Math.min(t, (room.x0 - o.x) / d.x);
+    if (d.x > 0) t = Math.min(t, (room.x1 - o.x) / d.x);
+    if (d.y < 0) t = Math.min(t, (room.y0 - o.y) / d.y);
+    if (d.y > 0) t = Math.min(t, (room.y1 - o.y) / d.y);
+    if (!isFinite(t)) t = 6;
+    return out.copy(o).addScaledVector(d, t);
+  };
+  const pointer = { last: -1e9 };
+  const onMove = e => {
+    const r = container.getBoundingClientRect();
+    const x = e.clientX - r.left, y = e.clientY - r.top;
+    if (x < 0 || y < 0 || x > r.width || y > r.height) return;
+    ndc.set(x / r.width * 2 - 1, 1 - y / r.height * 2);
+    ray.setFromCamera(ndc, camera);
+    hitRoom(ray.ray.origin, ray.ray.direction, userTarget);
+    pointer.last = performance.now();
+    if (reduceMotion) { aim.copy(userTarget); render(); }
+  };
+  let flood = false, flicker = 0;
+  const onDown = e => {
+    const r = container.getBoundingClientRect();
+    if (e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom) return;
+    flood = !flood; flicker = 1;
+    onMove(e);
+    if (reduceMotion) { spot.angle = flood ? 0.55 : 0.3; flicker = 0; render(); }
+  };
+  window.addEventListener('pointermove', onMove, { passive: true });
+  window.addEventListener('pointerdown', onDown, { passive: true });
+
+  // ghost searcher: visits points of interest with eased moves and a little hand jitter
+  const POIS = [[1.6, 2.2, -3], [CX, 2.8, -2.36], [CX, 1.3, -2.4], [3.3, 2.45, -2.9], [3.75, 1.05, -2.3], [4.75, 1.9, -2.6], [1.7, 0, -0.7], [-1.2, 1.0, -1.6]];
+  const ghost = new THREE.Vector3();
+  const ease = t => t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2;
+  const ghostAt = (t, out) => {
+    const seg = 3.4, k = Math.floor(t / seg), f = (t % seg) / seg;
+    const a = POIS[k % POIS.length], b = POIS[(k + 1) % POIS.length];
+    const m = ease(Math.min(1, Math.max(0, (f - 0.5) / 0.5)));
+    out.set(a[0] + (b[0] - a[0]) * m, a[1] + (b[1] - a[1]) * m, a[2] + (b[2] - a[2]) * m);
+    out.x += Math.sin(t * 1.7) * 0.08 + Math.sin(t * 4.3) * 0.02;
+    out.y += Math.cos(t * 1.3) * 0.06 + Math.sin(t * 5.1) * 0.015;
+    return out;
+  };
+
+  let time = 0;
+  const holder = new THREE.Vector3(), dir = new THREE.Vector3();
+  const update = (dt, now) => {
+    time += dt;
+    const idle = now - pointer.last > 2200;
+    const goal = idle ? ghostAt(time, ghost) : userTarget;
+    aim.lerp(goal, 1 - Math.exp(-dt * (idle ? 3 : 7)));
+    pendulum.rotation.z = Math.sin(time * 2.6) * 0.16;
+    spot.angle += ((flood ? 0.55 : 0.3) - spot.angle) * (1 - Math.exp(-dt * 6));
+    flicker = Math.max(0, flicker - dt * 2.5);
+    dustMat.uniforms.uTime.value = time;
+  };
+
+  const render = () => {
+    holder.set(0.45, -0.35, 0).applyQuaternion(camera.quaternion).add(camera.position);
+    spot.position.copy(holder);
+    spot.target.position.copy(aim);
+    const fl = flicker > 0 ? (Math.sin(time * 90) > 0.2 ? 1 : 0.25) : 1;
+    spot.intensity = 420 * intensity * fl * (flood ? 0.8 : 1);
+    dir.copy(aim).sub(holder).normalize();
+    dustMat.uniforms.uLightPos.value.copy(holder);
+    dustMat.uniforms.uLightDir.value.copy(dir);
+    dustMat.uniforms.uCos.value.set(Math.cos(spot.angle), Math.cos(spot.angle * (1 - spot.penumbra)));
+    renderer.render(scene, camera);
+  };
+
+  const resize = () => {
+    const w = Math.max(1, container.clientWidth), h = Math.max(1, container.clientHeight);
+    renderer.setSize(w, h, false);
+    const aspect = w / h;
+    camera.aspect = aspect;
+    if (aspect < 0.8) { camera.fov = 60; camera.position.set(1.0, 2.4, 3.4); lookAt.set(0.9, 1.25, -3); }
+    else { camera.fov = 50; camera.position.set(0.6, 1.7, 5.2); lookAt.set(-0.4, 1.55, -3); }
+    camera.lookAt(lookAt);
+    camera.updateProjectionMatrix();
+    dustMat.uniforms.uPx.value = renderer.getPixelRatio() * h / 800;
+    render();
+  };
+  const ro = new ResizeObserver(resize);
+  ro.observe(container);
+
+  let last = performance.now(), visible = true;
+  const frame = now => {
+    const dt = Math.max(0, Math.min((now - last) / 1000, 0.1)); last = now;
+    update(dt, now);
+    render();
+  };
+  const updateLoop = () => {
+    const run = visible && !document.hidden && !reduceMotion;
+    if (run) last = performance.now();
+    renderer.setAnimationLoop(run ? frame : null);
+  };
+  const io = new IntersectionObserver(([entry]) => { visible = entry.isIntersecting; updateLoop(); });
+  io.observe(container);
+  document.addEventListener('visibilitychange', updateLoop);
+
+  update(0, performance.now());
+  aim.copy(ghostAt(0, ghost));
+  resize();
+  updateLoop();
+
+  return {
+    destroy() {
+      renderer.setAnimationLoop(null);
+      io.disconnect();
+      ro.disconnect();
+      document.removeEventListener('visibilitychange', updateLoop);
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerdown', onDown);
+      books.dispose();
+      spot.dispose();
+      disposables.forEach(d => d.dispose());
+      renderer.dispose();
+      renderer.domElement.remove();
+    }
+  };
+}
+
+mount(document.querySelector('[data-fx]'));
+</script>
+</body>
+</html>

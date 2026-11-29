@@ -1,0 +1,258 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>018 · Living Cells</title>
+<!--
+@title Living Cells
+@category Section Backgrounds
+@use "Our science" section of a biotech company, a living tissue of cells behind the research pillars
+@prompt Create a "living cells" background for the "our science" section of a biotech company website in Three.js. Use one full-size quad with a ShaderMaterial that computes animated Voronoi cells: each cell center orbits slowly, the shader keeps the nearest and second-nearest distances to draw soft rounded membranes with a glowing rim, a darker cytoplasm gradient toward the edge and a small nucleus with a faint inner ring, and each cell gets its own tint between deep teal and violet that breathes over time. Cells near the pointer swell and brighten as if they are reacting to a stimulus. A dark vignette and a darker band behind the headline keep the copy readable. The headline, three research pillars and a stats row are real HTML over the canvas. Make it website-ready: mount it into a container element with a ResizeObserver, cap the pixel ratio, pause rendering when it is off-screen or the tab is hidden, show a still frame for prefers-reduced-motion, and return a destroy() function that cleans everything up. One HTML file, Three.js from a CDN import map, no external assets.
+@tech ShaderMaterial, animated Voronoi (F1/F2), membrane rim lighting, per-cell hash tint, pointer stimulus
+@stat 1 quad, 1 draw call, 3x3 neighbor search per pixel
+@controls Move the cursor to stimulate nearby cells · Cells drift and breathe on their own
+-->
+<style>
+  :root { --bg: #050d14; --ink: #e9f6f5; --muted: #93aeb2; --mint: #6ff2d0; --violet: #a78bfa; --line: rgba(160,240,225,.14); }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; background: var(--bg); color: var(--ink); font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+  a { color: inherit; text-decoration: none; }
+
+  .prev { background: #eef4f3; color: #0b2026; padding: 30px clamp(16px, 5vw, 64px) 34px; }
+  .prev .in { max-width: 1120px; margin: 0 auto; display: flex; flex-wrap: wrap; justify-content: space-between; align-items: end; gap: 16px 40px; }
+  .prev p { margin: 0; max-width: 60ch; font-size: 15px; line-height: 1.6; color: #3a5359; }
+  .prev strong { display: block; font-size: 22px; color: #0b2026; letter-spacing: -0.02em; margin-bottom: 6px; }
+  .prev a { font-size: 14px; font-weight: 600; color: #0f766e; }
+
+  .science { position: relative; isolation: isolate; overflow: hidden; padding: 96px clamp(16px, 5vw, 64px) 88px; }
+  .fx { position: absolute; inset: 0; z-index: -1; }
+  .fx canvas { display: block; width: 100%; height: 100%; }
+
+  .wrap { max-width: 1120px; margin: 0 auto; }
+  .eyebrow { font-family: ui-monospace, Menlo, Consolas, monospace; font-size: 12.5px; letter-spacing: .14em; text-transform: uppercase; color: var(--mint); margin: 0 0 18px; }
+  h2 { margin: 0 0 18px; font-size: clamp(2.2rem, 5vw, 3.9rem); line-height: 1.02; letter-spacing: -0.04em; font-weight: 700; max-width: 15ch; text-wrap: balance; }
+  h2 em { font-style: normal; background: linear-gradient(90deg, var(--mint), var(--violet)); -webkit-background-clip: text; background-clip: text; color: transparent; }
+  .lede { text-shadow: 0 0 12px var(--bg), 0 0 3px var(--bg); margin: 0 0 52px; color: #a9c2c5; font-size: 17px; line-height: 1.65; max-width: 56ch; }
+
+  .pillars { list-style: none; padding: 0; margin: 0 0 48px; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px; }
+  .pillar { background: rgba(6, 18, 26, .7); border: 1px solid var(--line); border-radius: 16px; padding: 24px; backdrop-filter: blur(10px); -webkit-backdrop-filter: blur(10px); }
+  .pillar .n { font-family: ui-monospace, Menlo, Consolas, monospace; font-size: 12px; color: var(--mint); letter-spacing: .1em; }
+  .pillar h3 { margin: 12px 0 8px; font-size: 18px; letter-spacing: -0.01em; }
+  .pillar p { margin: 0; font-size: 14.5px; line-height: 1.6; color: var(--muted); }
+  .pillar a { display: inline-block; margin-top: 16px; font-size: 14px; font-weight: 600; color: var(--ink); border-bottom: 1px solid var(--line); padding-bottom: 2px; }
+
+  .stats { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 16px; border-top: 1px solid var(--line); padding-top: 28px; margin: 0; }
+  .stats dd { margin: 0; font-size: clamp(1.6rem, 3vw, 2.3rem); font-weight: 700; letter-spacing: -0.03em; }
+  .stats dt { font-size: 13.5px; color: var(--muted); margin-top: 4px; line-height: 1.4; }
+
+  @media (max-width: 900px) { .pillars { grid-template-columns: 1fr; } .stats { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+  @media (max-width: 640px) { .science { padding: 64px 16px; } .lede { margin-bottom: 36px; } }
+</style>
+</head>
+<body>
+<div class="prev">
+  <div class="in">
+    <p><strong>Phase II readout expected Q3 2027</strong>Our lead program, CLV-201, is enrolling across 14 sites for patients with treatment-resistant fibrosis.</p>
+    <a href="#">Read the trial update →</a>
+  </div>
+</div>
+
+<section class="science" aria-labelledby="sci-title">
+  <div class="fx" data-fx aria-hidden="true"></div>
+  <div class="wrap">
+    <p class="eyebrow">Our science</p>
+    <h2 id="sci-title">We teach tired cells to <em>repair themselves</em></h2>
+    <p class="lede">Cellvane maps how fibroblasts decide to scar instead of heal, then designs small molecules that nudge them back toward regeneration, one signaling pathway at a time.</p>
+    <ul class="pillars">
+      <li class="pillar"><span class="n">01 · DISCOVER</span><h3>Single-cell atlases</h3><p>We profile 2.1 million cells from donor tissue to find the switches that flip a cell from healing to scarring.</p><a href="#">Explore the atlas</a></li>
+      <li class="pillar"><span class="n">02 · DESIGN</span><h3>Pathway-precise chemistry</h3><p>Our platform screens 40,000 compounds a week against living organoids, not isolated proteins.</p><a href="#">How we screen</a></li>
+      <li class="pillar"><span class="n">03 · DELIVER</span><h3>Tissue-targeted dosing</h3><p>Inhaled and topical formats keep the drug where the damage is and away from healthy organs.</p><a href="#">Our pipeline</a></li>
+    </ul>
+    <dl class="stats">
+      <div><dd>4</dd><dt>programs in the clinic</dt></div>
+      <div><dd>62</dd><dt>peer-reviewed papers since 2019</dt></div>
+      <div><dd>2.1M</dd><dt>cells profiled in our atlas</dt></div>
+      <div><dd>140</dd><dt>scientists in Basel and Boston</dt></div>
+    </dl>
+  </div>
+</section>
+
+<script type="importmap">
+{
+  "imports": {
+    "three": "https://cdn.jsdelivr.net/npm/three@0.186.1/build/three.module.js",
+    "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.186.1/examples/jsm/"
+  }
+}
+</script>
+
+<script type="module">
+import * as THREE from 'three';
+
+/**
+ * Animated Voronoi cell tissue.
+ * Usage: const fx = mount(element, { colorA, colorB, scale, speed }); later fx.destroy();
+ */
+function mount(container, { colorA = '#14b8a6', colorB = '#8b5cf6', base = '#050d14', scale = 1, speed = 1 } = {}) {
+  const reduceMotion = matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+  const renderer = new THREE.WebGLRenderer({ antialias: false, alpha: false, powerPreference: 'high-performance' });
+  renderer.setPixelRatio(Math.min(devicePixelRatio, 1.5));
+  container.appendChild(renderer.domElement);
+
+  const scene = new THREE.Scene();
+  const camera = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
+
+  const uniforms = {
+    uTime: { value: 18 },
+    uRes: { value: new THREE.Vector2(1, 1) },
+    uPointer: { value: new THREE.Vector2(0.75, 0.4) },
+    uStim: { value: 0.0 },
+    uScale: { value: scale },
+    uA: { value: new THREE.Color(colorA) },
+    uB: { value: new THREE.Color(colorB) },
+    uBase: { value: new THREE.Color(base) }
+  };
+
+  const material = new THREE.ShaderMaterial({
+    uniforms,
+    vertexShader: `void main() { gl_Position = vec4(position.xy, 0.0, 1.0); }`,
+    fragmentShader: /* glsl */`
+      uniform float uTime, uStim, uScale;
+      uniform vec2 uRes, uPointer;
+      uniform vec3 uA, uB, uBase;
+
+      vec3 hash32(vec2 p) {
+        vec3 p3 = fract(vec3(p.xyx) * vec3(0.1031, 0.1030, 0.0973));
+        p3 += dot(p3, p3.yxz + 33.33);
+        return fract((p3.xxy + p3.yzz) * p3.zyx);
+      }
+
+      void main() {
+        vec2 uv = gl_FragCoord.xy / uRes;
+        float aspect = uRes.x / uRes.y;
+        float cellsAcross = mix(6.5, 12.0, clamp((aspect - 0.5) / 1.3, 0.0, 1.0)) * uScale;
+        vec2 p = uv * vec2(aspect, 1.0) * (cellsAcross / aspect);
+        vec2 pp = uPointer * vec2(aspect, 1.0) * (cellsAcross / aspect);
+        float t = uTime * 0.18;
+
+        vec2 i = floor(p), f = fract(p);
+        float d1 = 9.0, d2 = 9.0;
+        vec2 c1 = vec2(0.0), id1 = vec2(0.0);
+        for (int y = -1; y <= 1; y++)
+        for (int x = -1; x <= 1; x++) {
+          vec2 g = vec2(float(x), float(y));
+          vec3 h = hash32(i + g);
+          vec2 o = 0.5 + 0.36 * vec2(sin(t * (0.6 + h.z) + 6.2831 * h.x), cos(t * (0.5 + h.x) + 6.2831 * h.y));
+          vec2 c = g + o;
+          // cells near the stimulus push their neighbours away slightly (they swell)
+          vec2 wc = i + c;
+          float near = exp(-dot(wc - pp, wc - pp) * 0.5) * uStim;
+          vec2 r = c - f;
+          float d = length(r) * (1.0 - 0.18 * near);
+          if (d < d1) { d2 = d1; d1 = d; c1 = r; id1 = i + g; }
+          else if (d < d2) { d2 = d; }
+        }
+        float edge = d2 - d1;                              // 0 at membranes
+        vec3 h = hash32(id1);
+        float breathe = 0.5 + 0.5 * sin(uTime * (0.35 + h.z * 0.4) + h.x * 6.2831);
+        float stim = exp(-dot(id1 + 0.5 - pp, id1 + 0.5 - pp) * 0.22) * uStim;
+
+        vec3 tint = mix(uA, uB, smoothstep(0.15, 0.85, h.y));
+        float cyto = smoothstep(0.0, 0.42, edge);          // interior factor
+        vec3 col = uBase;
+        col += tint * (0.025 + 0.025 * breathe + 0.12 * stim) * cyto;                   // cytoplasm
+        col += tint * (1.0 - smoothstep(0.0, 0.12, edge)) * (0.14 + 0.45 * stim);         // membrane glow
+        col += tint * (1.0 - smoothstep(0.0, 0.03, edge)) * (0.16 + 0.3 * stim);          // crisp membrane line
+        // nucleus with a faint ring
+        float nr = 0.13 + 0.03 * breathe + 0.04 * stim;
+        float dn = length(c1 - (h.xy - 0.5) * 0.08);
+        col += mix(tint, vec3(1.0), 0.2) * (1.0 - smoothstep(nr * 0.6, nr, dn)) * (0.07 + 0.35 * stim);
+        col += tint * (1.0 - smoothstep(0.0, 0.02, abs(dn - nr * 1.45))) * (0.05 + 0.15 * stim);
+        // a few tiny organelles
+        vec3 h2 = hash32(id1 * 7.7 + 3.1);
+        col += tint * (1.0 - smoothstep(0.02, 0.035, length(c1 + (h2.xy - 0.5) * 0.5))) * (0.06 + 0.2 * stim) * cyto;
+
+        // readability: vignette + darker band behind the headline and lede (top-left)
+        col *= 1.0 - 0.45 * smoothstep(0.25, 1.05, length((uv - vec2(0.55, 0.5)) * vec2(1.1, 1.25)));
+        float band = smoothstep(0.85, 0.0, uv.x) * smoothstep(0.45, 0.95, uv.y);
+        if (aspect < 1.0) band = smoothstep(0.55, 0.95, uv.y) * 0.9;
+        col = mix(col, uBase, band * 0.6);
+        gl_FragColor = vec4(col, 1.0);
+        #include <colorspace_fragment>
+      }
+    `
+  });
+  const quad = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), material);
+  scene.add(quad);
+
+  const target = new THREE.Vector2(0.75, 0.4);
+  let stimTarget = 0.7, lastMove = -1e9;
+  const onPointer = e => {
+    const r = container.getBoundingClientRect();
+    const x = (e.clientX - r.left) / r.width, y = 1 - (e.clientY - r.top) / r.height;
+    if (x < 0 || x > 1 || y < 0 || y > 1) { stimTarget = 0; return; }
+    target.set(x, y);
+    stimTarget = 1;
+    lastMove = performance.now();
+    if (reduceMotion) { uniforms.uPointer.value.copy(target); uniforms.uStim.value = 1; render(); }
+  };
+  window.addEventListener('pointermove', onPointer, { passive: true });
+
+  const render = () => renderer.render(scene, camera);
+
+  const resize = () => {
+    const w = Math.max(1, container.clientWidth), h = Math.max(1, container.clientHeight);
+    renderer.setSize(w, h, false);
+    renderer.getDrawingBufferSize(uniforms.uRes.value);
+    render();
+  };
+  const ro = new ResizeObserver(resize);
+  ro.observe(container);
+
+  let last = performance.now(), visible = true, time = uniforms.uTime.value;
+  uniforms.uStim.value = 0.7;
+  const frame = now => {
+    const dt = Math.min((now - last) / 1000, 0.1); last = now;
+    time += dt * speed;
+    uniforms.uTime.value = time;
+    if (now - lastMove > 3000) {             // idle: the stimulus wanders through the lower right
+      target.set(0.7 + Math.sin(time * 0.15) * 0.2, 0.35 + Math.sin(time * 0.11 + 1.0) * 0.2);
+      stimTarget = 0.7;
+    }
+    uniforms.uPointer.value.lerp(target, Math.min(1, dt * 2));
+    uniforms.uStim.value += (stimTarget - uniforms.uStim.value) * Math.min(1, dt * 1.5);
+    render();
+  };
+  const updateLoop = () => {
+    const run = visible && !document.hidden && !reduceMotion;
+    if (run) last = performance.now();
+    renderer.setAnimationLoop(run ? frame : null);
+  };
+  const io = new IntersectionObserver(([entry]) => { visible = entry.isIntersecting; updateLoop(); });
+  io.observe(container);
+  document.addEventListener('visibilitychange', updateLoop);
+
+  resize();
+  updateLoop();
+
+  return {
+    destroy() {
+      renderer.setAnimationLoop(null);
+      io.disconnect();
+      ro.disconnect();
+      document.removeEventListener('visibilitychange', updateLoop);
+      window.removeEventListener('pointermove', onPointer);
+      quad.geometry.dispose();
+      material.dispose();
+      renderer.dispose();
+      renderer.domElement.remove();
+    }
+  };
+}
+
+mount(document.querySelector('[data-fx]'));
+</script>
+</body>
+</html>

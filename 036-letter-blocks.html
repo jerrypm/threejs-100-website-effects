@@ -1,0 +1,387 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>036 · Letter Blocks</title>
+<!--
+@title Letter Blocks
+@category Text Effects
+@use Kids' learning app hero, the headline spelled out with chunky toy letter blocks that drop in, hop and flip
+@prompt Build a phonics app hero for young children where "LEARN & PLAY" is spelled with chunky 3D toy blocks in Three.js. Each letter is a RoundedBoxGeometry block with UVs remapped into a 3×2 CanvasTexture atlas: capital on the front, lowercase on the back, dots, stars and stripes elsewhere, in crayon colours. A directional light casts shadows onto a ShadowMaterial floor. Blocks drop in with a bounce, random blocks hop and turn when idle, hover lifts a block, and clicking one (Raycaster) spins it while an HTML caption names the letter sound. Two rows on phones; a hidden h1, copy and buttons stay HTML. Make it website-ready: mount it into a container element with a ResizeObserver, cap the pixel ratio, pause rendering when it is off-screen or the tab is hidden, show a still frame for prefers-reduced-motion, and return a destroy() function that cleans everything up. One HTML file, Three.js from a CDN import map, no external assets.
+@tech RoundedBoxGeometry with atlas UVs, per-block CanvasTexture, Raycaster picking, bounce and hop easing, PCF shadows on ShadowMaterial
+@stat 11 blocks (shared geometry, 1,944 vertices each), 12 draw calls plus shadow pass
+@controls Tap or click a block to hear its sound and watch it spin · Hover to lift a block · Blocks hop on their own when idle
+-->
+<style>
+  :root { --bg: #fff4dc; --ink: #2b2140; --muted: #6c6280; --coral: #ff6b5b; --sun: #ffc23d; --teal: #22b8a6; --sky: #4aa3ff; --grape: #8b6cf2; --line: rgba(43,33,64,.12); }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; background: var(--bg); color: var(--ink); font-family: ui-rounded, "SF Pro Rounded", system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+  a { color: inherit; text-decoration: none; }
+  .sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0 0 0 0); clip-path: inset(50%); white-space: nowrap; border: 0; }
+
+  .hero { position: relative; min-height: 100vh; min-height: 100svh; display: flex; flex-direction: column; overflow: hidden;
+    background: radial-gradient(circle at 8% 20%, rgba(255,194,61,.35) 0 90px, transparent 91px), radial-gradient(circle at 94% 78%, rgba(74,163,255,.18) 0 140px, transparent 141px), radial-gradient(circle at 86% 14%, rgba(255,107,91,.16) 0 46px, transparent 47px), var(--bg); }
+  .nav { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 20px clamp(16px, 5vw, 64px); }
+  .logo { font-weight: 800; font-size: 20px; letter-spacing: -0.01em; display: flex; align-items: center; gap: 10px; }
+  .logo i { width: 30px; height: 30px; border-radius: 9px; background: var(--coral); box-shadow: inset 0 -4px 0 rgba(0,0,0,.15); display: grid; place-items: center; color: #fff; font-style: normal; font-size: 16px; }
+  .links { display: flex; gap: 26px; font-size: 15px; font-weight: 600; color: var(--muted); }
+  .links a:hover { color: var(--ink); }
+  .btn { display: inline-flex; align-items: center; gap: 8px; padding: 14px 24px; border-radius: 16px; font-weight: 750; font-size: 16px; }
+  .btn.small { padding: 10px 16px; font-size: 14px; border-radius: 12px; }
+  .btn.primary { background: var(--ink); color: #fff; box-shadow: 0 5px 0 #120b22; }
+  .btn.sun { background: var(--sun); color: var(--ink); box-shadow: 0 5px 0 #d79a12; }
+  .btn.ghost { background: #fff; border: 2px solid var(--line); }
+  .btn:focus-visible { outline: 3px solid var(--sky); outline-offset: 3px; }
+
+  .top { text-align: center; padding: clamp(8px, 2vw, 20px) clamp(16px, 5vw, 64px) 0; }
+  .eyebrow { display: inline-flex; align-items: center; gap: 8px; font-size: 14px; font-weight: 700; color: var(--teal); background: #fff; border: 2px solid rgba(34,184,166,.25); padding: 6px 14px; border-radius: 999px; margin: 0; }
+  .stage { position: relative; height: clamp(230px, 27vw, 330px); width: min(1200px, 100%); margin: 0 auto; cursor: pointer; touch-action: pan-y; }
+  .stage canvas { display: block; width: 100%; height: 100%; }
+  .caption { min-height: 36px; margin: -6px 0 8px; display: flex; justify-content: center; }
+  .caption span { display: inline-flex; align-items: center; gap: 10px; font-size: 15px; font-weight: 650; background: #fff; border: 2px solid var(--line); padding: 6px 16px; border-radius: 999px; }
+  .caption b { font-size: 20px; color: var(--coral); }
+  .bottom { text-align: center; padding: 0 clamp(16px, 5vw, 64px) 40px; }
+  .sub { font-size: clamp(1.05rem, 1.6vw, 1.25rem); line-height: 1.55; color: var(--muted); max-width: 50ch; margin: 0 auto 26px; }
+  .sub b { color: var(--ink); }
+  .cta { display: flex; flex-wrap: wrap; gap: 14px; justify-content: center; }
+  .feats { list-style: none; display: flex; flex-wrap: wrap; justify-content: center; gap: 10px; margin: 30px 0 0; padding: 0; }
+  .feats li { font-size: 14px; font-weight: 650; padding: 8px 14px; border-radius: 12px; background: rgba(255,255,255,.7); border: 2px solid var(--line); }
+  .feats li::before { content: ""; display: inline-block; width: 10px; height: 10px; border-radius: 3px; margin-right: 8px; background: var(--c, var(--teal)); }
+
+  @media (max-width: 760px) { .links { display: none; } .stage { height: clamp(250px, 72vw, 320px); } }
+</style>
+</head>
+<body>
+<section class="hero">
+  <nav class="nav" aria-label="Main">
+    <a class="logo" href="#"><i>b</i>Bumblebook</a>
+    <div class="links"><a href="#">Games</a><a href="#">For parents</a><a href="#">For schools</a><a href="#">Pricing</a></div>
+    <a class="btn small sun" href="#">Try it free</a>
+  </nav>
+
+  <div class="top">
+    <p class="eyebrow">★ Phonics games for ages 3 – 7</p>
+  </div>
+  <h1 class="sr-only">Learn &amp; play</h1>
+  <div class="stage" data-fx aria-hidden="true"></div>
+  <div class="caption" aria-live="polite"><span data-caption>Tap a block to hear its sound</span></div>
+
+  <div class="bottom">
+    <p class="sub">Ten-minute letter games that grow with your child. <b>240 lessons</b>, read-aloud stories and zero ads, designed with early-years teachers.</p>
+    <div class="cta">
+      <a class="btn primary" href="#">Start 14 days free</a>
+      <a class="btn ghost" href="#">Watch a lesson</a>
+    </div>
+    <ul class="feats">
+      <li style="--c: var(--coral)">Works offline</li>
+      <li style="--c: var(--sky)">Progress reports for parents</li>
+      <li style="--c: var(--grape)">Up to 4 child profiles</li>
+    </ul>
+  </div>
+</section>
+
+<script type="importmap">
+{
+  "imports": {
+    "three": "https://cdn.jsdelivr.net/npm/three@0.186.1/build/three.module.js",
+    "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.186.1/examples/jsm/"
+  }
+}
+</script>
+
+<script type="module">
+import * as THREE from 'three';
+import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
+
+// Atlas layout (3 × 2 cells): which cell each box face group uses. Groups: +x, -x, +y, -y, +z (front), -z (back)
+const CELLS = [[2, 1], [2, 0], [1, 1], [1, 0], [0, 1], [0, 0]];
+const FONT = 'ui-rounded, "SF Pro Rounded", system-ui, -apple-system, "Segoe UI", Roboto, sans-serif';
+
+function paintAtlas(canvas, letter, lower, color, cell) {
+  canvas.width = cell * 3; canvas.height = cell * 2;
+  const c = canvas.getContext('2d');
+  const shade = (hex, k) => { const n = parseInt(hex.slice(1), 16); const f = v => Math.max(0, Math.min(255, Math.round(v * k))); return `rgb(${f(n >> 16)},${f((n >> 8) & 255)},${f(n & 255)})`; };
+  // canvas row 0 is the top of the texture = v near 1, so the atlas row index "1" is drawn at canvas y = 0
+  const at = (col, row) => [col * cell, (1 - row) * cell];
+  for (let col = 0; col < 3; col++) for (let row = 0; row < 2; row++) {
+    const [x, y] = at(col, row);
+    c.fillStyle = color; c.fillRect(x, y, cell, cell);
+    c.strokeStyle = shade(color, 0.86); c.lineWidth = cell * 0.05;
+    c.strokeRect(x + cell * 0.1, y + cell * 0.1, cell * 0.8, cell * 0.8);  // embossed frame
+  }
+  const glyph = (txt, col, row, size, weight = 900) => {
+    const [x, y] = at(col, row);
+    c.font = `${weight} ${size}px ${FONT}`; c.textAlign = 'center'; c.textBaseline = 'middle';
+    const m = c.measureText(txt);
+    const cy = y + cell / 2 + (m.actualBoundingBoxAscent - m.actualBoundingBoxDescent) / 2;
+    c.textBaseline = 'alphabetic';
+    c.fillStyle = 'rgba(0,0,0,.16)'; c.fillText(txt, x + cell / 2, cy + cell * 0.025);
+    c.fillStyle = '#fff'; c.fillText(txt, x + cell / 2, cy);
+  };
+  glyph(letter, 0, 1, cell * 0.66);                 // front
+  glyph(lower, 0, 0, cell * 0.62, 800);             // back
+  const [tx, ty] = at(1, 1);                        // top: dots
+  c.fillStyle = 'rgba(255,255,255,.9)';
+  for (const [a, b] of [[0.3, 0.3], [0.7, 0.3], [0.5, 0.5], [0.3, 0.7], [0.7, 0.7]]) { c.beginPath(); c.arc(tx + a * cell, ty + b * cell, cell * 0.07, 0, 7); c.fill(); }
+  const star = (col, row) => {                      // side: star
+    const [x, y] = at(col, row), cx = x + cell / 2, cy = y + cell / 2;
+    c.beginPath();
+    for (let i = 0; i < 10; i++) { const r = i % 2 ? cell * 0.12 : cell * 0.28, a = i * Math.PI / 5 - Math.PI / 2; c.lineTo(cx + Math.cos(a) * r, cy + Math.sin(a) * r); }
+    c.closePath(); c.fillStyle = '#fff'; c.fill();
+  };
+  star(2, 1);
+  const [sx, sy] = at(2, 0);                        // other side: stripes
+  c.save(); c.beginPath(); c.rect(sx + cell * 0.18, sy + cell * 0.18, cell * 0.64, cell * 0.64); c.clip();
+  c.strokeStyle = 'rgba(255,255,255,.85)'; c.lineWidth = cell * 0.08;
+  for (let i = -2; i < 4; i++) { c.beginPath(); c.moveTo(sx + i * cell * 0.25, sy + cell); c.lineTo(sx + i * cell * 0.25 + cell, sy); c.stroke(); }
+  c.restore();
+  const [bx, by] = at(1, 0);                        // bottom: plain circle
+  c.fillStyle = 'rgba(255,255,255,.85)'; c.beginPath(); c.arc(bx + cell / 2, by + cell / 2, cell * 0.16, 0, 7); c.fill();
+}
+
+const easeOutBounce = x => {
+  const n = 7.5625, d = 2.75;
+  if (x < 1 / d) return n * x * x;
+  if (x < 2 / d) return n * (x -= 1.5 / d) * x + 0.75;
+  if (x < 2.5 / d) return n * (x -= 2.25 / d) * x + 0.9375;
+  return n * (x -= 2.625 / d) * x + 0.984375;
+};
+const easeInOut = x => x < 0.5 ? 4 * x * x * x : 1 - Math.pow(-2 * x + 2, 3) / 2;
+
+/**
+ * Toy letter blocks that spell a word.
+ * Usage: const fx = mount(element, { word, colors, onPick }); later fx.destroy();
+ */
+function mount(container, {
+  word = 'LEARN & PLAY',
+  colors = ['#ff6b5b', '#ffc23d', '#22b8a6', '#4aa3ff', '#8b6cf2'],
+  sounds = { L: 'lemon', E: 'egg', A: 'apple', R: 'rocket', N: 'nest', P: 'panda', Y: 'yo-yo', '&': 'and' },
+  onPick = () => {}
+} = {}) {
+  const reduceMotion = matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+  const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true, powerPreference: 'high-performance' });
+  const pr = Math.min(devicePixelRatio, 2);
+  renderer.setPixelRatio(pr);
+  renderer.setClearColor(0x000000, 0);
+  renderer.shadowMap.enabled = true;
+  renderer.shadowMap.type = THREE.PCFShadowMap;
+  container.appendChild(renderer.domElement);
+
+  const scene = new THREE.Scene();
+  const camera = new THREE.PerspectiveCamera(28, 1, 0.1, 200);
+
+  scene.add(new THREE.HemisphereLight(0xffffff, 0xffe2b8, 2.2));
+  const sun = new THREE.DirectionalLight(0xffffff, 2.2);
+  sun.position.set(-4, 9, 7);
+  sun.castShadow = true;
+  sun.shadow.mapSize.set(1024, 1024);
+  sun.shadow.camera.left = -9; sun.shadow.camera.right = 9; sun.shadow.camera.top = 6; sun.shadow.camera.bottom = -6;
+  sun.shadow.radius = 4; sun.shadow.bias = -0.0015;
+  scene.add(sun);
+
+  const floor = new THREE.Mesh(new THREE.PlaneGeometry(40, 30), new THREE.ShadowMaterial({ color: 0x5a3b10, opacity: 0.16 }));
+  floor.rotation.x = -Math.PI / 2;
+  floor.receiveShadow = true;
+  scene.add(floor);
+
+  // Shared rounded block with UVs remapped into the 3 × 2 atlas
+  const geometry = new RoundedBoxGeometry(1, 1, 1, 4, 0.14);
+  const uv = geometry.attributes.uv;
+  for (let g = 0; g < geometry.groups.length; g++) {
+    const { start, count } = geometry.groups[g];
+    const [col, row] = CELLS[g];
+    for (let i = start; i < start + count; i++) {
+      const u = THREE.MathUtils.clamp(uv.getX(i), 0, 1), v = THREE.MathUtils.clamp(uv.getY(i), 0, 1);
+      uv.setXY(i, (col + 0.02 + u * 0.96) / 3, (row + 0.02 + v * 0.96) / 2);
+    }
+  }
+  geometry.clearGroups();
+  uv.needsUpdate = true;
+
+  const letters = [...word];
+  const blocks = [];
+  let ci = 0;
+  letters.forEach((ch, i) => {
+    if (ch === ' ') { blocks.push(null); return; }
+    const color = colors[ci++ % colors.length];
+    const canvas = document.createElement('canvas');
+    const texture = new THREE.CanvasTexture(canvas);
+    texture.colorSpace = THREE.SRGBColorSpace;
+    texture.anisotropy = 4;
+    const material = new THREE.MeshStandardMaterial({ map: texture, roughness: 0.55, metalness: 0 });
+    const mesh = new THREE.Mesh(geometry, material);
+    mesh.castShadow = true;
+    const pivot = new THREE.Group();
+    pivot.add(mesh);
+    scene.add(pivot);
+    blocks.push({ ch, lower: ch === '&' ? '+' : ch.toLowerCase(), color, canvas, texture, material, mesh, pivot,
+      home: new THREE.Vector3(), tilt: (Math.random() - 0.5) * 0.28, drop: -i * 0.09, hop: -1, spin: 0, lift: 0, cell: 0, index: i });
+  });
+  const live = blocks.filter(Boolean);
+
+  // Layout: one row on wide containers, two rows (split at the space nearest the middle) on narrow ones
+  let rows = 1;
+  const layout = (aspect) => {
+    const words = word.split(' ');
+    rows = aspect < 2.1 && words.length > 1 ? 2 : 1;
+    let lineSets;
+    if (rows === 1) lineSets = [letters.map((c, i) => i)];
+    else {
+      let best = 1, bestD = Infinity;
+      for (let k = 1; k < words.length; k++) { const a = words.slice(0, k).join(' ').length, b = words.slice(k).join(' ').length; if (Math.abs(a - b) < bestD) { bestD = Math.abs(a - b); best = k; } }
+      const first = words.slice(0, best).join(' ').length;
+      lineSets = [letters.map((c, i) => i).filter(i => i < first), letters.map((c, i) => i).filter(i => i > first)];
+    }
+    const step = 1.16, space = 0.62, rowStep = rows === 2 ? 2.5 : 0;
+    let maxW = 0;
+    lineSets.forEach((set, r) => {
+      while (set.length && letters[set[0]] === ' ') set.shift();
+      const adv = set.map(idx => letters[idx] === ' ' ? space : step);
+      const w = adv.reduce((p, q) => p + q, 0) - (step - 1);
+      maxW = Math.max(maxW, w);
+      let x = -w / 2;
+      set.forEach((idx, k) => {
+        const b = blocks[idx];
+        if (b) b.home.set(x + 0.5, 0.5, (r - (lineSets.length - 1) / 2) * rowStep);
+        x += adv[k];
+      });
+    });
+    return { w: maxW + 0.8, d: rowStep + 1.2 };
+  };
+
+  const render = () => renderer.render(scene, camera);
+
+  const resize = () => {
+    const w = Math.max(1, container.clientWidth), h = Math.max(1, container.clientHeight);
+    renderer.setSize(w, h, false);
+    camera.aspect = w / h;
+    const box = layout(camera.aspect);
+    const t = Math.tan(THREE.MathUtils.degToRad(camera.fov / 2));
+    // looks down a little; steeper for two rows so the back row stays visible over the front one
+    const elev = rows === 2 ? 0.62 : 0.4;
+    const distW = box.w / 2 / (t * camera.aspect);
+    const distH = (box.d * Math.sin(elev) + Math.cos(elev) + 1.3) / 2 / t;
+    const dist = Math.max(distW, distH) * 1.02 + box.d * 0.3;
+    camera.position.set(0, 0.75 + Math.sin(elev) * dist, Math.cos(elev) * dist);
+    camera.lookAt(0, 0.75, 0);
+    camera.updateProjectionMatrix();
+    // atlas cell resolution follows the on-screen block size
+    const blockPx = h / (2 * t * dist);
+    const cell = Math.min(320, Math.max(96, Math.ceil(blockPx * pr * 1.15 / 32) * 32));
+    for (const b of live) {
+      if (b.cell !== cell) { paintAtlas(b.canvas, b.ch, b.lower, b.color, cell); b.texture.dispose(); b.texture.needsUpdate = true; b.cell = cell; }
+      if (reduceMotion) place(b, 0);
+    }
+    render();
+  };
+  const ro = new ResizeObserver(resize);
+  ro.observe(container);
+
+  function place(b, t) {
+    let y = 0, sq = 1;
+    if (b.drop < 1) {
+      const p = Math.max(0, b.drop);
+      y = (1 - easeOutBounce(p)) * 6;
+    }
+    if (b.hop >= 0) {
+      const p = b.hop;
+      y += Math.sin(Math.min(1, p / 0.8) * Math.PI) * 1.25;
+      if (p < 0.12) sq = 1 - Math.sin(p / 0.12 * Math.PI) * 0.12;
+      if (p > 0.8) sq = 1 - Math.sin((p - 0.8) / 0.2 * Math.PI) * 0.14;
+      b.mesh.rotation.y = b.spin + easeInOut(Math.min(1, p / 0.85)) * Math.PI * 2;
+    }
+    y += b.lift * 0.35 + (reduceMotion ? 0 : Math.sin(t * 2.2 + b.index * 0.6) * 0.03);
+    b.pivot.position.set(b.home.x, y, b.home.z);
+    b.pivot.rotation.y = b.tilt;
+    b.pivot.scale.set(1 + (1 - sq) * 0.5, sq, 1 + (1 - sq) * 0.5);
+    b.pivot.position.y += (sq - 1) * 0.5;               // squash from the floor up
+  }
+
+  // Picking
+  const raycaster = new THREE.Raycaster();
+  const ndc = new THREE.Vector2();
+  let hovered = null;
+  const pick = e => {
+    const r = container.getBoundingClientRect();
+    ndc.set(((e.clientX - r.left) / r.width) * 2 - 1, -((e.clientY - r.top) / r.height) * 2 + 1);
+    raycaster.setFromCamera(ndc, camera);
+    const hit = raycaster.intersectObjects(live.map(b => b.mesh), false)[0];
+    return hit ? live.find(b => b.mesh === hit.object) : null;
+  };
+  const startHop = b => { if (b.hop < 0 && b.drop >= 1) { b.hop = 0; b.spin = b.mesh.rotation.y % (Math.PI * 2); } };
+  const onDown = e => {
+    const b = pick(e);
+    if (!b) return;
+    onPick(b.ch, sounds[b.ch] || '');
+    if (reduceMotion) { b.mesh.rotation.y = b.mesh.rotation.y ? 0 : Math.PI; render(); return; }
+    startHop(b);
+  };
+  const onMove = e => { if (e.pointerType === 'mouse') hovered = pick(e); };
+  const onLeave = () => { hovered = null; };
+  container.addEventListener('pointerdown', onDown);
+  container.addEventListener('pointermove', onMove);
+  container.addEventListener('pointerleave', onLeave);
+
+  let last = performance.now(), visible = true, time = 0, nextHop = 2.2;
+  const frame = now => {
+    const dt = Math.min((now - last) / 1000, 0.1); last = now;
+    time += dt;
+    if (time > nextHop) {
+      const idle = live.filter(b => b.hop < 0 && b.drop >= 1);
+      if (idle.length) startHop(idle[(Math.random() * idle.length) | 0]);
+      nextHop = time + 1.1 + Math.random() * 1.4;
+    }
+    for (const b of live) {
+      if (b.drop < 1) b.drop = Math.min(1, b.drop + dt * 0.95);
+      if (b.hop >= 0) { b.hop += dt / 0.95; if (b.hop >= 1) { b.hop = -1; b.mesh.rotation.y = 0; } }
+      b.lift += ((hovered === b ? 1 : 0) - b.lift) * (1 - Math.exp(-dt * 10));
+      place(b, time);
+    }
+    render();
+  };
+  const updateLoop = () => {
+    const run = visible && !document.hidden && !reduceMotion;
+    if (run) last = performance.now();
+    renderer.setAnimationLoop(run ? frame : null);
+  };
+  const io = new IntersectionObserver(([entry]) => { visible = entry.isIntersecting; updateLoop(); });
+  io.observe(container);
+  document.addEventListener('visibilitychange', updateLoop);
+
+  if (reduceMotion) live.forEach(b => { b.drop = 1; });
+  else live.forEach(b => { b.drop += 0.55; });            // first frame: blocks already tumbling in
+  resize();
+  updateLoop();
+
+  return {
+    destroy() {
+      renderer.setAnimationLoop(null);
+      io.disconnect();
+      ro.disconnect();
+      document.removeEventListener('visibilitychange', updateLoop);
+      container.removeEventListener('pointerdown', onDown);
+      container.removeEventListener('pointermove', onMove);
+      container.removeEventListener('pointerleave', onLeave);
+      for (const b of live) { b.texture.dispose(); b.material.dispose(); }
+      geometry.dispose();
+      floor.geometry.dispose(); floor.material.dispose();
+      sun.shadow.map?.dispose();
+      renderer.dispose();
+      renderer.domElement.remove();
+    }
+  };
+}
+
+const caption = document.querySelector('[data-caption]');
+mount(document.querySelector('[data-fx]'), {
+  onPick: (ch, word) => {
+    caption.innerHTML = ch === '&'
+      ? '<b>&amp;</b> says “and”'
+      : `<b>${ch}</b> is for ${word}`;
+  }
+});
+</script>
+</body>
+</html>

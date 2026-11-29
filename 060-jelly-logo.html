@@ -1,0 +1,360 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>060 · Jelly Logo</title>
+<!--
+@title Jelly Logo
+@category Cursor Interactions
+@use Candy and snack brand homepage hero, the brand's gummy star mark as a wobbly 3D jelly above the headline
+@prompt Build a candy-brand hero whose logo is a translucent gummy star that wobbles when hovered or tapped, in Three.js. Reshape a vertex-merged SphereGeometry into a puffy star and shade it with MeshPhysicalMaterial transmission, attenuation and clearcoat over a striped canvas backdrop it refracts. Patch the vertex shader with onBeforeCompile so pokes send decaying ripples along the normals with analytic normal correction, and drive squash and tilt with springs. Raycast hover makes small pokes, a click or tap squishes it, a ghost finger pokes it when idle, and it sits over an HTML slot above the headline. Make it website-ready: mount it into a container element with a ResizeObserver, cap the pixel ratio, pause rendering when it is off-screen or the tab is hidden, show a still frame for prefers-reduced-motion, and return a destroy() function that cleans everything up. One HTML file, Three.js from a CDN import map, no external assets.
+@tech MeshPhysicalMaterial transmission and attenuation, onBeforeCompile ripple displacement with analytic normals, spring squash and stretch, raycast hover pokes, CanvasTexture backdrop
+@stat 1 jelly mesh (about 16k vertices), 1 backdrop plane, transmission pass, 3 draw calls
+@controls Hover over the jelly to make it ripple · Click or tap it for a big squish · A ghost finger pokes it when idle
+-->
+<style>
+  :root { --bg: #ffd3df; --ink: #3a0c24; --muted: #7d4560; --line: rgba(58,12,36,.14); --red: #ff2f68; }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; background: var(--bg); color: var(--ink); font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+  a { color: inherit; text-decoration: none; }
+
+  .hero { position: relative; min-height: 100vh; min-height: 100svh; display: grid; grid-template-rows: auto 1fr; overflow: hidden; isolation: isolate; }
+  .fx { position: absolute; inset: 0; z-index: -1; pointer-events: none; }
+  .fx canvas { display: block; width: 100%; height: 100%; }
+
+  .nav { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 20px clamp(16px, 5vw, 64px); }
+  .logo { font-weight: 900; font-size: 24px; letter-spacing: -0.04em; color: var(--red); }
+  .links { display: flex; gap: 6px; font-size: 15px; font-weight: 700; background: rgba(255,255,255,.7); padding: 6px; border-radius: 999px; backdrop-filter: blur(6px); }
+  .links a { padding: 8px 14px; border-radius: 999px; } .links a:hover { background: #fff; }
+  .cart { font-weight: 800; font-size: 14px; padding: 11px 18px; border-radius: 999px; background: var(--ink); color: #fff; }
+
+  .content { justify-self: center; text-align: center; display: flex; flex-direction: column; align-items: center; padding: 0 clamp(16px, 5vw, 64px) 40px; max-width: 820px; width: 100%; }
+  .slot { width: min(340px, 70vw); height: clamp(190px, 34vh, 330px); flex: none; }
+  .tag { display: inline-flex; gap: 8px; align-items: center; font-weight: 800; font-size: 13px; background: #fff; color: var(--red); padding: 7px 14px; border-radius: 999px; margin: 6px 0 16px; box-shadow: 0 8px 20px -12px rgba(255,47,104,.8); }
+  h1 { font-size: clamp(2.4rem, 5.6vw, 4.6rem); line-height: .98; letter-spacing: -0.045em; margin: 0 0 16px; font-weight: 900; text-wrap: balance; }
+  .sub { font-size: clamp(1rem, 1.4vw, 1.15rem); line-height: 1.55; color: var(--muted); max-width: 50ch; margin: 0 0 26px; font-weight: 500; }
+  .cta { display: flex; flex-wrap: wrap; gap: 12px; justify-content: center; }
+  .btn { display: inline-flex; align-items: center; gap: 8px; padding: 15px 26px; border-radius: 999px; font-weight: 800; font-size: 16px; transition: transform .15s ease; }
+  .btn:hover { transform: scale(1.04); }
+  .btn.primary { background: var(--red); color: #fff; box-shadow: 0 12px 26px -12px rgba(255,47,104,.9); }
+  .btn.ghost { background: #fff; }
+  .btn:focus-visible, .cart:focus-visible, .links a:focus-visible { outline: 3px solid var(--ink); outline-offset: 3px; }
+  .flavors { display: flex; flex-wrap: wrap; gap: 8px; justify-content: center; margin: 26px 0 0; padding: 0; list-style: none; font-size: 13px; font-weight: 750; }
+  .flavors li { display: inline-flex; align-items: center; gap: 7px; padding: 7px 12px; border-radius: 999px; background: rgba(255,255,255,.65); }
+  .flavors i { width: 10px; height: 10px; border-radius: 50%; display: block; }
+
+  @media (max-width: 760px) { .links { display: none; } .slot { height: 30vh; } }
+</style>
+</head>
+<body>
+<section class="hero">
+  <div class="fx" data-fx aria-hidden="true"></div>
+
+  <nav class="nav" aria-label="Main">
+    <a class="logo" href="#">squidge</a>
+    <div class="links"><a href="#">Shop</a><a href="#">Flavours</a><a href="#">Stockists</a><a href="#">Our story</a></div>
+    <a class="cart" href="#">Cart · 0</a>
+  </nav>
+
+  <div class="content">
+    <div class="slot" data-jelly-slot aria-hidden="true"></div>
+    <p class="tag">New · Sour Cherry Stars</p>
+    <h1>Gummies with a little extra bounce.</h1>
+    <p class="sub">Real fruit, half the sugar, and a chew we spent two years getting exactly right. Vegan, gluten-free and dangerously squishy. Go on, poke the star.</p>
+    <div class="cta">
+      <a class="btn primary" href="#">Shop the variety box</a>
+      <a class="btn ghost" href="#">Find a stockist</a>
+    </div>
+    <ul class="flavors"><li><i style="background:#ff2f68"></i>Sour Cherry</li><li><i style="background:#ffa21f"></i>Mango Chili</li><li><i style="background:#3b8cff"></i>Blue Raspberry</li></ul>
+  </div>
+</section>
+
+<script type="importmap">
+{
+  "imports": {
+    "three": "https://cdn.jsdelivr.net/npm/three@0.186.1/build/three.module.js",
+    "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.186.1/examples/jsm/"
+  }
+}
+</script>
+
+<script type="module">
+import * as THREE from 'three';
+import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
+import { mergeVertices } from 'three/addons/utils/BufferGeometryUtils.js';
+
+const POKES = 4;
+
+function puffyStar() {
+  let g = new THREE.SphereGeometry(1, 160, 100);
+  g.rotateX(Math.PI / 2);                    // poles to front / back so the outline is evenly sampled
+  g.deleteAttribute('uv'); g.deleteAttribute('normal');
+  g = mergeVertices(g);
+  const p = g.attributes.position;
+  for (let i = 0; i < p.count; i++) {
+    const x = p.getX(i), y = p.getY(i), z = p.getZ(i);
+    const a = Math.atan2(y, x);
+    const tip = Math.pow(0.5 + 0.5 * Math.cos(5 * (a - Math.PI / 2)), 1.6);
+    const s = 0.6 + 0.56 * tip;
+    const zs = 0.5 * (0.62 + 0.38 * (1 - tip));
+    p.setXYZ(i, x * s * 1.5, y * s * 1.5, z * zs * 1.5);
+  }
+  g.computeVertexNormals();
+  g.computeBoundingSphere();
+  return g;
+}
+
+/**
+ * Wobbly jelly logo.
+ * Usage: const fx = mount(element, { color, slot, wobble }); later fx.destroy();
+ */
+function mount(container, { color = '#ff2f68', slot = document.querySelector('[data-jelly-slot]'), wobble = 1 } = {}) {
+  const reduceMotion = matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+  const renderer = new THREE.WebGLRenderer({ antialias: true });
+  renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+  renderer.toneMapping = THREE.ACESFilmicToneMapping;
+  container.appendChild(renderer.domElement);
+
+  const scene = new THREE.Scene();
+  const pmrem = new THREE.PMREMGenerator(renderer);
+  const roomEnv = new RoomEnvironment();
+  const envTex = pmrem.fromScene(roomEnv, 0.04).texture;
+  roomEnv.dispose(); pmrem.dispose();
+  scene.environment = envTex;
+
+  const camera = new THREE.PerspectiveCamera(35, 1, 0.5, 60);
+  camera.position.set(0, 0, 12);
+
+  // striped candy backdrop (rendered in 3D so the jelly can refract it)
+  const stripeCanvas = document.createElement('canvas'); stripeCanvas.width = stripeCanvas.height = 256;
+  {
+    const g = stripeCanvas.getContext('2d');
+    g.fillStyle = '#ffd3df'; g.fillRect(0, 0, 256, 256);
+    g.fillStyle = '#ffc3d4';
+    for (let k = -256; k < 512; k += 64) { g.beginPath(); g.moveTo(k, 0); g.lineTo(k + 32, 0); g.lineTo(k + 32 - 256, 256); g.lineTo(k - 256, 256); g.closePath(); g.fill(); }
+    const cols = ['#ffffff', '#ffb02e', '#5aa9ff', '#ff6b9a'];
+    let sd = 11; const rnd = () => (sd = (sd * 16807) % 2147483647) / 2147483647;
+    for (let i = 0; i < 16; i++) {
+      g.save(); g.translate(rnd() * 256, rnd() * 256); g.rotate(rnd() * Math.PI);
+      g.fillStyle = cols[i % 4]; g.beginPath(); g.roundRect(-7, -2.2, 14, 4.4, 2.2); g.fill(); g.restore();
+    }
+  }
+  const stripeTex = new THREE.CanvasTexture(stripeCanvas);
+  stripeTex.colorSpace = THREE.SRGBColorSpace;
+  stripeTex.wrapS = stripeTex.wrapT = THREE.RepeatWrapping;
+  const bgGeo = new THREE.PlaneGeometry(1, 1);
+  const bgMat = new THREE.MeshBasicMaterial({ map: stripeTex, toneMapped: false });
+  const bg = new THREE.Mesh(bgGeo, bgMat);
+  bg.position.z = -4;
+  scene.add(bg);
+
+  // soft drop shadow on the backdrop
+  const shCanvas = document.createElement('canvas'); shCanvas.width = shCanvas.height = 128;
+  { const g = shCanvas.getContext('2d'); const gr = g.createRadialGradient(64, 64, 0, 64, 64, 64);
+    gr.addColorStop(0, 'rgba(150,10,60,.42)'); gr.addColorStop(0.55, 'rgba(150,10,60,.16)'); gr.addColorStop(1, 'rgba(150,10,60,0)'); g.fillStyle = gr; g.fillRect(0, 0, 128, 128); }
+  const shTex = new THREE.CanvasTexture(shCanvas);
+  const shGeo = new THREE.PlaneGeometry(1, 1);
+  const shMat = new THREE.MeshBasicMaterial({ map: shTex, transparent: true, depthWrite: false, toneMapped: false });
+  const shadow = new THREE.Mesh(shGeo, shMat);
+  scene.add(shadow);
+
+  const key = new THREE.DirectionalLight(0xffffff, 1.4);
+  key.position.set(-3, 5, 6);
+  scene.add(key);
+
+  // jelly
+  const geometry = puffyStar();
+  const pokeVec = Array.from({ length: POKES }, () => new THREE.Vector4(0, 0, 0, -1));
+  const jellyUniforms = { uPokes: { value: pokeVec }, uAmp: { value: new THREE.Vector4() }, uTime: { value: 0 } };
+  const material = new THREE.MeshPhysicalMaterial({
+    color, roughness: 0.1, transmission: 1, thickness: 1.4, ior: 1.36,
+    attenuationColor: new THREE.Color('#ff1d5a'), attenuationDistance: 1.9,
+    clearcoat: 1, clearcoatRoughness: 0.05, specularIntensity: 1
+  });
+  material.onBeforeCompile = shader => {
+    Object.assign(shader.uniforms, jellyUniforms);
+    shader.vertexShader = shader.vertexShader
+      .replace('#include <common>', /* glsl */`#include <common>
+        uniform vec4 uPokes[${POKES}];
+        uniform vec4 uAmp;
+        uniform float uTime;
+        float jDisp; vec3 jGrad;
+        void jelly(vec3 p) {
+          jDisp = 0.012 * sin(uTime * 1.7 + p.y * 1.3) ; jGrad = vec3(0.0, 0.012 * 1.3 * cos(uTime * 1.7 + p.y * 1.3), 0.0);
+          for (int i = 0; i < ${POKES}; i++) {
+            float age = uPokes[i].w;
+            if (age < 0.0) continue;
+            vec3 dv = p - uPokes[i].xyz;
+            float d = length(dv) + 1e-4;
+            float A = uAmp[i] * exp(-age * 2.4);
+            float e = exp(-d * 1.15);
+            float ph = age * 15.0 - d * 5.0;
+            jDisp += -A * e * cos(ph);
+            jGrad += -A * e * (5.0 * sin(ph) - 1.15 * cos(ph)) * dv / d;
+          }
+        }`)
+      .replace('#include <beginnormal_vertex>', `#include <beginnormal_vertex>
+        jelly(position);
+        objectNormal = normalize(objectNormal - (jGrad - dot(jGrad, objectNormal) * objectNormal));`)
+      .replace('#include <begin_vertex>', `#include <begin_vertex>
+        transformed += normal * jDisp;`);
+  };
+  const jelly = new THREE.Mesh(geometry, material);
+  const holder = new THREE.Group();
+  holder.add(jelly);
+  scene.add(holder);
+
+  // ---------- springs & pokes ----------
+  const st = { sq: 0, sqv: 0, rx: 0, rxv: 0, ry: 0, ryv: 0, rz: 0, rzv: 0 };
+  const amps = [0, 0, 0, 0];
+  let pokeSlot = 0;
+  const poke = (local, amp) => {
+    const v = pokeVec[pokeSlot];
+    v.set(local.x, local.y, local.z, 0);
+    amps[pokeSlot] = amp * wobble;
+    pokeSlot = (pokeSlot + 1) % POKES;
+  };
+
+  const ndc = new THREE.Vector2(), ray = new THREE.Raycaster(), localHit = new THREE.Vector3();
+  const aim = new THREE.Vector2(0, 0);
+  const ptr = { last: -1e9, lastPoke: 0 };
+  const inside = e => { const r = container.getBoundingClientRect(); return e.clientX >= r.left && e.clientX <= r.right && e.clientY >= r.top && e.clientY <= r.bottom; };
+  const setNdc = e => { const r = container.getBoundingClientRect(); ndc.set((e.clientX - r.left) / r.width * 2 - 1, 1 - (e.clientY - r.top) / r.height * 2); };
+  const castJelly = () => {
+    ray.setFromCamera(ndc, camera);
+    const hits = ray.intersectObject(jelly, false);
+    if (!hits.length) return false;
+    localHit.copy(hits[0].point); jelly.worldToLocal(localHit);
+    return true;
+  };
+  const onMove = e => {
+    if (!inside(e)) return;
+    setNdc(e); ptr.last = performance.now();
+    aim.set(ndc.x - holder.position.x / halfW, ndc.y - holder.position.y / halfH);
+    if (!reduceMotion && ptr.last - ptr.lastPoke > 140 && castJelly()) { ptr.lastPoke = ptr.last; poke(localHit, 0.09); st.rzv += (Math.random() - 0.5) * 0.6; }
+  };
+  const onDown = e => {
+    if (!inside(e)) return;
+    setNdc(e); ptr.last = performance.now();
+    if (castJelly()) {
+      poke(localHit, 0.3);
+      st.sqv -= 3.2 * wobble; st.rzv += (Math.random() - 0.5) * 3; st.rxv += (Math.random() - 0.5) * 2;
+      if (reduceMotion) { st.sq = -0.06; render(); st.sq = 0; }
+    }
+  };
+  window.addEventListener('pointermove', onMove, { passive: true });
+  window.addEventListener('pointerdown', onDown, { passive: true });
+
+  let halfW = 1, halfH = 1, baseScale = 1, time = 0, ghostT = 1.2;
+  const pos = geometry.attributes.position, ghostPoint = new THREE.Vector3();
+  const step = (dt, now) => {
+    time += dt;
+    const idle = now - ptr.last > 2000;
+    let tx, ty;
+    if (idle) {
+      tx = Math.sin(time * 0.6) * 0.35; ty = Math.sin(time * 0.9 + 1) * 0.25;
+      ghostT -= dt;
+      if (ghostT <= 0) {
+        ghostT = 1.5 + Math.random() * 1.3;
+        let k = 0;
+        do { ghostPoint.fromBufferAttribute(pos, Math.floor(Math.random() * pos.count)); k++; } while (ghostPoint.z < 0.1 && k < 20);
+        poke(ghostPoint, 0.16 + Math.random() * 0.1);
+        st.sqv -= 1.2 * wobble; st.rzv += (Math.random() - 0.5) * 1.4;
+      }
+    } else { tx = aim.x; ty = aim.y; }
+    // springs: low damping for a jelly overshoot
+    st.sqv += (-st.sq * 140 - st.sqv * 5.5) * dt; st.sq += st.sqv * dt;
+    st.rxv += ((-ty * 0.5 - st.rx) * 60 - st.rxv * 6) * dt; st.rx += st.rxv * dt;
+    st.ryv += ((tx * 0.6 - st.ry) * 60 - st.ryv * 6) * dt; st.ry += st.ryv * dt;
+    st.rzv += ((-st.rz) * 90 - st.rzv * 5) * dt; st.rz += st.rzv * dt;
+    for (let i = 0; i < POKES; i++) {
+      if (pokeVec[i].w >= 0) { pokeVec[i].w += dt; if (pokeVec[i].w > 3) pokeVec[i].w = -1; }
+    }
+  };
+  const simulate = (dt, now = performance.now()) => {
+    let left = dt;
+    while (left > 1e-6) { const h = Math.min(1 / 90, left); step(h, now); left -= h; }
+  };
+
+  const render = () => {
+    const sq = Math.max(-0.35, Math.min(0.35, st.sq));
+    jelly.scale.set(baseScale * (1 - sq * 0.55), baseScale * (1 + sq), baseScale * (1 - sq * 0.55));
+    jelly.rotation.set(st.rx, st.ry, st.rz);
+    holder.position.y = holder.userData.y + Math.sin(time * 1.3) * 0.05 * baseScale;
+    shadow.position.set(holder.position.x + 0.45 * baseScale, holder.userData.y - 0.55 * baseScale, -3.98);
+    const shs = baseScale * 4.2 * (1 + sq * 0.4);
+    shadow.scale.set(shs * (1 - sq * 0.3), shs * 0.92, 1);
+    jellyUniforms.uAmp.value.fromArray(amps);
+    jellyUniforms.uTime.value = time;
+    renderer.render(scene, camera);
+  };
+
+  const resize = () => {
+    const w = Math.max(1, container.clientWidth), h = Math.max(1, container.clientHeight);
+    renderer.setSize(w, h, false);
+    camera.aspect = w / h; camera.updateProjectionMatrix();
+    halfH = Math.tan(camera.fov * Math.PI / 360) * camera.position.z; halfW = halfH * camera.aspect;
+    // backdrop covers the frustum at its depth
+    const bh = Math.tan(camera.fov * Math.PI / 360) * (camera.position.z - bg.position.z) * 2.04, bw = bh * camera.aspect;
+    bg.scale.set(bw, bh, 1);
+    stripeTex.repeat.set(bw / 3.2, bh / 3.2);
+    // place the jelly over the HTML slot
+    const c = container.getBoundingClientRect();
+    if (slot) {
+      const s = slot.getBoundingClientRect();
+      const cx = ((s.left + s.width / 2 - c.left) / c.width) * 2 - 1, cy = 1 - ((s.top + s.height / 2 - c.top) / c.height) * 2;
+      holder.position.x = cx * halfW; holder.userData.y = cy * halfH;
+      baseScale = Math.min(s.height / c.height * 2 * halfH / 3.3, s.width / c.width * 2 * halfW / 3.4);
+    } else { holder.position.x = 0; holder.userData.y = halfH * 0.35; baseScale = 1; }
+    holder.position.y = holder.userData.y;
+    render();
+  };
+  const ro = new ResizeObserver(resize);
+  ro.observe(container);
+  if (slot) ro.observe(slot);
+
+  let last = performance.now(), visible = true;
+  const frame = now => {
+    const dt = Math.max(0, Math.min((now - last) / 1000, 0.1)); last = now;
+    if (dt > 0) simulate(dt, now);
+    render();
+  };
+  const updateLoop = () => {
+    const run = visible && !document.hidden && !reduceMotion;
+    if (run) last = performance.now();
+    renderer.setAnimationLoop(run ? frame : null);
+  };
+  const io = new IntersectionObserver(([entry]) => { visible = entry.isIntersecting; updateLoop(); });
+  io.observe(container);
+  document.addEventListener('visibilitychange', updateLoop);
+
+  // a slight resting tilt so the still frame shows the jelly's depth
+  st.rx = -0.18; st.ry = 0.28;
+  if (!reduceMotion) { poke(new THREE.Vector3(0.4, 0.5, 0.6), 0.2); simulate(0.35); }
+  resize();
+  updateLoop();
+
+  return {
+    destroy() {
+      renderer.setAnimationLoop(null);
+      io.disconnect();
+      ro.disconnect();
+      document.removeEventListener('visibilitychange', updateLoop);
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerdown', onDown);
+      geometry.dispose(); material.dispose();
+      bgGeo.dispose(); bgMat.dispose(); stripeTex.dispose();
+      shGeo.dispose(); shMat.dispose(); shTex.dispose();
+      envTex.dispose();
+      renderer.dispose();
+      renderer.domElement.remove();
+    }
+  };
+}
+
+mount(document.querySelector('[data-fx]'));
+</script>
+</body>
+</html>

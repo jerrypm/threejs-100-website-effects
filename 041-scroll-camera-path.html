@@ -1,0 +1,492 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>041 · Scroll Flythrough</title>
+<!--
+@title Scroll Flythrough
+@category Scroll Animations
+@use Product story page, a sticky full-screen scene the camera flies through while chapter cards scroll past
+@prompt Build a scroll-driven product story for a new electric rail line in Three.js. A sticky full-screen canvas shows a soft, pastel low-poly world in peach morning fog: a CatmullRomCurve3 defines the line, rails are TubeGeometry swept along offset copies of the spline, sleepers, city towers, pine trees, mountains and clouds are InstancedMesh placed relative to the curve, and the track rises onto a bridge over a bay before ending under a station canopy. A small train of RoundedBoxGeometry cars rides the spline and the camera follows it; scroll progress is computed from the section's getBoundingClientRect, smoothed with a damped lerp and mapped piecewise so each chapter card lands on its scene. The cursor nudges the view, clouds drift and boats bob when idle. Chapter cards are real HTML scrolling over the canvas with a light wash behind them. Make it website-ready: mount it into a container element with a ResizeObserver, cap the pixel ratio, pause rendering when it is off-screen or the tab is hidden, show a still frame for prefers-reduced-motion, and return a destroy() function that cleans everything up. One HTML file, Three.js from a CDN import map, no external assets.
+@tech CatmullRomCurve3 camera path, TubeGeometry rails, InstancedMesh scenery, sky dome ShaderMaterial, damped scroll progress
+@stat 1 spline, ~1,450 instances, 22 draw calls
+@controls Scroll to ride the line · Move the cursor to look around · Clouds drift when idle
+-->
+<style>
+  :root { --bg: #f6e3d2; --ink: #1d2a31; --muted: #56656c; --accent: #ff6b4a; --card: rgba(255, 250, 245, .86); --line: rgba(29, 42, 49, .12); }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; background: var(--bg); color: var(--ink); font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+  a { color: inherit; text-decoration: none; }
+
+  .nav { position: absolute; top: 0; left: 0; right: 0; z-index: 10; display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 20px clamp(16px, 5vw, 64px); }
+  .logo { font-weight: 800; letter-spacing: -0.02em; font-size: 18px; display: flex; align-items: center; gap: 10px; }
+  .logo i { width: 24px; height: 24px; border-radius: 50%; background: radial-gradient(circle at 35% 35%, #ffb59f, var(--accent) 60%); display: block; box-shadow: inset -3px -3px 0 rgba(0,0,0,.08); }
+  .links { display: flex; gap: 26px; font-size: 14px; color: var(--muted); }
+  .links a:hover { color: var(--ink); }
+  .btn { display: inline-flex; align-items: center; justify-content: center; padding: 12px 20px; border-radius: 999px; font-weight: 650; font-size: 15px; }
+  .btn.primary { background: var(--ink); color: #fff; }
+  .btn.accent { background: var(--accent); color: #fff; }
+  .btn.ghost { border: 1px solid var(--line); background: rgba(255,255,255,.55); }
+  .btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+
+  .story { position: relative; }
+  .sticky { position: sticky; top: 0; height: 100vh; height: 100svh; overflow: hidden; }
+  .fx { position: absolute; inset: 0; }
+  .fx canvas { display: block; width: 100%; height: 100%; }
+  .wash { position: absolute; inset: 0; pointer-events: none; background: linear-gradient(90deg, rgba(246,227,210,.82) 0%, rgba(246,227,210,.45) 34%, rgba(246,227,210,0) 58%); }
+
+  .hud { position: absolute; right: clamp(16px, 4vw, 56px); top: 50%; transform: translateY(-50%); display: flex; gap: 14px; font-size: 12px; letter-spacing: .08em; text-transform: uppercase; color: var(--muted); }
+  .hud .rail { width: 2px; background: rgba(29,42,49,.15); border-radius: 2px; position: relative; overflow: hidden; }
+  .hud .fill { position: absolute; inset: 0; background: var(--accent); transform-origin: top; transform: scaleY(0); }
+  .hud ol { list-style: none; margin: 0; padding: 0; display: grid; gap: 22px; }
+  .hud li { transition: color .3s; white-space: nowrap; }
+  .hud li b { font-variant-numeric: tabular-nums; margin-right: 8px; color: rgba(29,42,49,.35); }
+  .hud li.on { color: var(--ink); }
+  .hud li.on b { color: var(--accent); }
+
+  .chapters { position: relative; z-index: 2; margin-top: -100vh; margin-top: -100svh; }
+  .chapter { min-height: 100vh; min-height: 100svh; display: flex; align-items: center; padding: 96px clamp(16px, 5vw, 72px); }
+  .hero-copy { max-width: 600px; }
+  .eyebrow { display: inline-flex; gap: 8px; align-items: center; font-size: 13px; font-weight: 600; border: 1px solid var(--line); background: rgba(255,255,255,.6); padding: 6px 12px; border-radius: 999px; margin: 0 0 22px; }
+  .eyebrow b { color: var(--accent); }
+  h1 { font-size: clamp(2.4rem, 6vw, 4.6rem); line-height: 1.02; letter-spacing: -0.035em; margin: 0 0 20px; font-weight: 780; text-wrap: balance; }
+  .sub { font-size: clamp(1rem, 1.5vw, 1.18rem); line-height: 1.6; color: var(--muted); max-width: 48ch; margin: 0 0 30px; }
+  .cta { display: flex; flex-wrap: wrap; gap: 12px; }
+  .scroll-hint { margin-top: 44px; font-size: 13px; color: var(--muted); display: flex; align-items: center; gap: 10px; }
+  .scroll-hint i { width: 18px; height: 28px; border: 2px solid currentColor; border-radius: 10px; position: relative; display: block; }
+  .scroll-hint i::after { content: ""; position: absolute; left: 50%; top: 5px; width: 2px; height: 6px; margin-left: -1px; background: currentColor; border-radius: 2px; }
+
+  .card { max-width: 420px; background: var(--card); -webkit-backdrop-filter: blur(10px); backdrop-filter: blur(10px); border: 1px solid rgba(255,255,255,.75); border-radius: 22px; padding: 28px 28px 24px; box-shadow: 0 24px 60px -28px rgba(90, 50, 25, .35); }
+  .card .time { font-size: 12px; font-weight: 700; letter-spacing: .12em; text-transform: uppercase; color: var(--accent); margin: 0 0 10px; }
+  .card h2 { font-size: clamp(1.6rem, 2.6vw, 2.1rem); letter-spacing: -0.025em; line-height: 1.1; margin: 0 0 12px; }
+  .card p { margin: 0 0 16px; line-height: 1.6; color: var(--muted); }
+  .facts { display: flex; gap: 22px; border-top: 1px solid var(--line); padding-top: 14px; margin: 0; }
+  .facts div { display: grid; gap: 2px; }
+  .facts dt { font-size: 12px; color: var(--muted); }
+  .facts dd { margin: 0; font-weight: 700; font-size: 18px; letter-spacing: -0.01em; }
+
+  .fares { padding: 96px clamp(16px, 5vw, 72px); background: #fbf3ea; border-top: 1px solid var(--line); }
+  .fares h2 { font-size: clamp(1.8rem, 3.4vw, 2.6rem); letter-spacing: -0.03em; margin: 0 0 10px; }
+  .fares > p { color: var(--muted); margin: 0 0 36px; max-width: 56ch; line-height: 1.6; }
+  .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 240px), 1fr)); gap: 16px; }
+  .fare { background: #fff; border: 1px solid var(--line); border-radius: 18px; padding: 24px; display: grid; gap: 10px; }
+  .fare h3 { margin: 0; font-size: 18px; }
+  .fare .price { font-size: 32px; font-weight: 780; letter-spacing: -0.03em; }
+  .fare .price small { font-size: 14px; color: var(--muted); font-weight: 500; }
+  .fare ul { margin: 0; padding-left: 18px; color: var(--muted); line-height: 1.7; font-size: 14px; }
+  .fare.pick { border-color: var(--accent); box-shadow: 0 0 0 3px rgba(255,107,74,.15); }
+  footer { padding: 28px clamp(16px, 5vw, 72px); font-size: 13px; color: var(--muted); display: flex; flex-wrap: wrap; justify-content: space-between; gap: 12px; background: #fbf3ea; border-top: 1px solid var(--line); }
+
+  @media (max-width: 760px) {
+    .links, .hud { display: none; }
+    .wash { background: linear-gradient(180deg, rgba(246,227,210,.78) 0%, rgba(246,227,210,.5) 34%, rgba(246,227,210,0) 52%, rgba(246,227,210,0) 66%, rgba(246,227,210,.6) 100%); }
+    .chapter { align-items: flex-end; padding-bottom: 40px; }
+    .chapter.first { align-items: flex-start; padding-top: 110px; }
+    .card { max-width: none; width: 100%; padding: 22px; }
+  }
+</style>
+</head>
+<body>
+<nav class="nav" aria-label="Main">
+  <a class="logo" href="#"><i></i>Verrow Line</a>
+  <div class="links"><a href="#">Routes</a><a href="#">Sleeper cabins</a><a href="#">Stations</a><a href="#">Help</a></div>
+  <a class="btn primary" href="#">Book a seat</a>
+</nav>
+
+<section class="story" data-scroll>
+  <div class="sticky">
+    <div class="fx" data-fx aria-hidden="true"></div>
+    <div class="wash" aria-hidden="true"></div>
+    <div class="hud" aria-hidden="true">
+      <div class="rail"><div class="fill"></div></div>
+      <ol><li><b>01</b>Downtown</li><li><b>02</b>The pines</li><li><b>03</b>Kessel Bay</li><li><b>04</b>The ridge</li><li><b>05</b>Altmoor</li></ol>
+    </div>
+  </div>
+
+  <div class="chapters">
+    <div class="chapter first">
+      <div class="hero-copy">
+        <p class="eyebrow"><b>Line 7</b> Opens 14 May · First week half price</p>
+        <h1>Board downtown. Wake up in the mountains.</h1>
+        <p class="sub">The new Verrow Line runs electric from Harlow Central to Altmoor in 94 minutes, with quiet cars, real coffee and a window seat on every booking.</p>
+        <div class="cta"><a class="btn accent" href="#fares">See fares</a><a class="btn ghost" href="#">Download the timetable</a></div>
+        <p class="scroll-hint"><i aria-hidden="true"></i>Scroll to ride the line</p>
+      </div>
+    </div>
+    <div class="chapter"><article class="card">
+      <p class="time">06:40 · Harlow Central</p>
+      <h2>Leave from the middle of the city</h2>
+      <p>Step on four minutes from the tram, drop your bag in the rack above your seat and order breakfast from your phone before the doors close.</p>
+      <dl class="facts"><div><dt>Platform to seat</dt><dd>90 sec</dd></div><div><dt>Departures</dt><dd>Every 20 min</dd></div></dl>
+    </article></div>
+    <div class="chapter"><article class="card">
+      <p class="time">07:05 · Harrow Pines</p>
+      <h2>Quiet enough to hear the forest</h2>
+      <p>New continuous-welded track and sealed carriages keep the cabin under 58 dB, so the quiet car is actually quiet. Laptops welcome, calls are not.</p>
+      <dl class="facts"><div><dt>Cabin noise</dt><dd>58 dB</dd></div><div><dt>Wi-Fi</dt><dd>Free, 5G backhaul</dd></div></dl>
+    </article></div>
+    <div class="chapter"><article class="card">
+      <p class="time">07:32 · Kessel Bay bridge</p>
+      <h2>Two kilometres over open water</h2>
+      <p>The line rises onto the new bay bridge, the best seat on the route. Every carriage has panoramic glass on the water side, no upgrade needed.</p>
+      <dl class="facts"><div><dt>Bridge span</dt><dd>2.1 km</dd></div><div><dt>Top speed</dt><dd>200 km/h</dd></div></dl>
+    </article></div>
+    <div class="chapter"><article class="card">
+      <p class="time">07:58 · The ridge</p>
+      <h2>Climbing on 100% wind power</h2>
+      <p>Every kilowatt on Line 7 comes from the Brannock wind farm. A full train emits about as much as a single car making the same trip.</p>
+      <dl class="facts"><div><dt>CO₂ per seat</dt><dd>−94%</dd></div><div><dt>Power</dt><dd>Wind, 100%</dd></div></dl>
+    </article></div>
+    <div class="chapter"><article class="card">
+      <p class="time">08:14 · Altmoor</p>
+      <h2>Arrive with the whole day ahead</h2>
+      <p>Altmoor station sits at the foot of the lifts. Ski lockers, bike racks and a bakery that opens when the first train pulls in.</p>
+      <div class="cta"><a class="btn accent" href="#fares">Reserve from €39</a></div>
+    </article></div>
+  </div>
+</section>
+
+<section class="fares" id="fares">
+  <h2>Pick your seat</h2>
+  <p>Every fare includes a reserved window seat, one large bag and free changes up to an hour before departure.</p>
+  <div class="grid">
+    <div class="fare"><h3>Standard</h3><div class="price">€39 <small>one way</small></div><ul><li>Reserved window seat</li><li>Fold-down table and power</li><li>Free changes</li></ul></div>
+    <div class="fare pick"><h3>Quiet car</h3><div class="price">€49 <small>one way</small></div><ul><li>Phone-free carriage</li><li>Coffee brought to your seat</li><li>Extra legroom</li></ul></div>
+    <div class="fare"><h3>Ski &amp; bike</h3><div class="price">€55 <small>one way</small></div><ul><li>Secure gear bay</li><li>Locker at Altmoor</li><li>Priority boarding</li></ul></div>
+  </div>
+</section>
+<footer><span>© 2026 Verrow Line · A fictional rail operator</span><span>Timetables · Accessibility · Contact</span></footer>
+
+<script type="importmap">
+{
+  "imports": {
+    "three": "https://cdn.jsdelivr.net/npm/three@0.186.1/build/three.module.js",
+    "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.186.1/examples/jsm/"
+  }
+}
+</script>
+
+<script type="module">
+import * as THREE from 'three';
+import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
+
+/**
+ * Scroll flythrough: the camera follows a train along a spline as the section scrolls.
+ * Usage: const fx = mount(element, { section, accent, damping }); later fx.destroy();
+ */
+function mount(container, { section = container.closest('[data-scroll]') || document.body, accent = '#ff6b4a', damping = 5 } = {}) {
+  const reduceMotion = matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+  const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
+  renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+  container.appendChild(renderer.domElement);
+
+  const scene = new THREE.Scene();
+  scene.fog = new THREE.Fog('#f6d6bd', 22, 170);
+  const camera = new THREE.PerspectiveCamera(52, 1, 0.1, 460);
+
+  const geos = [], mats = [];
+  const G = g => (geos.push(g), g);
+  const M = m => (mats.push(m), m);
+  const lambert = (color, extra = {}) => M(new THREE.MeshLambertMaterial({ color, flatShading: true, ...extra }));
+
+  // deterministic random so the layout is identical on every load
+  let seed = 41;
+  const rand = () => { seed = (seed + 0x6D2B79F5) | 0; let t = Math.imul(seed ^ (seed >>> 15), 1 | seed); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; };
+
+  // ---- sky dome (world-space gradient so the horizon always matches the fog) ----
+  const skyMat = M(new THREE.ShaderMaterial({
+    uniforms: { uTop: { value: new THREE.Color('#9fc2cf') }, uHorizon: { value: new THREE.Color('#f6d6bd') }, uSun: { value: new THREE.Color('#fff1e0') }, uSunDir: { value: new THREE.Vector3(-0.35, 0.18, -1).normalize() } },
+    vertexShader: `varying vec3 vDir; void main(){ vDir = normalize(position); gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }`,
+    fragmentShader: `uniform vec3 uTop, uHorizon, uSun, uSunDir; varying vec3 vDir;
+      void main(){ vec3 d = normalize(vDir); float h = clamp(d.y, 0.0, 1.0);
+        vec3 col = mix(uHorizon, uTop, smoothstep(0.02, 0.5, h));
+        col += uSun * pow(max(dot(d, uSunDir), 0.0), 12.0) * 0.35;
+        gl_FragColor = vec4(col, 1.0);
+        #include <colorspace_fragment>
+      }`,
+    side: THREE.BackSide, depthWrite: false, fog: false
+  }));
+  const sky = new THREE.Mesh(G(new THREE.SphereGeometry(420, 32, 16)), skyMat);
+  sky.renderOrder = -1;
+  scene.add(sky);
+
+  scene.add(new THREE.HemisphereLight('#fff6ee', '#c9a488', 1.9));
+  const sun = new THREE.DirectionalLight('#fff0dc', 2.1);
+  sun.position.set(-40, 60, 30);
+  scene.add(sun);
+
+  // ---- the line ----
+  const pts = [[0,0.3,34],[0,0.3,0],[4,0.3,-28],[-3,0.3,-56],[-10,0.3,-84],[-5,0.4,-110],[6,0.5,-134],[12,3.6,-158],[8,5,-184],[-2,5,-210],[-8,2.2,-236],[-4,0.6,-262],[0,0.6,-296]];
+  const curve = new THREE.CatmullRomCurve3(pts.map(p => new THREE.Vector3(p[0], p[1], p[2])));
+  const L = curve.getLength();
+  const UP = new THREE.Vector3(0, 1, 0);
+  const P = new THREE.Vector3(), Q = new THREE.Vector3(), T = new THREE.Vector3(), S = new THREE.Vector3();
+  const frameAt = t => { curve.getPointAt(t, P); curve.getTangentAt(t, T); S.crossVectors(T, UP).normalize(); };
+  const tAtZ = z => { for (let i = 0; i <= 600; i++) { curve.getPointAt(i / 600, P); if (P.z <= z) return i / 600; } return 1; };
+
+  const samples = [];
+  for (let i = 0; i <= 260; i++) { curve.getPointAt(i / 260, P); samples.push(P.x, P.z); }
+  const clearOfTrack = (x, z, min) => { for (let i = 0; i < samples.length; i += 2) { const dx = x - samples[i], dz = z - samples[i + 1]; if (dx * dx + dz * dz < min * min) return false; } return true; };
+
+  const R = { city: [0, tAtZ(-74)], forest: [tAtZ(-80), tAtZ(-140)], bay: [tAtZ(-150), tAtZ(-226)], ridge: [tAtZ(-236), 1] };
+  const stationT = tAtZ(-282);
+
+  const ground = new THREE.Mesh(G(new THREE.PlaneGeometry(900, 900)), lambert('#dcc0a4'));
+  ground.rotation.x = -Math.PI / 2; ground.position.z = -130;
+  scene.add(ground);
+
+  // track bed ribbon + rails
+  const SEG = 700, bed = new Float32Array((SEG + 1) * 6), idx = [], railA = [], railB = [];
+  for (let i = 0; i <= SEG; i++) {
+    frameAt(i / SEG);
+    bed.set([P.x - S.x * 0.95, P.y + 0.02, P.z - S.z * 0.95, P.x + S.x * 0.95, P.y + 0.02, P.z + S.z * 0.95], i * 6);
+    railA.push(new THREE.Vector3(P.x - S.x * 0.42, P.y + 0.17, P.z - S.z * 0.42));
+    railB.push(new THREE.Vector3(P.x + S.x * 0.42, P.y + 0.17, P.z + S.z * 0.42));
+    if (i < SEG) { const a = i * 2; idx.push(a, a + 1, a + 2, a + 1, a + 3, a + 2); }
+  }
+  const bedGeo = G(new THREE.BufferGeometry());
+  bedGeo.setAttribute('position', new THREE.BufferAttribute(bed, 3)); bedGeo.setIndex(idx); bedGeo.computeVertexNormals();
+  scene.add(new THREE.Mesh(bedGeo, lambert('#b49d8a', { side: THREE.DoubleSide })));
+  const railMat = lambert('#646a70');
+  scene.add(new THREE.Mesh(G(new THREE.TubeGeometry(new THREE.CatmullRomCurve3(railA), SEG, 0.05, 4)), railMat));
+  scene.add(new THREE.Mesh(G(new THREE.TubeGeometry(new THREE.CatmullRomCurve3(railB), SEG, 0.05, 4)), railMat));
+
+  const dummy = new THREE.Object3D();
+  const place = (x, y, z, ry, sx, sy, sz) => { dummy.position.set(x, y, z); dummy.rotation.set(0, ry, 0); dummy.scale.set(sx, sy, sz); dummy.updateMatrix(); return dummy.matrix; };
+
+  const nSleep = Math.floor(L / 0.8);
+  const sleepers = new THREE.InstancedMesh(G(new THREE.BoxGeometry(1.3, 0.08, 0.24)), lambert('#8a7363'), nSleep);
+  for (let i = 0; i < nSleep; i++) { frameAt((i + 0.5) / nSleep); sleepers.setMatrixAt(i, place(P.x, P.y + 0.08, P.z, Math.atan2(T.x, T.z), 1, 1, 1)); }
+  scene.add(sleepers);
+
+  // bridge piers under the raised section
+  const pierGeo = G(new THREE.BoxGeometry(0.7, 1, 1.2)); pierGeo.translate(0, 0.5, 0);
+  const piers = new THREE.InstancedMesh(pierGeo, lambert('#efe4d8'), 80);
+  let np = 0;
+  for (let d = 0; d < L && np < 80; d += 6) { frameAt(d / L); if (P.y > 1.2) piers.setMatrixAt(np++, place(P.x, 0, P.z, Math.atan2(T.x, T.z), 1, P.y, 1)); }
+  piers.count = np; scene.add(piers);
+
+  const accentMat = lambert(accent);
+  // city towers
+  const boxGeo = G(new THREE.BoxGeometry(1, 1, 1)); boxGeo.translate(0, 0.5, 0);
+  const towerCols = ['#f4e9de', '#e8d0bc', '#d2dcd8', '#bccfd4', '#f1d3c3', '#ffffff', '#e2c4b4'].map(c => new THREE.Color(c));
+  const towers = new THREE.InstancedMesh(boxGeo, lambert('#ffffff'), 200);
+  let k = 0;
+  for (let g = 0; k < 200 && g < 5000; g++) {
+    const t = R.city[0] + rand() * (R.city[1] - R.city[0]); frameAt(t);
+    const side = rand() < 0.5 ? -1 : 1, d = 7 + Math.pow(rand(), 1.4) * 48;
+    const x = P.x + S.x * side * d, z = P.z + S.z * side * d;
+    if (!clearOfTrack(x, z, 6.5)) continue;
+    const w = 2 + rand() * 3.4, h = 3 + rand() * 7 + d * 0.38 * rand();
+    towers.setMatrixAt(k, place(x, 0, z, Math.atan2(T.x, T.z), w, h, w * (0.7 + rand() * 0.6)));
+    towers.setColorAt(k, towerCols[k % towerCols.length]); k++;
+  }
+  towers.count = k; scene.add(towers);
+
+  // pines
+  const coneGeo = G(new THREE.ConeGeometry(1, 1, 7)); coneGeo.translate(0, 0.5, 0);
+  const greens = ['#7f9c80', '#6a8a72', '#90ab8b', '#5e7e69', '#a0b593'].map(c => new THREE.Color(c));
+  const trees = new THREE.InstancedMesh(coneGeo, lambert('#ffffff'), 640);
+  k = 0;
+  const plant = (range, n) => {
+    for (let g = 0, made = 0; made < n && g < 8000; g++) {
+      const t = range[0] + rand() * (range[1] - range[0]); frameAt(t);
+      const side = rand() < 0.5 ? -1 : 1, d = 4.8 + Math.pow(rand(), 1.15) * 52;
+      const x = P.x + S.x * side * d, z = P.z + S.z * side * d;
+      if (!clearOfTrack(x, z, 4.6)) continue;
+      const r = 0.8 + rand() * 0.9, h = 2.6 + rand() * 4.2;
+      trees.setMatrixAt(k, place(x, 0, z, rand() * 6, r, h, r)); trees.setColorAt(k, greens[k % greens.length]); k++; made++;
+    }
+  };
+  plant(R.forest, 460); plant([R.ridge[0] + 0.02, 1], 170);
+  trees.count = k; scene.add(trees);
+
+  // signal gates over the forest section
+  const gates = new THREE.InstancedMesh(G(new THREE.TorusGeometry(2.3, 0.16, 8, 28, Math.PI)), accentMat, 4);
+  for (let i = 0; i < 4; i++) { frameAt(R.forest[0] + (R.forest[1] - R.forest[0]) * (0.18 + i * 0.2)); gates.setMatrixAt(i, place(P.x, P.y, P.z, Math.atan2(T.x, T.z), 1, 1, 1)); }
+  scene.add(gates);
+
+  // the bay
+  frameAt((R.bay[0] + R.bay[1]) / 2);
+  const water = new THREE.Mesh(G(new THREE.PlaneGeometry(360, 74)), lambert('#9cc4cc', { polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 }));
+  water.rotation.x = -Math.PI / 2; water.position.set(P.x, 0.08, P.z);
+  scene.add(water);
+  const hullGeo = G(new THREE.BoxGeometry(2.2, 0.45, 0.8)), sailGeo = G(new THREE.ConeGeometry(0.75, 2.6, 3)); sailGeo.translate(0, 1.5, 0);
+  const NB = 12, hulls = new THREE.InstancedMesh(hullGeo, lambert('#fbf6f0'), NB), sails = new THREE.InstancedMesh(sailGeo, lambert('#ffffff'), NB);
+  const boats = [];
+  for (let g = 0; boats.length < NB && g < 500; g++) {
+    const x = water.position.x + (rand() - 0.5) * 150, z = water.position.z + (rand() - 0.5) * 56;
+    if (clearOfTrack(x, z, 8)) boats.push({ x, z, ry: rand() * 6, ph: rand() * 6 });
+  }
+  scene.add(hulls, sails);
+
+  // mountains with snow caps
+  const peakGeo = G(new THREE.ConeGeometry(1, 1, 6)); peakGeo.translate(0, 0.5, 0);
+  const peaks = new THREE.InstancedMesh(peakGeo, lambert('#bba79a'), 40), caps = new THREE.InstancedMesh(peakGeo, lambert('#fbf5ef'), 40);
+  k = 0;
+  const addPeak = (x, z, r, h, ry) => { peaks.setMatrixAt(k, place(x, 0, z, ry, r, h, r)); caps.setMatrixAt(k, place(x, h * 0.68, z, ry, r * 0.32, h * 0.32, r * 0.32)); k++; };
+  for (let i = 0; k < 38 && i < 400; i++) {
+    const t = i % 3 === 0 ? rand() * 0.55 : 0.5 + rand() * 0.5; frameAt(t);
+    const side = rand() < 0.5 ? -1 : 1, d = 60 + rand() * 90;
+    addPeak(P.x + S.x * side * d, P.z + S.z * side * d - 30, 18 + rand() * 22, 24 + rand() * 30, rand() * 6);
+  }
+  frameAt(1); addPeak(P.x + T.x * 75, P.z + T.z * 75, 42, 58, 0.4); addPeak(P.x + T.x * 60 - 50, P.z + T.z * 60, 30, 40, 1.1);
+  peaks.count = caps.count = k; scene.add(peaks, caps);
+
+  // station canopy
+  frameAt(stationT);
+  const station = new THREE.Group();
+  station.position.copy(P); station.rotation.y = Math.atan2(T.x, T.z);
+  const platform = new THREE.Mesh(G(new THREE.BoxGeometry(2.4, 0.6, 20)), lambert('#efe2d4')); platform.position.set(-2.2, 0.3, 0);
+  const roof = new THREE.Mesh(G(new THREE.BoxGeometry(5.4, 0.22, 21)), accentMat); roof.position.set(-0.9, 3.7, 0);
+  const colGeo = G(new THREE.CylinderGeometry(0.12, 0.12, 3.2, 8)), colMat = lambert('#f7efe6');
+  station.add(platform, roof);
+  for (let i = 0; i < 6; i++) { const c = new THREE.Mesh(colGeo, colMat); c.position.set(-2.9, 2.1, -8.5 + i * 3.4); station.add(c); }
+  scene.add(station);
+
+  // clouds
+  const puffGeo = G(new THREE.IcosahedronGeometry(1, 1));
+  const NC = 14, clouds = new THREE.InstancedMesh(puffGeo, lambert('#ffffff'), NC * 4);
+  const cloudData = [];
+  for (let i = 0; i < NC; i++) { frameAt(rand()); const side = rand() < 0.5 ? -1 : 1; cloudData.push({ x: P.x + S.x * side * (12 + rand() * 50), y: 20 + rand() * 12, z: P.z - 20, s: 3 + rand() * 3 }); }
+  scene.add(clouds);
+  const layoutAmbient = time => {
+    let c = 0;
+    for (const cd of cloudData) for (let j = 0; j < 4; j++) {
+      const x = cd.x + (j - 1.5) * cd.s * 1.1 + Math.sin(time * 0.05 + cd.z) * 6;
+      clouds.setMatrixAt(c++, place(x, cd.y + (j % 2) * cd.s * 0.35, cd.z, 0, cd.s * (0.8 + (j % 3) * 0.2), cd.s * 0.55, cd.s * 0.8));
+    }
+    clouds.instanceMatrix.needsUpdate = true;
+    boats.forEach((b, i) => {
+      const bob = Math.sin(time * 1.3 + b.ph) * 0.06;
+      hulls.setMatrixAt(i, place(b.x, 0.25 + bob, b.z, b.ry, 1, 1, 1));
+      sails.setMatrixAt(i, place(b.x, 0.3 + bob, b.z, b.ry, 1, 1, 0.35));
+    });
+    hulls.instanceMatrix.needsUpdate = sails.instanceMatrix.needsUpdate = true;
+  };
+
+  // train: three rounded cars
+  const bodyGeo = G(new RoundedBoxGeometry(1.5, 1.35, 4.1, 3, 0.38));
+  const winGeo = G(new THREE.BoxGeometry(1.54, 0.34, 3.3)), stripeGeo = G(new THREE.BoxGeometry(1.54, 0.14, 3.9));
+  const bodyMat = lambert('#fdfbf8'), winMat = lambert('#26323b');
+  const cars = [0, 1, 2].map(() => {
+    const car = new THREE.Group();
+    const body = new THREE.Mesh(bodyGeo, bodyMat), win = new THREE.Mesh(winGeo, winMat), stripe = new THREE.Mesh(stripeGeo, accentMat);
+    win.position.y = 0.22; stripe.position.y = -0.24;
+    car.add(body, win, stripe); scene.add(car); return car;
+  });
+
+  // ---- scroll progress → position on the line ----
+  const pStops = [0, 0.2, 0.4, 0.6, 0.8, 1];
+  const sStops = [0.055, (R.city[0] + R.city[1]) * 0.55, (R.forest[0] + R.forest[1]) / 2, (R.bay[0] + R.bay[1]) / 2, R.ridge[0] + (stationT - R.ridge[0]) * 0.45, stationT + 0.008];
+  const sAt = p => { for (let i = 1; i < pStops.length; i++) if (p <= pStops[i]) { const f = (p - pStops[i - 1]) / (pStops[i] - pStops[i - 1]); return sStops[i - 1] + (sStops[i] - sStops[i - 1]) * f; } return sStops[sStops.length - 1]; };
+
+  let target = 0, progress = 0, time = 0;
+  const readScroll = () => {
+    const r = section.getBoundingClientRect();
+    const vh = document.documentElement.clientHeight || innerHeight;
+    target = THREE.MathUtils.clamp(-r.top / Math.max(1, r.height - vh), 0, 1);
+  };
+
+  const look = new THREE.Vector2(), lookTarget = new THREE.Vector2();
+  const onPointer = e => {
+    const r = container.getBoundingClientRect();
+    lookTarget.set(((e.clientX - r.left) / r.width) * 2 - 1, ((e.clientY - r.top) / r.height) * 2 - 1);
+  };
+  window.addEventListener('pointermove', onPointer, { passive: true });
+
+  const C = new THREE.Vector3(), LK = new THREE.Vector3();
+  const update = () => {
+    const s = sAt(progress);
+    cars.forEach((car, i) => {
+      const ti = THREE.MathUtils.clamp(s - (i * 4.45) / L, 0, 1);
+      curve.getPointAt(ti, P); curve.getPointAt(Math.min(1, ti + 0.004), Q);
+      car.position.set(P.x, P.y + 0.92, P.z); car.lookAt(Q.x, Q.y + 0.92, Q.z);
+    });
+    const tc = THREE.MathUtils.clamp(s - 21 / L, 0, 1);
+    frameAt(tc); C.copy(P);
+    const bob = reduceMotion ? 0 : Math.sin(time * 0.7) * 0.08;
+    camera.position.set(C.x + S.x * (3.2 + look.x * 1.6), C.y + 3.4 + bob - look.y * 0.8, C.z + S.z * (3.2 + look.x * 1.6));
+    curve.getPointAt(Math.min(1, s + 12 / L), LK);
+    camera.lookAt(LK.x + look.x * 1.5, LK.y + 1.1, LK.z);
+    sky.position.copy(camera.position);
+    layoutAmbient(time);
+  };
+
+  const render = () => renderer.render(scene, camera);
+
+  const resize = () => {
+    const w = Math.max(1, container.clientWidth), h = Math.max(1, container.clientHeight);
+    renderer.setSize(w, h, false);
+    camera.aspect = w / h;
+    camera.fov = w / h < 0.8 ? 64 : 52;
+    camera.updateProjectionMatrix();
+    readScroll();
+    if (reduceMotion) progress = target;
+    update(); render();
+  };
+  const ro = new ResizeObserver(resize);
+  ro.observe(container);
+
+  let raf = 0;
+  const onScroll = () => {
+    readScroll();
+    if (reduceMotion && !raf) raf = requestAnimationFrame(() => { raf = 0; progress = target; update(); render(); });
+  };
+  window.addEventListener('scroll', onScroll, { passive: true });
+
+  let last = performance.now(), visible = true;
+  const frame = now => {
+    const dt = Math.min((now - last) / 1000, 0.1); last = now;
+    time += dt;
+    progress += (target - progress) * (1 - Math.exp(-dt * damping));
+    look.lerp(lookTarget, 1 - Math.exp(-dt * 2.5));
+    update(); render();
+  };
+  const updateLoop = () => {
+    const run = visible && !document.hidden && !reduceMotion;
+    if (run) last = performance.now();
+    renderer.setAnimationLoop(run ? frame : null);
+  };
+  const io = new IntersectionObserver(([entry]) => { visible = entry.isIntersecting; updateLoop(); });
+  io.observe(container);
+  document.addEventListener('visibilitychange', updateLoop);
+
+  readScroll(); progress = target;
+  resize();
+  updateLoop();
+
+  return {
+    destroy() {
+      renderer.setAnimationLoop(null);
+      cancelAnimationFrame(raf);
+      io.disconnect(); ro.disconnect();
+      document.removeEventListener('visibilitychange', updateLoop);
+      window.removeEventListener('scroll', onScroll);
+      window.removeEventListener('pointermove', onPointer);
+      scene.traverse(o => { if (o.isInstancedMesh) o.dispose(); });
+      geos.forEach(g => g.dispose());
+      mats.forEach(m => m.dispose());
+      renderer.dispose();
+      renderer.domElement.remove();
+    }
+  };
+}
+
+mount(document.querySelector('[data-fx]'));
+
+// HTML progress rail (page chrome, independent of the effect)
+const story = document.querySelector('.story'), fill = document.querySelector('.hud .fill'), stops = [...document.querySelectorAll('.hud li')];
+const syncHud = () => {
+  const r = story.getBoundingClientRect();
+  const p = Math.min(1, Math.max(0, -r.top / Math.max(1, r.height - innerHeight)));
+  fill.style.transform = `scaleY(${p})`;
+  stops.forEach((li, i) => li.classList.toggle('on', p >= (i + 1) * 0.2 - 0.1));
+};
+addEventListener('scroll', syncHud, { passive: true });
+syncHud();
+</script>
+</body>
+</html>
