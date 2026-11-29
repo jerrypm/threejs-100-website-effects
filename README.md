@@ -4,6 +4,8 @@ One hundred Three.js effects, each built as a real website section and saved as 
 Three.js 0.186.1 loads from the jsDelivr CDN through an import map, so you only need a browser and an internet connection.
 
 ## Start here
+Live demo of all 100: https://jerrypm.github.io/threejs-100-website-effects/
+
 Open `index.html` to browse all 100 with their prompts and code, or double-click any numbered file to run one effect.
 
 ## Run a file
