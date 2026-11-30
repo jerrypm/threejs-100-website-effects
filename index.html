@@ -95,7 +95,7 @@ h1 { font: 700 clamp(26px, 4vw, 44px)/1.08 var(--display); letter-spacing: -0.01
 /* ---------- workspace ---------- */
 .workspace { display: grid; grid-template-columns: 270px minmax(0, 1fr); gap: 24px; align-items: start; }
 
-.rail { position: sticky; top: calc(env(safe-area-inset-top, 0px) + 16px); max-height: calc(100vh - 32px); overflow: auto; overscroll-behavior: contain; padding-right: 4px; }
+.rail { position: sticky; top: calc(env(safe-area-inset-top, 0px) + 16px); max-height: calc(100vh - 32px); overflow: auto; padding-right: 4px; }
 .rail ol { list-style: none; margin: 0; padding: 0; display: grid; gap: 2px; }
 .rail .group { font: 600 10.5px/1 var(--mono); letter-spacing: 0.12em; text-transform: uppercase; color: var(--muted); padding: 14px 10px 6px; }
 .rail .group:first-child { padding-top: 2px; }
